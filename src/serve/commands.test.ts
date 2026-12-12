@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserServer } from "playwright-core";
@@ -502,6 +502,60 @@ describe("serve start", () => {
     expect(lifecycle.live.has(XVFB_PID)).toBe(false);
   });
 
+  it.each`
+    contents                                                     | scenario
+    ${'{"pid":'}                                                 | ${"invalid JSON"}
+    ${JSON.stringify({ ...STATE, browserStartedAt: undefined })} | ${"a missing required field"}
+  `("removes a state file containing $scenario before spawning", async ({ contents }) => {
+    writeBrokenState(contents);
+    const child = mockBackground();
+    vi.mocked(startBackground).mockImplementationOnce(() => {
+      expect(readState(paths.statePath, PORT)).toBeUndefined();
+      writeState(paths, { ...STATE, pid: child.pid });
+      return child;
+    });
+
+    await expect(runServeStart(ARGS)).resolves.toBe(0);
+    expect(isServeProcess).not.toHaveBeenCalled();
+    expect(sendSignal).not.toHaveBeenCalled();
+    expect(readState(paths.statePath, PORT)?.state).toEqual({ ...STATE, pid: child.pid });
+  });
+
+  it("reports the spawn error as one line without printing an endpoint when the background server cannot start", async () => {
+    const spawnError = Object.assign(new Error("spawn /app/stealthserp/dist/cli.js\nENOENT"), {
+      code: "ENOENT",
+    });
+    vi.mocked(startBackground).mockReturnValue({ ...mockBackground(), outcome: { spawnError } });
+
+    await expect(runServeStart(ARGS)).resolves.toBe(1);
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledExactlyOnceWith("spawn /app/stealthserp/dist/cli.js ENOENT");
+  });
+
+  it("reports a synchronous startBackground failure as one stderr line", async () => {
+    vi.mocked(startBackground).mockImplementationOnce(() => {
+      throw new Error("open log failed\nEACCES");
+    });
+
+    await expect(runServeStart(ARGS)).resolves.toBe(1);
+    expect(startBackground).toHaveBeenCalledOnce();
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledExactlyOnceWith("open log failed EACCES");
+  });
+
+  it("passes --port and --playwright-core to the background serve", async () => {
+    const args = { port: PORT, playwrightCore: "/opt/playwright-cli/node_modules/playwright-core" };
+    const child = mockBackground();
+    vi.mocked(startBackground).mockImplementationOnce(() => {
+      writeState(paths, { ...STATE, pid: child.pid });
+      return child;
+    });
+
+    await expect(runServeStart({ ...args })).resolves.toBe(0);
+
+    expect(startBackground).toHaveBeenCalledExactlyOnceWith(args, paths);
+  });
+
   it("reports the child error without printing an endpoint when startup fails", async () => {
     const child = mockBackground();
     child.readError.mockResolvedValueOnce("Camoufox is missing");
@@ -546,6 +600,21 @@ describe("serve stop", () => {
     expect(isServeProcess).not.toHaveBeenCalled();
     expect(sendSignal).not.toHaveBeenCalled();
     expect(requestWindowsStop).not.toHaveBeenCalled();
+  });
+
+  it.each`
+    contents                                                     | scenario
+    ${'{"pid":'}                                                 | ${"invalid JSON"}
+    ${JSON.stringify({ ...STATE, browserStartedAt: undefined })} | ${"a missing required field"}
+  `("removes a state file containing $scenario and exits with code 0", async ({ contents }) => {
+    writeBrokenState(contents);
+
+    await expect(runServeStop({ port: PORT })).resolves.toBe(0);
+    expect(isServeProcess).not.toHaveBeenCalled();
+    expect(sendSignal).not.toHaveBeenCalled();
+    expect(requestWindowsStop).not.toHaveBeenCalled();
+    expect(readState(paths.statePath, PORT)).toBeUndefined();
+    expect(stderr).not.toHaveBeenCalled();
   });
 
   it("does not signal a PID that no longer belongs to the recorded server", async () => {
@@ -687,6 +756,11 @@ function mockBackground() {
     stop: vi.fn().mockResolvedValue(undefined),
     readError: vi.fn().mockResolvedValue(undefined),
   };
+}
+
+function writeBrokenState(contents: string) {
+  mkdirSync(paths.directory, { recursive: true });
+  writeFileSync(paths.statePath, contents);
 }
 
 async function mockShutdown() {

@@ -53,6 +53,33 @@ beforeEach(async () => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("background serve process", () => {
+  it.each`
+    playwrightCore                                        | scenario
+    ${undefined}                                          | ${"without --playwright-core"}
+    ${"/opt/playwright-cli/node_modules/playwright-core"} | ${"with --playwright-core"}
+  `("spawns serve with --port $scenario", ({ playwrightCore }) => {
+    mockChild();
+
+    startBackground({ port: PORT, playwrightCore }, paths);
+
+    const childArgs = ["/app/stealthserp/dist/cli.js", "serve", "--port", String(PORT)];
+    if (playwrightCore !== undefined) childArgs.push("--playwright-core", playwrightCore);
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(process.execPath, childArgs, expect.anything());
+  });
+
+  it("keeps the spawn error when the child emits error and then close", () => {
+    const child = mockChild();
+    const background = startBackground(ARGS, paths);
+    const spawnError = Object.assign(new Error("spawn failed\nwith a newline"), {
+      code: "ENOENT",
+    });
+
+    child.emit("error", spawnError);
+    child.emit("close", -2, null);
+    expect(background.outcome).toEqual({ spawnError });
+    background.dispose();
+  });
+
   it("reads each overlapping child's own error rather than the last shared log line", async () => {
     mockChild();
     const first = startBackground(ARGS, paths);
