@@ -712,6 +712,51 @@ describe("search flow", () => {
     );
   });
 
+  it("falls back and records the failure without opening a context when building a search URL throws", async () => {
+    const page = fakePage();
+    const flow = harness(fakeSession(page));
+    const registry = fakeRegistry();
+    const buildGoogleUrl = vi.fn<Engine["buildSearchUrl"]>(() => {
+      throw new Error("invalid search url");
+    });
+    registry.google.buildSearchUrl = buildGoogleUrl;
+
+    expect(await search(SEARCH_OPTIONS, flow.deps, registry)).toBe(0);
+    expect(buildGoogleUrl).toHaveBeenCalledExactlyOnceWith(QUERY);
+    expect(flow.session.browser.newContext).toHaveBeenCalledOnce();
+    expect(page.goto.mock.calls.map(([url]) => url)).toEqual([engines.duck.buildSearchUrl(QUERY)]);
+    expect(flow.deps.stderr).not.toHaveBeenCalled();
+    expect(flow.outputJson()).toMatchObject({
+      engine: "duck",
+      fallbacks: [{ engine: "google", reason: "error: invalid search url" }],
+    });
+  });
+
+  it("reports each engine's failure when Bing search URL building throws at the end of default fallback", async () => {
+    const query = "weather after:2026-10-01 before:2026-09-01";
+    const pages = [
+      fakePage({ html: CHALLENGE_HTML }),
+      fakePage({ html: CHALLENGE_HTML }),
+      failedPage(new errors.TimeoutError()),
+      failedPage(new errors.TimeoutError()),
+    ];
+    const flow = harness(fakeSession(...pages));
+    const args = { ...SEARCH_OPTIONS, query };
+
+    expect(await search(args, flow.deps)).toBe(1);
+    expect(flow.session.browser.newContext).toHaveBeenCalledTimes(4);
+    expect(pages.map((page) => page.goto.mock.calls[0]?.[0])).toEqual([
+      engines.google.buildSearchUrl(query),
+      engines.google.buildSearchUrl(query),
+      engines.duck.buildSearchUrl(query),
+      engines.duck.buildSearchUrl(query),
+    ]);
+    expect(flow.deps.stdout).not.toHaveBeenCalled();
+    expect(flow.deps.stderr).toHaveBeenCalledExactlyOnceWith(
+      "Search failed: google: captcha; duck: timeout; bing: error: start date must not be after end date\n",
+    );
+  });
+
   it("keeps the first occurrence of each URL and reranks at most ten results", async () => {
     const flow = harness(fakeSession(fakePage()));
     const registry = fakeRegistry();
