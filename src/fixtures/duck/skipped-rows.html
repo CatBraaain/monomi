@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+  <body>
+    <article data-testid="result">
+      <h2>
+        <a href="javascript:void(0)" data-testid="result-title-a">Javascript link</a>
+      </h2>
+      <div data-result="snippet">Should be skipped.</div>
+    </article>
+    <article data-testid="result">
+      <h2>
+        <a href="#" data-testid="result-title-a">Hash link</a>
+      </h2>
+      <div data-result="snippet">Should be skipped.</div>
+    </article>
+    <article data-testid="result">
+      <h2>
+        <a data-testid="result-title-a">No href attribute</a>
+      </h2>
+      <div data-result="snippet">Should be skipped: no anchor in the row carries a href.</div>
+    </article>
+    <article data-testid="result">
+      <div data-result="snippet">Row without a title heading; skipped.</div>
+    </article>
+    <article data-testid="result">
+      <h2>
+        <a href="/relative/target" data-testid="result-title-a">Relative href kept as-is</a>
+      </h2>
+      <div data-result="snippet">Non-redirect relative href is kept unchanged.</div>
+    </article>
+  </body>
+</html>

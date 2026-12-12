@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+  <body>
+    <article data-testid="result">
+      <h2>
+        <a href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.test%2Ftarget%3Fid%3D42&rut=abc123" data-testid="result-title-a">Absolute redirect</a>
+      </h2>
+      <div data-result="snippet">Unwraps the uddg parameter.</div>
+    </article>
+    <article data-testid="result">
+      <h2>
+        <a href="/l/?uddg=https%3A%2F%2Fexample.test%2Frelative-target" data-testid="result-title-a">Relative redirect</a>
+      </h2>
+      <div data-result="snippet">Unwraps against the page URL.</div>
+    </article>
+    <article data-testid="result">
+      <h2>
+        <a href="https://example.test/direct" data-testid="result-title-a">Direct link</a>
+      </h2>
+      <div data-result="snippet">Kept unchanged.</div>
+    </article>
+  </body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+  <body>
+    <div id="search">
+      <div class="tF2Cxc" data-hveid="1" data-ved="v1">
+        <div data-text-ad="1">
+          <a href="https://ads.test/ad1"><h3>Ad result one</h3></a>
+          <div class="VwiC3b">Ad snippet one.</div>
+        </div>
+      </div>
+      <div class="tF2Cxc" data-hveid="2" data-ved="v2">
+        <a href="https://ads.test/ad2"><h3>Ad result two</h3><span data-text-ad="1"></span></a>
+        <div class="VwiC3b">Ad snippet two.</div>
+      </div>
+      <div class="tF2Cxc" data-hveid="3" data-ved="v3">
+        <a href="https://none.test/row"><h2>No h3 heading</h2></a>
+        <div class="VwiC3b">Row without h3 should be skipped.</div>
+      </div>
+      <div class="tF2Cxc" data-hveid="4" data-ved="v4">
+        <a href="#"><h3>Hash href</h3></a>
+        <div class="VwiC3b">Row with hash href should be skipped.</div>
+      </div>
+      <div class="tF2Cxc" data-hveid="5" data-ved="v5">
+        <a><h3>Missing href</h3></a>
+        <div class="VwiC3b">Row without href should be skipped.</div>
+      </div>
+      <div class="tF2Cxc" data-hveid="6" data-ved="v6">
+        <a href="https://www.googleadservices.com/pagead/aclk?adurl=https://ads.test/third"><h3>Google ad service</h3></a>
+        <div class="VwiC3b">Google ad service snippet.</div>
+      </div>
+      <div class="tF2Cxc" data-hveid="7" data-ved="v7">
+        <a href="https://www.google.com/aclk?sa=l"><h3>Google click ad</h3></a>
+        <div class="VwiC3b">Google click snippet.</div>
+      </div>
+      <div class="tF2Cxc" data-hveid="8" data-ved="v8">
+        <a href="https://plain.test/ok"><h3>Organic after ads</h3></a>
+        <div class="VwiC3b">Organic snippet.</div>
+      </div>
+      <div class="tF2Cxc" data-hveid="9" data-ved="v9">
+        <a href="https://plain.test/empty"><h3></h3></a>
+        <div class="VwiC3b">Snippet without title.</div>
+      </div>
+    </div>
+  </body>
+</html>

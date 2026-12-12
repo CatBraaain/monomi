@@ -1,0 +1,34 @@
+{
+  "name": "stealthserp",
+  "version": "0.0.1",
+  "description": "CLI for searching the web, fetching page content, and serving Camoufox over Playwright without API keys",
+  "license": "MIT",
+  "bin": {
+    "stealthserp": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "THIRD_PARTY_LICENSES.md"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "vp pack",
+    "check": "vp check",
+    "fmt": "vp fmt",
+    "lint": "vp lint",
+    "test": "bun run build && vp test"
+  },
+  "dependencies": {
+    "camoufox": "~0.5.9",
+    "cheerio": "^1.2.0",
+    "playwright-core": ">=1.62.1 <1.63.0",
+    "trafilatura": "~0.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "vite-plus": "1.8.0"
+  },
+  "engines": {
+    "node": ">=22.15.0"
+  }
+}
