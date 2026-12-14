@@ -4,13 +4,22 @@ import html
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString
 
+from stealthserp.fetch.markup import (
+    IGNORED_HTML_TAGS,
+    clean_single_line,
+    element_text,
+    extract_atom_author_name,
+    find_child_text,
+    html_children_to_markdown,
+    html_fragment_to_markdown,
+    xml_local_name,
+)
 from stealthserp.fetch.types import (
     HTTP_REQUEST_TIMEOUT_SEC,
     BackendFailedError,
@@ -38,17 +47,8 @@ _COMMENT_ID_PREFIX = "t1_"
 _ATOM_THREAD = "{http://purl.org/syndication/thread/1.0}"
 _RSS_LIMITATION_NOTE = "Scores and reply hierarchy are not exposed by Reddit RSS."
 
-_LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
-_EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
 _DISPLAYED_COMMENTS_RE = re.compile(r"\b(\d[\d,]*)\s+comments?\b", re.IGNORECASE)
 _EMBED_AUTHOR_HREF_RE = re.compile(r"^/(?:u|user)/([^/?#]+)", re.IGNORECASE)
-
-_IGNORED_HTML_TAGS = frozenset({"script", "style", "noscript"})
-_BLOCK_HTML_TAGS = frozenset({"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section"})
-_BOLD_HTML_TAGS = frozenset({"strong", "b"})
-_ITALIC_HTML_TAGS = frozenset({"em", "i"})
-_STRIKE_HTML_TAGS = frozenset({"del", "s", "strike"})
-_INLINE_CODE_HTML_TAGS = frozenset({"code", "kbd"})
 
 
 @dataclass(frozen=True)
@@ -142,14 +142,14 @@ def parse_reddit_atom(raw_xml: str) -> RedditFeed | None:
     except ET.ParseError:
         return None
 
-    if _xml_local_name(root.tag) != "feed":
+    if xml_local_name(root.tag) != "feed":
         return None
 
     post = None
     displayed_count = None
     comments: list[RedditEntry] = []
     for child in root:
-        if _xml_local_name(child.tag) != "entry":
+        if xml_local_name(child.tag) != "entry":
             continue
         entry = _parse_atom_entry(child)
         if entry is None:
@@ -165,7 +165,7 @@ def parse_reddit_atom(raw_xml: str) -> RedditFeed | None:
     return RedditFeed(
         post=post,
         comments=tuple(comments),
-        updated=_find_child_text(root, "updated"),
+        updated=find_child_text(root, "updated"),
         displayed_comment_count=displayed_count,
     )
 
@@ -216,7 +216,7 @@ def parse_reddit_oembed(raw_json: str) -> RedditOEmbed | None:
         return None
 
     raw_title = payload.get("title")
-    title = _clean_single_line(raw_title) if isinstance(raw_title, str) else None
+    title = clean_single_line(raw_title) if isinstance(raw_title, str) else None
     if not title:
         return None
 
@@ -307,7 +307,7 @@ async def _fetch_reddit_oembed(permalink: str) -> RedditOEmbed:
 
 
 def _parse_atom_entry(entry_element: ET.Element) -> RedditEntry | None:
-    entry_id = _find_child_text(entry_element, "id")
+    entry_id = find_child_text(entry_element, "id")
     if not entry_id:
         return None
 
@@ -315,12 +315,12 @@ def _parse_atom_entry(entry_element: ET.Element) -> RedditEntry | None:
     if not is_post_or_comment:
         return None
 
-    raw_title = _find_child_text(entry_element, "title")
-    title = _clean_single_line(html.unescape(raw_title)) if raw_title else None
-    author = _normalize_author(_extract_atom_author_name(entry_element))
-    updated = _find_child_text(entry_element, "updated")
+    raw_title = find_child_text(entry_element, "title")
+    title = clean_single_line(html.unescape(raw_title)) if raw_title else None
+    author = _normalize_author(extract_atom_author_name(entry_element))
+    updated = find_child_text(entry_element, "updated")
     raw_content = _extract_atom_content(entry_element)
-    body_markdown = _html_fragment_to_markdown(raw_content) if raw_content else ""
+    body_markdown = html_fragment_to_markdown(raw_content) if raw_content else ""
 
     return RedditEntry(
         entry_id=entry_id,
@@ -331,27 +331,13 @@ def _parse_atom_entry(entry_element: ET.Element) -> RedditEntry | None:
     )
 
 
-def _extract_atom_author_name(entry_element: ET.Element) -> str | None:
-    for child in entry_element:
-        local = _xml_local_name(child.tag)
-        if local == "author":
-            author_name = _find_child_text(child, "name")
-            if author_name:
-                return author_name
-        elif local == "name":
-            direct_name = _element_text(child)
-            if direct_name:
-                return direct_name
-    return None
-
-
 def _extract_atom_content(entry_element: ET.Element) -> str | None:
     for child in entry_element:
-        if _xml_local_name(child.tag) != "content":
+        if xml_local_name(child.tag) != "content":
             continue
         if len(child) > 0:
             return "".join(ET.tostring(sub, encoding="unicode") for sub in child)
-        return _element_text(child)
+        return element_text(child)
     return None
 
 
@@ -359,7 +345,7 @@ def _extract_embed_title(soup: BeautifulSoup) -> str | None:
     title_tag = soup.find(id="embed-title")
     if title_tag is None:
         return None
-    return _clean_single_line(title_tag.get_text())
+    return clean_single_line(title_tag.get_text())
 
 
 def _extract_embed_author(soup: BeautifulSoup) -> str | None:
@@ -382,8 +368,7 @@ def _extract_embed_body(soup: BeautifulSoup) -> str | None:
     for selector in ("#embed-body", '[data-testid="post-content"]', '[slot="text-body"]'):
         body_tag = soup.select_one(selector)
         if body_tag is not None:
-            rendered = _render_html_children(body_tag.contents)
-            normalized = _normalize_markdown_whitespace(rendered)
+            normalized = html_children_to_markdown(body_tag.contents)
             if normalized:
                 return normalized
     return None
@@ -395,7 +380,7 @@ def _extract_displayed_comment_count(soup: BeautifulSoup) -> int | None:
         for node in soup.descendants
         if isinstance(node, NavigableString)
         and not isinstance(node, Comment)
-        and (node.parent is None or node.parent.name not in _IGNORED_HTML_TAGS)
+        and (node.parent is None or node.parent.name not in IGNORED_HTML_TAGS)
     ]
     visible_text = " ".join(text_parts)
     match = _DISPLAYED_COMMENTS_RE.search(visible_text)
@@ -415,113 +400,12 @@ def _format_comments_summary(feed: RedditFeed | None, displayed_count: int | Non
     return "unavailable"
 
 
-def _html_fragment_to_markdown(raw_html: str) -> str:
-    soup = BeautifulSoup(raw_html, "html.parser")
-    rendered = _render_html_children(soup.contents)
-    return _normalize_markdown_whitespace(rendered)
-
-
-def _render_html_children(nodes: Iterable[Any]) -> str:
-    return "".join(_render_html_node(node) for node in nodes)
-
-
-def _render_html_node(node: Any) -> str:
-    if isinstance(node, Comment):
-        return ""
-    if isinstance(node, NavigableString):
-        return str(node)
-    if not isinstance(node, Tag):
-        return ""
-
-    tag_name = node.name.lower()
-    if tag_name in _IGNORED_HTML_TAGS:
-        return ""
-    if tag_name == "br":
-        return "\n"
-    if tag_name == "hr":
-        return "\n\n---\n\n"
-    if tag_name == "pre":
-        code_text = node.get_text().rstrip("\n")
-        fence = "````" if "```" in code_text else "```"
-        return f"\n\n{fence}\n{code_text}\n{fence}\n\n"
-    if tag_name == "blockquote":
-        inner = _normalize_markdown_whitespace(_render_html_children(node.contents))
-        if not inner:
-            return ""
-        quoted = "\n".join(f"> {line}" if line else ">" for line in inner.split("\n"))
-        return f"\n\n{quoted}\n\n"
-    if tag_name == "a":
-        href = str(node.get("href") or "").strip()
-        label = _render_html_children(node.contents).strip()
-        if not href:
-            return label
-        return f"[{label or href}]({href})"
-    if tag_name == "img":
-        src = str(node.get("src") or "").strip()
-        alt = str(node.get("alt") or "").strip()
-        return f"![{alt}]({src})" if src else ""
-    if tag_name in _BOLD_HTML_TAGS:
-        return _wrap_inline(_render_html_children(node.contents), "**")
-    if tag_name in _ITALIC_HTML_TAGS:
-        return _wrap_inline(_render_html_children(node.contents), "*")
-    if tag_name in _STRIKE_HTML_TAGS:
-        return _wrap_inline(_render_html_children(node.contents), "~~")
-    if tag_name in _INLINE_CODE_HTML_TAGS:
-        return _wrap_inline(node.get_text(), "`")
-    if tag_name == "li":
-        item_text = _normalize_markdown_whitespace(_render_html_children(node.contents))
-        return f"- {item_text}\n" if item_text else ""
-    if tag_name in ("ul", "ol"):
-        list_text = _render_html_children(node.contents).strip("\n")
-        return f"\n\n{list_text}\n\n" if list_text else ""
-    if tag_name in _BLOCK_HTML_TAGS:
-        inner = _render_html_children(node.contents)
-        return f"\n\n{inner}\n\n"
-    return _render_html_children(node.contents)
-
-
-def _wrap_inline(text: str, marker: str) -> str:
-    stripped = text.strip()
-    if not stripped:
-        return text
-    return f"{marker}{stripped}{marker}"
-
-
-def _normalize_markdown_whitespace(text: str) -> str:
-    cleaned_lines = [line.rstrip() for line in text.replace("\r\n", "\n").split("\n")]
-    joined = "\n".join(cleaned_lines)
-    return _EXCESS_BLANK_LINES_RE.sub("\n\n", joined).strip()
-
-
 def _normalize_author(raw_author: str | None) -> str | None:
     if raw_author is None:
         return None
-    cleaned = _clean_single_line(raw_author)
+    cleaned = clean_single_line(raw_author)
     if not cleaned:
         return None
     if cleaned.startswith("/u/"):
         return cleaned[1:]
     return cleaned
-
-
-def _find_child_text(parent: ET.Element, local_name: str) -> str | None:
-    for child in parent:
-        if _xml_local_name(child.tag) == local_name:
-            return _element_text(child)
-    return None
-
-
-def _element_text(element: ET.Element) -> str | None:
-    raw = "".join(element.itertext()).strip()
-    return raw or None
-
-
-def _xml_local_name(tag: str) -> str:
-    if "}" in tag:
-        return tag.rsplit("}", 1)[1]
-    return tag
-
-
-def _clean_single_line(text: str) -> str | None:
-    cleaned = _LINE_BREAK_RE.sub(" ", text).strip()
-    return cleaned or None
