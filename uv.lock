@@ -1763,9 +1763,11 @@ name = "stealthserp"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "beautifulsoup4" },
     { name = "camoufox" },
     { name = "httpx" },
+    { name = "lxml" },
     { name = "mcp" },
     { name = "playwright" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
@@ -1785,10 +1787,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio" },
     { name = "beautifulsoup4" },
     { name = "camoufox", specifier = "==0.5.9" },
     { name = "httpx" },
-    { name = "mcp" },
+    { name = "lxml" },
+    { name = "mcp", specifier = ">=2,<3" },
     { name = "playwright", specifier = "<1.63" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "soupsieve" },

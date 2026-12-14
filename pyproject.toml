@@ -16,9 +16,11 @@ dependencies = [
     "trafilatura",
     "yt-dlp[default]",
     "twifork",
-    "mcp",
+    "mcp>=2,<3",
+    "anyio",
     "beautifulsoup4",
     "soupsieve",
+    "lxml",
     "httpx",
     "pywin32; sys_platform == 'win32'",
 ]

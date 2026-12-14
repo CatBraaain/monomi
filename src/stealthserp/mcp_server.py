@@ -7,14 +7,13 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from types import TracebackType
-from typing import Any, Self, TextIO, get_args
+from typing import Any, Protocol, Self, TextIO, get_args
 
 import anyio
 from mcp import types
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
-from mcp.shared._stream_protocols import ReadStream, WriteStream
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 
@@ -149,12 +148,24 @@ async def _serve_over_stdio(
         await server.run(checked_stream, write_stream, server.create_initialization_options())
 
 
+# `mcp` does not guarantee underscore-prefixed names like `_stream_protocols` across minor releases.
+# https://github.com/modelcontextprotocol/python-sdk/blob/main/VERSIONING.md
+class _MessageReadStream(Protocol):
+    async def receive(self) -> SessionMessage | Exception: ...
+
+    async def aclose(self) -> None: ...
+
+
+class _MessageWriteStream(Protocol):
+    async def send(self, item: SessionMessage, /) -> None: ...
+
+
 class _RejectingInvalidMessagesStream:
     def __init__(
         self,
         *,
-        source: ReadStream[SessionMessage | Exception],
-        sink: WriteStream[SessionMessage],
+        source: _MessageReadStream,
+        sink: _MessageWriteStream,
     ) -> None:
         self._source = source
         self._sink = sink
