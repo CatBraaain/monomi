@@ -2,7 +2,6 @@ import os
 import signal
 import subprocess
 import sys
-import threading
 import time
 import uuid
 from contextlib import suppress
@@ -14,6 +13,7 @@ from stealthserp.args import DEFAULT_SERVE_PORT, ServeCommand
 from stealthserp.browser.camoufox import is_camoufox_installed
 from stealthserp.paths import get_serve_log_path, get_serve_state_path
 from stealthserp.serve.server import (
+    SERVE_LAUNCH_ID_ENV,
     SERVE_LOG_FILE_ENV,
     SERVE_STARTUP_ERROR_FILE_ENV,
     run_serve,
@@ -94,13 +94,11 @@ def run_serve_start(
     state_path = get_serve_state_path(port)
     log_path = get_serve_log_path(port)
 
-    stop_event = threading.Event()
     interrupted_signums: list[int] = []
 
     def handle_signal(signum: int) -> None:
         if not interrupted_signums:
             interrupted_signums.append(signum)
-        stop_event.set()
 
     with managed_signals(on_signal=handle_signal):
         existing_result = _prepare_existing_state_for_start(
@@ -118,6 +116,7 @@ def run_serve_start(
 
         camoufox_installed = is_camoufox_installed()
         startup_error_path = _build_startup_error_path(state_path)
+        launch_id = uuid.uuid4().hex
         deadline = time.monotonic() + ready_timeout_sec if camoufox_installed else None
 
         try:
@@ -126,6 +125,7 @@ def run_serve_start(
                 playwright_core=playwright_core,
                 log_path=log_path,
                 startup_error_path=startup_error_path,
+                launch_id=launch_id,
             )
         except OSError as exc:
             _write_error(err_stream, f"Failed to start background server: {exc}")
@@ -142,7 +142,8 @@ def run_serve_start(
                 port=port,
                 state_path=state_path,
                 deadline=deadline,
-                stop_event=stop_event,
+                interrupted_signums=interrupted_signums,
+                launch_id=launch_id,
             )
 
             if outcome.kind == "ready":
@@ -153,12 +154,12 @@ def run_serve_start(
                 return 0
 
             if outcome.kind == "interrupted":
-                _stop_background_child(child, port=port, state_path=state_path)
+                _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
                 should_stop_child = False
                 return exit_code_for_signal(interrupted_signums[0])
 
             if outcome.kind == "timeout":
-                _stop_background_child(child, port=port, state_path=state_path)
+                _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
                 should_stop_child = False
                 _write_error(
                     err_stream,
@@ -166,6 +167,7 @@ def run_serve_start(
                 )
                 return 1
 
+            _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
             should_stop_child = False
             error_message = _read_background_startup_error(startup_error_path)
             _write_error(err_stream, error_message)
@@ -175,7 +177,7 @@ def run_serve_start(
             return 1
         finally:
             if should_stop_child:
-                _stop_background_child(child, port=port, state_path=state_path)
+                _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
             with suppress(OSError):
                 startup_error_path.unlink(missing_ok=True)
 
@@ -334,12 +336,15 @@ def _spawn_background_server(
     playwright_core: str | None,
     log_path: Path,
     startup_error_path: Path,
+    launch_id: str | None = None,
 ) -> subprocess.Popen[bytes]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     command = _build_background_command(port, playwright_core)
     env = dict(os.environ)
     env[SERVE_LOG_FILE_ENV] = str(log_path)
     env[SERVE_STARTUP_ERROR_FILE_ENV] = str(startup_error_path)
+    if launch_id is not None:
+        env[SERVE_LAUNCH_ID_ENV] = launch_id
 
     with log_path.open("ab") as log_handle:
         if sys.platform == "win32":
@@ -367,23 +372,26 @@ def _wait_for_background_ready(
     port: int,
     state_path: Path,
     deadline: float | None,
-    stop_event: threading.Event,
+    interrupted_signums: list[int],
+    launch_id: str | None = None,
 ) -> _WaitOutcome:
     while True:
-        if stop_event.is_set():
+        if interrupted_signums:
             return _WaitOutcome("interrupted")
 
         if deadline is not None and time.monotonic() >= deadline:
             return _WaitOutcome("timeout")
         inspection = inspect_serve_state(port, state_path)
         exited = child.poll() is not None
-        if stop_event.is_set():
+        if interrupted_signums:
             return _WaitOutcome("interrupted")
         if deadline is not None and time.monotonic() >= deadline:
             return _WaitOutcome("timeout")
         if exited:
             return _WaitOutcome("exited")
-        if isinstance(inspection, ValidState) and inspection.state.pid == child.pid:
+        if isinstance(inspection, ValidState) and _state_matches_background_child(
+            inspection.state, child, launch_id
+        ):
             return _WaitOutcome("ready", inspection.state.ws_endpoint)
 
         if deadline is not None:
@@ -394,7 +402,17 @@ def _wait_for_background_ready(
         else:
             wait_sec = SERVE_POLL_INTERVAL_SEC
 
-        stop_event.wait(timeout=wait_sec)
+        time.sleep(wait_sec)
+
+
+def _state_matches_background_child(
+    state: ServeState,
+    child: subprocess.Popen[bytes],
+    launch_id: str | None,
+) -> bool:
+    if state.launch_id is not None:
+        return launch_id is not None and state.launch_id == launch_id
+    return state.pid == child.pid
 
 
 def _stop_background_child(
@@ -402,27 +420,87 @@ def _stop_background_child(
     *,
     port: int,
     state_path: Path,
+    launch_id: str | None = None,
 ) -> None:
-    if child.poll() is None:
-        with suppress(OSError):
-            child.terminate()
-        try:
-            child.wait(timeout=SERVE_STOP_GRACEFUL_TIMEOUT_SEC)
-        except subprocess.TimeoutExpired:
-            _force_kill_background_child(child)
-            with suppress(subprocess.TimeoutExpired):
-                child.wait(timeout=SERVE_STOP_FORCE_TIMEOUT_SEC)
+    _terminate_background_child(child)
 
     try:
         inspection = inspect_serve_state(port, state_path)
     except ServeStateError:
         return
 
-    if isinstance(inspection, ValidState) and inspection.state.pid == child.pid:
-        unstopped = cleanup_recorded_processes(inspection.state)
-        if not unstopped and child.poll() is not None:
-            with suppress(OSError):
-                remove_serve_state(port, state_path, expected_contents=inspection.raw_contents)
+    if not isinstance(inspection, ValidState) or not _state_matches_background_child(
+        inspection.state, child, launch_id
+    ):
+        return
+
+    state = inspection.state
+    body_stopped = _ensure_background_body_stopped(
+        state=state,
+        launcher_pid=child.pid,
+        port=port,
+        state_path=state_path,
+    )
+    unstopped = cleanup_recorded_processes(state)
+    if body_stopped and not unstopped and child.poll() is not None:
+        with suppress(OSError):
+            remove_serve_state(port, state_path, expected_contents=inspection.raw_contents)
+
+
+def _terminate_background_child(child: subprocess.Popen[bytes]) -> None:
+    if child.poll() is not None:
+        return
+
+    if sys.platform == "win32" and isinstance(child, subprocess.Popen):
+        _kill_windows_process_tree(child.pid)
+        with suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=SERVE_STOP_FORCE_TIMEOUT_SEC)
+        if child.poll() is not None:
+            return
+
+    with suppress(OSError):
+        child.terminate()
+    try:
+        child.wait(timeout=SERVE_STOP_GRACEFUL_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        _force_kill_background_child(child)
+        with suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=SERVE_STOP_FORCE_TIMEOUT_SEC)
+
+
+def _kill_windows_process_tree(pid: int) -> None:
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=SERVE_STOP_GRACEFUL_TIMEOUT_SEC,
+            check=False,
+        )
+
+
+def _ensure_background_body_stopped(
+    *,
+    state: ServeState,
+    launcher_pid: int,
+    port: int,
+    state_path: Path,
+) -> bool:
+    if state.pid == launcher_pid:
+        return True
+    try:
+        if is_stealthserp_serve_process(state, port):
+            return _stop_serve_process(
+                state=state,
+                port=port,
+                state_path=state_path,
+                graceful_timeout_sec=SERVE_STOP_GRACEFUL_TIMEOUT_SEC,
+                force_timeout_sec=SERVE_STOP_FORCE_TIMEOUT_SEC,
+            )
+        return not is_same_process_alive(state.pid, state.started_at)
+    except (ServeStateError, OSError):
+        return False
 
 
 def _force_kill_background_child(child: subprocess.Popen[bytes]) -> None:
@@ -459,7 +537,9 @@ def _stop_serve_process(
     if not is_stealthserp_serve_process(state, port):
         return not is_same_process_alive(state.pid, state.started_at)
 
-    sigkill = signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL
+    sigkill = (
+        signal.SIGTERM if sys.platform == "win32" else getattr(signal, "SIGKILL", signal.SIGTERM)
+    )
 
     if not _send_signal_to_pid(state.pid, sigkill):
         return not is_same_process_alive(state.pid, state.started_at)

@@ -1248,6 +1248,10 @@ if hasattr(signal, "SIGHUP"):
     _SIGNAL_EXIT_CASES.append(pytest.param(signal.SIGHUP, 129, id="sighup"))
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows cannot deliver graceful POSIX signals to a child process",
+)
 @pytest.mark.parametrize(("sig", "expected_exit_code"), _SIGNAL_EXIT_CASES)
 async def test_run_mcp_server_exits_with_signal_code_while_stdin_stays_open(
     tmp_path: Path,

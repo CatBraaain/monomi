@@ -1,5 +1,4 @@
 import asyncio
-import os
 import signal
 from typing import Any
 
@@ -66,7 +65,7 @@ def test_managed_signals_raises_signal_interrupted_and_restores_handler(
 
     with pytest.raises(SignalInterrupted) as exc_info, managed_signals(signals=(signum,)):
         try:
-            os.kill(os.getpid(), signum)
+            signal.raise_signal(signum)
         finally:
             cleanup_ran = True
 
@@ -86,9 +85,9 @@ def test_managed_signals_ignores_second_signal_during_finally_cleanup() -> None:
         managed_signals(signals=(signal.SIGINT, signal.SIGTERM)),
     ):
         try:
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
         finally:
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
             cleanup_completed = True
 
     assert exc_info.value.signum == int(signal.SIGINT)
@@ -103,8 +102,8 @@ def test_managed_signals_invokes_custom_callback_once_and_restores_handlers() ->
     received: list[int] = []
 
     with managed_signals(on_signal=received.append, signals=(signal.SIGTERM,)):
-        os.kill(os.getpid(), signal.SIGTERM)
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
     assert received == [int(signal.SIGTERM)]
     assert signal.getsignal(signal.SIGTERM) == original_term
@@ -144,9 +143,9 @@ async def test_managed_async_signals_sets_state_and_restores_previous_handlers()
         assert state.signum is None
         assert state.exit_code is None
 
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
         await asyncio.wait_for(state.event.wait(), timeout=2.0)
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
         await asyncio.sleep(0)
 
         assert state.signum == int(signal.SIGTERM)
@@ -169,7 +168,7 @@ async def test_managed_async_signals_falls_back_when_add_signal_handler_not_impl
     monkeypatch.setattr(loop, "add_signal_handler", raise_not_implemented)
 
     with managed_async_signals(signals=(signal.SIGTERM,)) as state:
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
         await asyncio.wait_for(state.event.wait(), timeout=2.0)
 
         assert state.signum == int(signal.SIGTERM)
@@ -211,7 +210,7 @@ async def test_run_with_signal_handling_runs_async_cleanup_before_raising(
 
     async def send_signal() -> None:
         await started.wait()
-        os.kill(os.getpid(), signum)
+        signal.raise_signal(signum)
 
     sender = asyncio.create_task(send_signal())
     with pytest.raises(SignalInterrupted) as exc_info:
@@ -238,13 +237,13 @@ async def test_run_with_signal_handling_keeps_first_signal_when_second_arrives_d
         try:
             await asyncio.Future()
         finally:
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
             await asyncio.sleep(0)
             cleanup_finished = True
 
     async def send_first_signal() -> None:
         await started.wait()
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
 
     sender = asyncio.create_task(send_first_signal())
     with pytest.raises(SignalInterrupted) as exc_info:
@@ -271,7 +270,7 @@ async def test_run_with_signal_handling_raises_even_if_coroutine_suppresses_canc
 
     async def send_signal() -> None:
         await started.wait()
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
     sender = asyncio.create_task(send_signal())
     with pytest.raises(SignalInterrupted) as exc_info:

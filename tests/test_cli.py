@@ -1,11 +1,10 @@
 import asyncio
 import json
-import os
 import signal
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from typing import Any, ClassVar
 
 import pytest
@@ -13,7 +12,7 @@ import pytest
 from stealthserp import cli
 from stealthserp.browser.session import BrowserLaunchError
 from stealthserp.engines.common import SearchResult
-from stealthserp.fetch.types import FetchFallback, FetchResponse
+from stealthserp.fetch.types import FetchFailedError, FetchFallback, FetchResponse
 from stealthserp.search import SearchFailedError, SearchFallback, SearchResponse
 from stealthserp.usage import FULL_USAGE, SEARCH_USAGE
 
@@ -26,6 +25,23 @@ def _captured_output() -> Generator[tuple[StringIO, StringIO], None, None]:
     try:
         yield stdout, stderr
     finally:
+        sys.stdout, sys.stderr = original_stdout, original_stderr
+
+
+@contextmanager
+def _captured_cp932_streams() -> Generator[
+    tuple[TextIOWrapper, BytesIO, TextIOWrapper, BytesIO], None, None
+]:
+    stdout_buffer, stderr_buffer = BytesIO(), BytesIO()
+    stdout = TextIOWrapper(stdout_buffer, encoding="cp932", newline="\n")
+    stderr = TextIOWrapper(stderr_buffer, encoding="cp932", newline="\n")
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = stdout, stderr
+    try:
+        yield stdout, stdout_buffer, stderr, stderr_buffer
+    finally:
+        stdout.flush()
+        stderr.flush()
         sys.stdout, sys.stderr = original_stdout, original_stderr
 
 
@@ -270,7 +286,7 @@ def test_search_signal_closes_browser_and_exits_with_signal_code(
         challenge_checker: Any = None,
     ) -> Any:
         loop = asyncio.get_running_loop()
-        loop.call_later(0.05, os.kill, os.getpid(), signum)
+        loop.call_later(0.05, signal.raise_signal, signum)
         await asyncio.sleep(5)
 
     monkeypatch.setattr(cli, "execute_search", interrupted_execute_search)
@@ -292,7 +308,7 @@ def test_search_signal_during_final_close_still_closes_browser(
     expected_exit_code: int,
 ) -> None:
     async def signal_then_finish_close() -> None:
-        os.kill(os.getpid(), signum)
+        signal.raise_signal(signum)
         await asyncio.sleep(0.05)
 
     monkeypatch.setattr(_FakeSession, "on_close", signal_then_finish_close)
@@ -360,8 +376,6 @@ def test_fetch_invalid_url_prints_one_line_to_stderr(
 def test_fetch_failure_prints_fetch_failed_line(
     monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
-    from stealthserp.fetch.types import FetchFailedError
-
     _stub_execute_fetch(
         monkeypatch,
         FetchFailedError(
@@ -389,7 +403,7 @@ def test_fetch_signal_closes_browser_and_exits_with_signal_code(
 ) -> None:
     async def interrupted_execute_fetch(url: str, *, session: Any = None) -> Any:
         loop = asyncio.get_running_loop()
-        loop.call_later(0.05, os.kill, os.getpid(), signum)
+        loop.call_later(0.05, signal.raise_signal, signum)
         await asyncio.sleep(5)
 
     monkeypatch.setattr(cli, "execute_fetch", interrupted_execute_fetch)
@@ -411,7 +425,7 @@ def test_fetch_signal_during_final_close_still_closes_browser(
     expected_exit_code: int,
 ) -> None:
     async def signal_then_finish_close() -> None:
-        os.kill(os.getpid(), signum)
+        signal.raise_signal(signum)
         await asyncio.sleep(0.05)
 
     monkeypatch.setattr(_FakeSession, "on_close", signal_then_finish_close)
@@ -485,3 +499,95 @@ def test_keyboard_interrupt_exits_130(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "_dispatch", raising_dispatch)
 
     assert cli.main(["mcp"]) == 130
+
+
+def test_search_json_reconfigures_cp932_stdout_to_utf8(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    unicode_response = SearchResponse(
+        query="weather tokyo",
+        engine="bing",
+        took_ms=15,
+        results=[
+            SearchResult(
+                rank=1,
+                title="Tokyo · Café 🚀",
+                url="https://example.com",
+                snippet="Temp 20°C · émoji 🚀",
+            )
+        ],
+        fallbacks=[],
+    )
+    _stub_execute_search(monkeypatch, unicode_response)
+
+    with _captured_cp932_streams() as (stdout, stdout_buffer, stderr, stderr_buffer):
+        exit_code = cli.main(["search", "weather tokyo", "--json"])
+        assert stdout.encoding.lower() == "utf-8"
+        assert stderr.encoding.lower() == "utf-8"
+        assert stderr.errors == "backslashreplace"
+
+    assert exit_code == 0
+    assert json.loads(stdout_buffer.getvalue().decode("utf-8")) == {
+        "query": "weather tokyo",
+        "engine": "bing",
+        "tookMs": 15,
+        "results": [
+            {
+                "rank": 1,
+                "title": "Tokyo · Café 🚀",
+                "url": "https://example.com",
+                "snippet": "Temp 20°C · émoji 🚀",
+            }
+        ],
+        "fallbacks": [],
+    }
+    assert stderr_buffer.getvalue() == b""
+
+
+def test_fetch_reconfigures_cp932_stdout_to_utf8(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    _stub_execute_fetch(monkeypatch, _fetch_response(body="# Café\n\nWeather · 🚀"))
+
+    with _captured_cp932_streams() as (_stdout, stdout_buffer, _stderr, stderr_buffer):
+        exit_code = cli.main(["fetch", "https://example.com/"])
+
+    assert exit_code == 0
+    assert stdout_buffer.getvalue().decode("utf-8") == "# Café\n\nWeather · 🚀\n"
+    assert stderr_buffer.getvalue() == b""
+
+
+def test_stderr_reconfigures_cp932_to_utf8_with_backslashreplace(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    _stub_execute_fetch(
+        monkeypatch,
+        FetchFailedError([FetchFallback(backend="camoufox", error="café · 🚀 \ud800")]),
+    )
+
+    with _captured_cp932_streams() as (_stdout, stdout_buffer, _stderr, stderr_buffer):
+        exit_code = cli.main(["fetch", "https://example.com/"])
+
+    assert exit_code == 1
+    assert stdout_buffer.getvalue() == b""
+    assert stderr_buffer.getvalue().decode("utf-8") == "Fetch failed: camoufox: café · 🚀 \\ud800\n"
+
+
+def test_main_reconfigures_stdio_before_dispatching_subcommand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed_streams: list[tuple[str, str, str | None]] = []
+
+    async def fake_run_mcp_server() -> int:
+        observed_streams.append(
+            (sys.stdout.encoding.lower(), sys.stderr.encoding.lower(), sys.stderr.errors)
+        )
+        return 0
+
+    monkeypatch.setattr(cli, "run_mcp_server", fake_run_mcp_server)
+
+    with _captured_cp932_streams():
+        exit_code = cli.main(["mcp"])
+
+    assert exit_code == 0
+    assert observed_streams == [("utf-8", "utf-8", "backslashreplace")]

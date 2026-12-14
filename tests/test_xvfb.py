@@ -637,9 +637,12 @@ def test_stop_pid_sends_sigterm_and_waits_for_exit(
     assert sent_signals == [signal.SIGTERM]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX-only")
 def test_stop_pid_escalates_to_sigkill_when_sigterm_times_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    sigkill = getattr(signal, "SIGKILL", None)
+    assert sigkill is not None
     monkeypatch.setattr(xvfb_module, "_POLL_INTERVAL_SEC", 0.001)
     sent_signals: list[int] = []
     is_alive = True
@@ -647,7 +650,7 @@ def test_stop_pid_escalates_to_sigkill_when_sigterm_times_out(
     def fake_kill(_pid: int, sig: int) -> None:
         nonlocal is_alive
         sent_signals.append(sig)
-        if sig == signal.SIGKILL:
+        if sig == sigkill:
             is_alive = False
 
     monkeypatch.setattr(os, "kill", fake_kill)
@@ -656,12 +659,15 @@ def test_stop_pid_escalates_to_sigkill_when_sigterm_times_out(
     stopped = stop_pid(54323, term_timeout_sec=0.01, kill_timeout_sec=0.5)
 
     assert stopped is True
-    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert sent_signals == [signal.SIGTERM, sigkill]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX-only")
 def test_stop_pid_returns_false_when_process_survives_sigkill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    sigkill = getattr(signal, "SIGKILL", None)
+    assert sigkill is not None
     monkeypatch.setattr(xvfb_module, "_POLL_INTERVAL_SEC", 0.001)
     sent_signals: list[int] = []
     monkeypatch.setattr(os, "kill", lambda pid, sig: sent_signals.append(sig))
@@ -670,4 +676,4 @@ def test_stop_pid_returns_false_when_process_survives_sigkill(
     stopped = stop_pid(54324, term_timeout_sec=0.01, kill_timeout_sec=0.01)
 
     assert stopped is False
-    assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+    assert sent_signals == [signal.SIGTERM, sigkill]

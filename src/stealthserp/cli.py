@@ -43,6 +43,7 @@ _EXIT_FAILURE = 1
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio_utf8()
     raw_args = sys.argv[1:] if argv is None else argv
     try:
         command = parse_args(raw_args)
@@ -149,6 +150,26 @@ async def _close_and_report(session: BrowserSession) -> None:
     warnings = await session.close()
     for warning in warnings:
         _write_error(sys.stderr, f"Warning: {warning}")
+
+
+def _configure_stdio_utf8() -> None:
+    _reconfigure_stream(sys.stdout, encoding="utf-8")
+    _reconfigure_stream(sys.stderr, encoding="utf-8", errors="backslashreplace")
+
+
+def _reconfigure_stream(
+    stream: object,
+    *,
+    encoding: str,
+    errors: str | None = None,
+) -> None:
+    reconfigure = getattr(stream, "reconfigure", None)
+    if not callable(reconfigure):
+        return
+    if errors is None:
+        reconfigure(encoding=encoding)
+        return
+    reconfigure(encoding=encoding, errors=errors)
 
 
 def _write_output(text: str) -> None:

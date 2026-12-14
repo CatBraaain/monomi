@@ -378,6 +378,8 @@ def _wait_for_xvfb_ready(
 
 
 def _is_display_socket_ready(display_number: int, pid: int) -> bool:
+    if sys.platform != "linux":
+        return False
     path = str(_X11_SOCKET_DIR / f"X{display_number}")
     for address in (f"\0{path}", path):
         try:

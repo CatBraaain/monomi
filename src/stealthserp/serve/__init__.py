@@ -24,6 +24,7 @@ from stealthserp.serve.playwright_node import (
     resolve_playwright_core,
 )
 from stealthserp.serve.server import (
+    SERVE_LAUNCH_ID_ENV,
     SERVE_LOG_FILE_ENV,
     SERVE_STARTUP_ERROR_FILE_ENV,
     ServeError,
@@ -55,6 +56,7 @@ __all__ = [
     "BACKGROUND_EXITED_MESSAGE",
     "PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE",
     "SERVE_HOST",
+    "SERVE_LAUNCH_ID_ENV",
     "SERVE_LOG_FILE_ENV",
     "SERVE_STARTUP_ERROR_FILE_ENV",
     "SERVE_START_READY_TIMEOUT_SEC",

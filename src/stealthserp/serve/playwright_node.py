@@ -27,7 +27,7 @@ _POLL_INTERVAL_SEC = 0.05
 _CLOSE_GRACE_BUFFER_SEC = 1.0
 _MIN_LAUNCH_TIMEOUT_MS = 1
 _MS_PER_SEC = 1000.0
-_PWDEBUG_ENV_KEYS = ("PWDEBUG", "npm_config_pwdebug", "npm_package_config_pwdebug")
+_PWDEBUG_ENV_KEYS_LOWER = frozenset({"pwdebug", "npm_config_pwdebug", "npm_package_config_pwdebug"})
 _LAUNCH_STEP_ERRORS = (
     CamoufoxError,
     XvfbError,
@@ -697,10 +697,11 @@ def _is_executable_file(candidate: Path, platform: str) -> bool:
 
 
 def _build_node_env() -> dict[str, str]:
-    env = dict(os.environ)
-    for key in _PWDEBUG_ENV_KEYS:
-        env.pop(key, None)
-    return env
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key.lower() not in _PWDEBUG_ENV_KEYS_LOWER
+    }
 
 
 def _open_append_log_file(log_file: Path) -> IO[bytes]:

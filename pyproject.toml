@@ -19,6 +19,7 @@ dependencies = [
     "beautifulsoup4",
     "soupsieve",
     "httpx",
+    "pywin32; sys_platform == 'win32'",
 ]
 
 [project.scripts]

@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import io
 import json
 import os
@@ -326,6 +327,10 @@ def test_login_state_roundtrip_and_removal(tmp_path: Path) -> None:
     write_login_state(expected, state_path)
     assert read_login_state(state_path) == expected
 
+    updated = LoginTwitterState(pid=102, x11vnc_pid=203, xvfb_pid=304, display=":100")
+    write_login_state(updated, state_path)
+    assert read_login_state(state_path) == updated
+
     remove_login_state(state_path)
     assert state_path.exists() is False
     remove_login_state(state_path)
@@ -421,7 +426,8 @@ async def test_run_login_twitter_linux_happy_path_writes_state_and_saves_cookies
     assert state_path.exists() is False
 
     if sys.platform == "win32":
-        import win32security
+        ntsecuritycon = importlib.import_module("ntsecuritycon")
+        win32security = importlib.import_module("win32security")
 
         security = win32security.GetNamedSecurityInfo(
             str(cookies_path),
@@ -430,6 +436,7 @@ async def test_run_login_twitter_linux_happy_path_writes_state_and_saves_cookies
         )
         acl = security.GetSecurityDescriptorDacl()
         assert acl.GetAceCount() == 1
+        assert acl.GetAce(0)[1] == ntsecuritycon.FILE_ALL_ACCESS
         assert acl.GetAce(0)[2] == security.GetSecurityDescriptorOwner()
     else:
         assert stat.S_IMODE(cookies_path.stat().st_mode) == 0o600

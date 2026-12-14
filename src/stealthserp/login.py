@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import importlib
 import json
 import os
 import re
@@ -400,6 +401,8 @@ def _helper_identity(
 
 
 def _stop_stale_helper(pid: int, name: str, display: str, identity: str | None) -> bool:
+    if sys.platform != "linux":
+        return False
     if not identity or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
         return False
     try:
@@ -1002,15 +1005,15 @@ def _restrict_windows_file_to_owner(path: Path) -> None:
         return
 
     try:
-        import win32con
-        import win32security
+        ntsecuritycon = importlib.import_module("ntsecuritycon")
+        win32security = importlib.import_module("win32security")
 
         security = win32security.GetNamedSecurityInfo(
             str(path), win32security.SE_FILE_OBJECT, win32security.OWNER_SECURITY_INFORMATION
         )
         owner = security.GetSecurityDescriptorOwner()
         acl = win32security.ACL()
-        acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.FILE_ALL_ACCESS, owner)
+        acl.AddAccessAllowedAce(win32security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, owner)
         win32security.SetNamedSecurityInfo(
             str(path),
             win32security.SE_FILE_OBJECT,

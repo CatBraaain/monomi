@@ -139,6 +139,8 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 | 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--engine` の値が `google`・`duck`・`bing` のいずれでもない、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である、`serve stop` に `--playwright-core` を渡した | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
 | `search`・`fetch`・`login twitter`・`mcp` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、ブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
 
+stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
+
 値を要求するフラグの直後の引数は `--` 始まりかどうかを検査せず、そのまま値として使う。
 
 ## `stealthserp search "<query>"`

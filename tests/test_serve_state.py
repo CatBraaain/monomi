@@ -423,8 +423,22 @@ def test_browser_pid_is_required_for_valid_state(tmp_path: Path, browser: dict) 
 def test_child_inspection_failure_preserves_unconfirmed_pid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(state_module.sys, "platform", "linux")
     monkeypatch.setattr(state_module, "is_pid_alive", lambda pid: True)
     monkeypatch.setattr(state_module, "inspect_process", lambda pid: None)
+    monkeypatch.setattr(state_module.os, "kill", lambda *args: pytest.fail("unverified process"))
+    children = RecordedChildPids(browser_pid=3003, browser_started_at="boot:browser")
+    assert cleanup_recorded_processes(children) == ["browser (pid 3003)"]
+
+
+def test_child_inspection_error_preserves_unconfirmed_pid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_inspect(pid: int) -> ProcessSnapshot | None:
+        raise ServeStateError(f"Could not inspect process {pid}.")
+
+    monkeypatch.setattr(state_module, "is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(state_module, "inspect_process", fail_inspect)
     monkeypatch.setattr(state_module.os, "kill", lambda *args: pytest.fail("unverified process"))
     children = RecordedChildPids(browser_pid=3003, browser_started_at="boot:browser")
     assert cleanup_recorded_processes(children) == ["browser (pid 3003)"]
@@ -540,3 +554,53 @@ def test_windows_is_same_process_alive_exercises_real_inspect_windows_process(
         is_same_process_alive(9000, "638000000000000000")
     assert len(invocations) == 4
     assert all(cmd[0] == "powershell.exe" for cmd in invocations)
+
+
+def test_windows_inspect_process_keeps_a_process_without_a_readable_command_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(state_module.sys, "platform", "win32")
+    payloads = [
+        {"startedAt": "638000000000000000", "commandLine": None},
+        {"startedAt": "638000000000000000", "commandLine": None},
+        {"startedAt": "638000000000000000", "commandLine": ""},
+    ]
+    responses = [
+        subprocess.CompletedProcess(
+            args=["powershell.exe"], returncode=0, stdout=json.dumps(payload), stderr=""
+        )
+        for payload in payloads
+    ]
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return responses.pop(0)
+
+    monkeypatch.setattr(state_module.subprocess, "run", fake_run)
+
+    first = state_module.inspect_process(4321)
+    assert first is not None
+    assert first.command_line == ""
+    assert first.argv == ()
+    assert first.started_at == "638000000000000000"
+    assert state_module.is_same_process_alive(4321, "638000000000000000") is True
+
+    second = state_module.inspect_process(4322)
+    assert second is not None
+    assert second.argv == ()
+
+
+def test_windows_is_stealthserp_serve_process_raises_for_an_unreadable_command_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(state_module.sys, "platform", "win32")
+    response = subprocess.CompletedProcess(
+        args=["powershell.exe"],
+        returncode=0,
+        stdout=json.dumps({"startedAt": "638000000000000000", "commandLine": None}),
+        stderr="",
+    )
+    monkeypatch.setattr(state_module.subprocess, "run", lambda cmd, **_kwargs: response)
+    state = _sample_state(pid=4321, started_at="638000000000000000")
+
+    with pytest.raises(ServeStateError, match="Could not verify process 4321"):
+        state_module.is_stealthserp_serve_process(state, 9379)

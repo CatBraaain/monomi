@@ -4,8 +4,8 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -47,8 +47,10 @@ from stealthserp.signals import managed_signals
 
 SERVE_LOG_FILE_ENV = "STEALTHSERP_SERVE_LOG_FILE"
 SERVE_STARTUP_ERROR_FILE_ENV = "STEALTHSERP_SERVE_STARTUP_ERROR_FILE"
+SERVE_LAUNCH_ID_ENV = "STEALTHSERP_SERVE_LAUNCH_ID"
 
 _STOP_POLL_INTERVAL_SEC = 0.05
+_STOP_WATCHER_JOIN_TIMEOUT_SEC = 1.0
 _SOCKET_PROBE_TIMEOUT_SEC = 0.5
 _BROWSER_EXITED_MESSAGE = "Camoufox browser exited unexpectedly."
 _ADDR_IN_USE_ERRNOS = frozenset(
@@ -69,6 +71,7 @@ class _ServeResources:
     browser_started_at: str | None = None
     state_path: Path | None = None
     published_contents: str | None = None
+    launch_id: str | None = None
 
 
 def check_port_available(port: int, host: str = SERVE_HOST) -> None:
@@ -88,26 +91,30 @@ def run_serve(
     out_stream = stdout if stdout is not None else sys.stdout
     err_stream = stderr if stderr is not None else sys.stderr
     startup_error_file = _resolve_env_path(SERVE_STARTUP_ERROR_FILE_ENV) if log_file else None
+    launch_id = _resolve_env_str(SERVE_LAUNCH_ID_ENV) if log_file else None
     state_path = get_serve_state_path(port)
 
     stop_event = threading.Event()
-    resources = _ServeResources(state_path=state_path)
+    stop_requested: list[int] = []
+    resources = _ServeResources(state_path=state_path, launch_id=launch_id)
 
-    def handle_signal(_signum: int) -> None:
-        stop_event.set()
+    def handle_signal(signum: int) -> None:
+        if not stop_requested:
+            stop_requested.append(signum)
 
     with managed_signals(on_signal=handle_signal):
         try:
-            return _execute_serve_lifecycle(
-                port=port,
-                playwright_core=playwright_core,
-                log_file=log_file,
-                state_path=state_path,
-                launch_timeout_sec=launch_timeout_sec,
-                stop_event=stop_event,
-                resources=resources,
-                out_stream=out_stream,
-            )
+            with _watch_stop_trigger(lambda: bool(stop_requested), stop_event):
+                return _execute_serve_lifecycle(
+                    port=port,
+                    playwright_core=playwright_core,
+                    log_file=log_file,
+                    state_path=state_path,
+                    launch_timeout_sec=launch_timeout_sec,
+                    stop_event=stop_event,
+                    resources=resources,
+                    out_stream=out_stream,
+                )
         except PlaywrightLaunchInterruptedError:
             return 0
         except (
@@ -118,7 +125,7 @@ def run_serve(
             ServeError,
             OSError,
         ) as exc:
-            if stop_event.is_set():
+            if stop_event.is_set() or stop_requested:
                 return 0
             message = _single_line(str(exc))
             if resources.published_contents is None and startup_error_file is not None:
@@ -275,20 +282,49 @@ def _run_serve_lifecycle(
 
     print(server_handle.ws_endpoint, file=out_stream, flush=True)
 
-    if sys.platform == "win32":
-        request = windows_stop_path(state, port, state_path)
-        try:
-            while server_handle.is_running():
-                if request.exists() or stop_event.is_set():
-                    return 0
-                stop_event.wait(_STOP_POLL_INTERVAL_SEC)
-        finally:
-            request.unlink(missing_ok=True)
-
-    wait_outcome = server_handle.wait_for_close_or_stop(stop_event)
+    request = windows_stop_path(state, port, state_path) if sys.platform == "win32" else None
+    stop_watch = (
+        _watch_stop_trigger(request.exists, stop_event, lambda: request.unlink(missing_ok=True))
+        if request is not None
+        else nullcontext()
+    )
+    with stop_watch:
+        wait_outcome = server_handle.wait_for_close_or_stop(stop_event)
     if wait_outcome == "stopped" or stop_event.is_set():
         return 0
     raise ServeError(_BROWSER_EXITED_MESSAGE)
+
+
+@contextmanager
+def _watch_stop_trigger(
+    is_triggered: Callable[[], bool],
+    stop_event: threading.Event,
+    on_exit: Callable[[], None] | None = None,
+) -> Generator[None, None, None]:
+    done_event = threading.Event()
+
+    def watch() -> None:
+        while not done_event.is_set() and not stop_event.is_set():
+            if is_triggered():
+                stop_event.set()
+                return
+            done_event.wait(timeout=_STOP_POLL_INTERVAL_SEC)
+
+    watcher: threading.Thread | None = None
+    if is_triggered():
+        stop_event.set()
+    elif not stop_event.is_set():
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+
+    try:
+        yield
+    finally:
+        done_event.set()
+        if watcher is not None:
+            watcher.join(timeout=_STOP_WATCHER_JOIN_TIMEOUT_SEC)
+        if on_exit is not None:
+            on_exit()
 
 
 def _build_serve_state(*, port: int, resources: _ServeResources) -> ServeState:
@@ -318,6 +354,7 @@ def _build_serve_state(*, port: int, resources: _ServeResources) -> ServeState:
         playwright_server_started_at=resources.playwright_server_started_at,
         browser_started_at=resources.browser_started_at,
         xvfb_started_at=resources.xvfb_started_at,
+        launch_id=resources.launch_id,
     )
 
 
@@ -377,9 +414,14 @@ def _discard_launch_options(options: object) -> None:
         options.clear()
 
 
-def _resolve_env_path(env_name: str) -> Path | None:
+def _resolve_env_str(env_name: str) -> str | None:
     raw_value = os.environ.get(env_name, "").strip()
-    if not raw_value:
+    return raw_value or None
+
+
+def _resolve_env_path(env_name: str) -> Path | None:
+    raw_value = _resolve_env_str(env_name)
+    if raw_value is None:
         return None
     return Path(raw_value)
 

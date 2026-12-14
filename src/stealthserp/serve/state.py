@@ -70,6 +70,7 @@ class ServeState:
     playwright_server_started_at: str | None = None
     browser_started_at: str | None = None
     xvfb_started_at: str | None = None
+    launch_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         if _parse_positive_int(self.browser_pid) is None or self.browser_pid in (
@@ -97,6 +98,8 @@ class ServeState:
             payload["browserStartedAt"] = self.browser_started_at
         if self.xvfb_started_at is not None:
             payload["xvfbStartedAt"] = self.xvfb_started_at
+        if self.launch_id is not None:
+            payload["launchId"] = self.launch_id
         return payload
 
     def child_pids(self) -> RecordedChildPids:
@@ -297,6 +300,8 @@ def is_stealthserp_serve_process(state: ServeState, port: int) -> bool:
         return False
     if state.started_at is not None and snapshot.started_at != state.started_at:
         return False
+    if not snapshot.command_line:
+        raise ServeStateError(f"Could not verify process {state.pid}.")
     if state.command_line is not None and snapshot.command_line != state.command_line:
         return False
 
@@ -449,6 +454,7 @@ def _parse_serve_state(raw_payload: Any, port: int) -> ServeState | None:
     )
     browser_started_at = _parse_optional_nonempty_str(raw_payload, "browserStartedAt")
     xvfb_started_at = _parse_optional_nonempty_str(raw_payload, "xvfbStartedAt")
+    launch_id = _parse_optional_nonempty_str(raw_payload, "launchId")
     if _has_invalid_optional_string(
         raw_payload,
         (
@@ -457,6 +463,7 @@ def _parse_serve_state(raw_payload: Any, port: int) -> ServeState | None:
             "playwrightServerStartedAt",
             "browserStartedAt",
             "xvfbStartedAt",
+            "launchId",
         ),
     ):
         return None
@@ -473,6 +480,7 @@ def _parse_serve_state(raw_payload: Any, port: int) -> ServeState | None:
         playwright_server_started_at=playwright_server_started_at,
         browser_started_at=browser_started_at,
         xvfb_started_at=xvfb_started_at,
+        launch_id=launch_id,
     )
 
 
@@ -665,17 +673,13 @@ def _inspect_windows_process(pid: int) -> ProcessSnapshot | None:
         command_line = parsed["commandLine"]
     except (ValueError, KeyError, TypeError) as exc:
         raise ServeStateError(f"Invalid process snapshot for {pid}.") from exc
-    if (
-        not isinstance(command_line, str)
-        or not command_line
-        or not isinstance(started_at, str)
-        or not started_at.isdecimal()
-    ):
+    if not isinstance(started_at, str) or not started_at.isdecimal():
         raise ServeStateError(f"Incomplete process snapshot for {pid}.")
+    readable_command_line = command_line if isinstance(command_line, str) else ""
 
     return ProcessSnapshot(
-        command_line=command_line,
-        argv=_split_command_line(command_line),
+        command_line=readable_command_line,
+        argv=_split_command_line(readable_command_line),
         started_at=started_at,
     )
 

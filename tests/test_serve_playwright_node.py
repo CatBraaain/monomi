@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import threading
 from pathlib import Path
 
@@ -176,6 +177,10 @@ def test_resolve_playwright_core_supports_windows_cmd_layout(tmp_path: Path) -> 
     assert resolved == expected_entry
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX execute permission bits are not enforced on Windows",
+)
 def test_resolve_playwright_core_skips_non_executable_cli_on_posix(tmp_path: Path) -> None:
     first_bin = tmp_path / "first_bin"
     first_bin.mkdir()
