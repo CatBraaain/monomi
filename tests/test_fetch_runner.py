@@ -475,7 +475,11 @@ def test_backend_import_specs_match_fixed_module_and_function_contract() -> None
 async def test_execute_fetch_falls_back_on_unlisted_backend_exceptions(
     exc: Exception,
     expected_error: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+
     async def broken_fxtwitter(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise exc
 
@@ -533,7 +537,9 @@ async def test_execute_fetch_stops_before_next_backend_when_deadline_expires(
 
 async def test_execute_fetch_propagates_deadline_exceeded_from_backend_without_fallback(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
     now = 40.0
     monkeypatch.setattr(signals_module, "_monotonic_clock", lambda: now)
     first_called = False

@@ -20,7 +20,12 @@ from stealthserp.fetch.twitter import (
     fetch_fxtwitter,
     fetch_twifork,
 )
-from stealthserp.fetch.types import BackendFailedError, FetchFallback, HttpResponseData
+from stealthserp.fetch.types import (
+    BackendFailedError,
+    FetchFailedError,
+    FetchFallback,
+    HttpResponseData,
+)
 
 TWEET_URL = "https://x.com/alice/status/1234567890"
 USER_URL = "https://x.com/alice"
@@ -92,13 +97,17 @@ def _install_fake_client(monkeypatch: pytest.MonkeyPatch, client: FakeTwikitClie
     monkeypatch.setitem(sys.modules, "twikit", SimpleNamespace(Client=lambda _language: client))
 
 
-def _write_valid_cookies(tmp_path: Path) -> Path:
+@pytest.fixture(autouse=True)
+def isolate_twitter_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+
+
+def _write_valid_cookies(tmp_path: Path) -> None:
     cookie_path = tmp_path / "twitter-cookies.json"
     cookie_path.write_text(
         json.dumps({"auth_token": "tok123", "ct0": "csrf456"}),
         encoding="utf-8",
     )
-    return cookie_path
 
 
 def test_twitter_constants_and_lazy_twikit_import() -> None:
@@ -302,8 +311,6 @@ async def test_fetch_twifork_fails_with_missing_cookies_error_for_absent_or_inva
     if cookie_content is not None:
         cookie_path.write_text(cookie_content, encoding="utf-8")
 
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
-
     def fail_if_client_created(_language: str) -> Any:
         raise AssertionError("twikit client should not be created without valid cookies")
 
@@ -320,7 +327,7 @@ async def test_fetch_twifork_tweet_renders_body_poll_quote_and_replies_and_close
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    _write_valid_cookies(tmp_path)
 
     fake_tweet = SimpleNamespace(
         text="Truncated...",
@@ -350,7 +357,6 @@ async def test_fetch_twifork_tweet_renders_body_poll_quote_and_replies_and_close
     )
     fake_client = FakeTwikitClient(tweet=fake_tweet)
 
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
     route = route_url(TWEET_URL)
 
@@ -393,7 +399,7 @@ async def test_fetch_twifork_user_fetches_profile_and_tweets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    _write_valid_cookies(tmp_path)
     fake_client = FakeTwikitClient(
         user=SimpleNamespace(
             id="42",
@@ -410,7 +416,6 @@ async def test_fetch_twifork_user_fetches_profile_and_tweets(
         ],
     )
 
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
     route = route_url(USER_URL)
 
@@ -442,7 +447,7 @@ async def test_fetch_twifork_search_uses_only_query_and_preserves_url(
     monkeypatch: pytest.MonkeyPatch,
     search_url: str,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    _write_valid_cookies(tmp_path)
     fake_client = FakeTwikitClient(
         search_tweets=[
             SimpleNamespace(
@@ -453,7 +458,6 @@ async def test_fetch_twifork_search_uses_only_query_and_preserves_url(
         ]
     )
 
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
     route = route_url(search_url)
 
@@ -478,7 +482,7 @@ async def test_twifork_omits_missing_authors_and_body_placeholders(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    _write_valid_cookies(tmp_path)
     fake_client = FakeTwikitClient(
         tweet=SimpleNamespace(
             text="Original",
@@ -486,7 +490,6 @@ async def test_twifork_omits_missing_authors_and_body_placeholders(
             quote=SimpleNamespace(user=SimpleNamespace(name="Quinn")),
         )
     )
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
 
     outcome = await fetch_twifork(route_url(TWEET_URL))
@@ -503,7 +506,7 @@ async def test_twifork_reports_only_http_status_without_response_text(
     monkeypatch: pytest.MonkeyPatch,
     source: str,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    _write_valid_cookies(tmp_path)
     if source == "twikit":
         error = RuntimeError('status: 403, message: "private body\nsecond line"')
     else:
@@ -511,7 +514,6 @@ async def test_twifork_reports_only_http_status_without_response_text(
             "private body", request=httpx.Request("GET", TWEET_URL), response=httpx.Response(403)
         )
     fake_client = FakeTwikitClient(error=error)
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
 
     with pytest.raises(BackendFailedError) as exc_info:
@@ -525,11 +527,10 @@ async def test_fetch_twifork_maps_timeout_and_closes_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    _write_valid_cookies(tmp_path)
     fake_client = FakeTwikitClient(delay_sec=1.0)
 
     monkeypatch.setattr(twitter_module, "TWIFORK_TIMEOUT_SEC", 0.02)
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
     route = route_url(TWEET_URL)
 
@@ -544,10 +545,9 @@ async def test_fetch_twifork_formats_client_exception_and_closes_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    _write_valid_cookies(tmp_path)
     fake_client = FakeTwikitClient(error=RuntimeError("rate limit exceeded\ntry later"))
 
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
     route = route_url(TWEET_URL)
 
@@ -558,11 +558,14 @@ async def test_fetch_twifork_formats_client_exception_and_closes_client(
     assert fake_client.http.closed is True
 
 
-async def test_execute_fetch_falls_back_from_fxtwitter_to_twifork_for_tweet_url(
+@pytest.mark.parametrize("cookies_saved", [True, False])
+async def test_execute_fetch_uses_twifork_first_with_cookies_or_after_fxtwitter_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    cookies_saved: bool,
 ) -> None:
-    cookie_path = _write_valid_cookies(tmp_path)
+    if cookies_saved:
+        _write_valid_cookies(tmp_path)
     fake_client = FakeTwikitClient(
         tweet=SimpleNamespace(
             text="Recovered tweet",
@@ -572,10 +575,10 @@ async def test_execute_fetch_falls_back_from_fxtwitter_to_twifork_for_tweet_url(
     )
 
     async def failing_fetch_http(_url: str, **_kwargs: Any) -> HttpResponseData:
+        _write_valid_cookies(tmp_path)
         raise BackendFailedError("http 503")
 
     monkeypatch.setattr(twitter_module, "fetch_http", failing_fetch_http)
-    monkeypatch.setattr(twitter_module, "get_twitter_cookies_path", lambda: cookie_path)
     _install_fake_client(monkeypatch, fake_client)
 
     response = await execute_fetch(TWEET_URL)
@@ -583,5 +586,52 @@ async def test_execute_fetch_falls_back_from_fxtwitter_to_twifork_for_tweet_url(
     assert response.backend == "twifork"
     assert response.url == TWEET_URL
     assert response.title == "Alice (@alice)"
-    assert response.fallbacks == [FetchFallback(backend="fxtwitter", error="http 503")]
+    expected_fallbacks = (
+        [] if cookies_saved else [FetchFallback(backend="fxtwitter", error="http 503")]
+    )
+    assert response.fallbacks == expected_fallbacks
+    assert fake_client.calls == [("get_tweet_by_id", "1234567890")]
     assert "## Replies (0 retrieved)" in response.body
+
+
+@pytest.mark.parametrize("invalid_file", [False, True])
+async def test_execute_fetch_falls_back_to_fxtwitter_when_saved_cookies_fail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_file: bool,
+) -> None:
+    if invalid_file:
+        (tmp_path / "twitter-cookies.json").write_text("{invalid", encoding="utf-8")
+    else:
+        _write_valid_cookies(tmp_path)
+    fake_client = FakeTwikitClient(error=RuntimeError("expired"))
+    _install_fake_client(monkeypatch, fake_client)
+
+    async def fake_fetch_http(url: str, **_kwargs: Any) -> HttpResponseData:
+        return HttpResponseData(
+            status_code=200, text='{"tweet":{"text":"Public tweet"}}', url=url, headers={}
+        )
+
+    monkeypatch.setattr(twitter_module, "fetch_http", fake_fetch_http)
+    response = await execute_fetch(TWEET_URL)
+
+    assert response.backend == "fxtwitter"
+    assert "Public tweet" in response.body
+    expected_error = MISSING_TWITTER_COOKIES_ERROR if invalid_file else "error: expired"
+    assert response.fallbacks == [FetchFallback(backend="twifork", error=expected_error)]
+
+
+async def test_execute_fetch_reports_both_failures_in_public_first_order_without_cookies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing_fetch_http(_url: str, **_kwargs: Any) -> HttpResponseData:
+        raise BackendFailedError("http 503")
+
+    monkeypatch.setattr(twitter_module, "fetch_http", failing_fetch_http)
+    with pytest.raises(FetchFailedError) as exc_info:
+        await execute_fetch(TWEET_URL)
+
+    assert exc_info.value.failures == [
+        FetchFallback(backend="fxtwitter", error="http 503"),
+        FetchFallback(backend="twifork", error=MISSING_TWITTER_COOKIES_ERROR),
+    ]

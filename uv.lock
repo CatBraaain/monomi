@@ -1786,7 +1786,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4" },
-    { name = "camoufox" },
+    { name = "camoufox", specifier = "==0.5.9" },
     { name = "httpx" },
     { name = "mcp" },
     { name = "playwright", specifier = "<1.63" },

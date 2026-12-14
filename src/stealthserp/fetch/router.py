@@ -1,7 +1,9 @@
+import os
 import re
 from urllib.parse import SplitResult, parse_qs, unquote, urlencode, urlsplit
 
 from stealthserp.fetch.types import InvalidFetchUrlError, RouteMatch
+from stealthserp.paths import get_twitter_cookies_path
 
 X_FUNCTION_PAGES: frozenset[str] = frozenset(
     {
@@ -228,7 +230,11 @@ def _match_x_tweet(
         return None
 
     return RouteMatch(
-        backends=("fxtwitter", "twifork"),
+        backends=(
+            ("twifork", "fxtwitter")
+            if os.path.isfile(get_twitter_cookies_path())
+            else ("fxtwitter", "twifork")
+        ),
         normalized_url=f"https://x.com/{user}/status/{tweet_id}",
         params={"twitter_kind": "tweet", "user": user, "tweet_id": tweet_id},
         input_url=input_url,

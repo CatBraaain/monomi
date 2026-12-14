@@ -1,3 +1,7 @@
+import os
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from stealthserp.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
@@ -165,7 +169,10 @@ def test_route_url_matches_x_tweets(
     input_url: str,
     expected_user: str,
     expected_tweet_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
     route = route_url(input_url)
     assert route.backends == ("fxtwitter", "twifork")
     assert route.normalized_url == f"https://x.com/{expected_user}/status/{expected_tweet_id}"
@@ -174,6 +181,23 @@ def test_route_url_matches_x_tweets(
         "user": expected_user,
         "tweet_id": expected_tweet_id,
     }
+
+
+def test_x_tweet_tries_public_api_first_when_cookie_stat_is_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+    cookie_path = tmp_path / "twitter-cookies.json"
+    original_stat = os.stat
+
+    def stat_except_cookies(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if path == cookie_path:
+            raise PermissionError(13, "Permission denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_except_cookies)
+    route = route_url("https://x.com/alice/status/123")
+    assert route.backends == ("fxtwitter", "twifork")
 
 
 @pytest.mark.parametrize(

@@ -7,10 +7,11 @@ name = "stealthserp"
 version = "0.1.0"
 description = "CLI for searching the web, fetching page content, and serving Camoufox over Playwright without API keys"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES.md"]
 requires-python = ">=3.12,<3.15"
 dependencies = [
-    "camoufox",
+    "camoufox==0.5.9",
     "playwright<1.63",
     "trafilatura",
     "yt-dlp[default]",

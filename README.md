@@ -15,9 +15,9 @@ stealthserp is a CLI that searches the web and fetches page content with [Camouf
 - Linux: GTK3, Pango, NSS, dbus, ALSA, and the X11 shared libraries (`libXcomposite`, `libXdamage`, `libXrandr`).
 - `login twitter` and `display` on Linux: `Xvfb` and `x11vnc` in `PATH`. Bring your own VNC client.
 - `serve`: Node.js `playwright-core`. Unless you pass `--playwright-core`, `playwright-cli` in `PATH` and the `playwright-core` installed with it.
-- Some YouTube videos in `fetch`: `yt-dlp` needs an external JavaScript runtime (`deno` by default. `node` and `bun` also work). If it is not in `PATH`, fetching that video fails.
+- Some YouTube videos in `fetch`: `yt-dlp` needs a JavaScript runtime. It looks for Deno (`deno`) first, then Node.js (`node`) in `PATH`. If neither is available, fetching those videos fails.
 - GitHub Discussions in `fetch`: the `GITHUB_TOKEN` or `GH_TOKEN` environment variable. Repositories, issues, and pull requests work without a token. With a token, stealthserp calls the API with authentication.
-- X search, user pages, and replies in `fetch`: an X account and the cookies saved by `login twitter`.
+- X search, user pages, and replies in `fetch`: an X account and the cookies saved by `login twitter`. For individual posts, `fetch` tries the saved cookies first. If that fails or there are no saved cookies, it uses the public API.
 
 The browser display mode depends on the OS. On Linux, stealthserp starts the browser headed on a virtual display when `Xvfb` is in `PATH`, and headless otherwise. On macOS and Windows, it starts the browser headless. Except for `login twitter`, no browser window appears on the screen in either mode. `login twitter` starts `Xvfb` and `x11vnc` (listening on `127.0.0.1:5900` only) on Linux, and opens a window on the real screen on macOS and Windows.
 

@@ -25,9 +25,10 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 | 項目 | 方式 |
 | --- | --- |
-| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthserp` で実行できる。上限は、依存の一部（`camoufox` が依存する `fpgen`、`twifork` が依存する `js2py-3-13`）が Python 3.15 で動かないことによる |
+| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthserp` で実行できる。上限は、依存の一部（`camoufox` が依存する `fpgen`、`twifork` が依存する `js2py-3-13`）が Python 3.15 で動かないことによる。wheel と sdist の両方に `LICENSE` と `THIRD_PARTY_LICENSES.md` を同梱する |
+| CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。ヘルプの表示には読み込まない |
 | 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、別に起動しておく server process を必要としない |
-| ブラウザ | Camoufox。fingerprint の生成とブラウザ本体の導入は、Python 版の公式 launcher（パッケージ `camoufox`）の API（`camoufox.utils.launch_options()` と `to_camel_case_dict()`）を使う。`search`・`fetch`・`login twitter`・`mcp` は、公式 launcher が要求する `playwright`（1.63 未満）を stealthserp の依存として持ち、それでブラウザを起動する。ブラウザ本体の位置は公式 launcher が解決する。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する |
+| ブラウザ | Camoufox。fingerprint の生成とブラウザ本体の導入は、Python 版の公式 launcher（パッケージ `camoufox==0.5.9`）の API（`camoufox.utils.launch_options()` と `to_camel_case_dict()`）を使う。`search`・`fetch`・`login twitter`・`mcp` は、公式 launcher が要求する `playwright`（1.63 未満）を stealthserp の依存として持ち、それでブラウザを起動する。ブラウザ本体の位置は公式 launcher が解決する。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する |
 | Linux の仮想ディスプレイ | stealthserp が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。公式 launcher の `headless: "virtual"` は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で `Xvfb -displayfd` が失敗するため使わない |
 | `serve` の server 起動 | Python の `camoufox.utils.launch_options()` で起動オプションを生成し、`to_camel_case_dict()` で Playwright の形式へ変換して、接続元の playwright-cli と同じインストール先の `playwright-core`（Node.js）を子プロセスとして `firefox.launchServer()` で Playwright server を起動する。公式 launcher 自身の `launchServer()` が起動する server は `playwright` 1.63 未満で動き、バージョンが異なるクライアントの ws 接続を拒否する（1.62 の server に 1.64 のクライアントが接続すると 428 で拒否される）ため使わない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
@@ -43,7 +44,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 - Linux では、Camoufox の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。Linux の `login twitter` は PATH に `Xvfb` と `x11vnc` を要る。macOS・Windows の `login twitter` はこれらを要しない。VNC クライアントは利用者が用意する
 - `serve` は Node.js の `playwright-core` を要する。`--playwright-core` で指定しないときは、PATH 上の `playwright-cli` と、そのインストール先の `playwright-core` を要する
-- `fetch` の YouTube は `yt-dlp` を使う。YouTube の一部の動画では、`yt-dlp` が字幕などの解決に外部の JavaScript runtime（既定は `deno`。`node`・`bun` も使える）を要る。PATH に無いときは、その動画の取得は失敗する
+- `fetch` の YouTube は `yt-dlp` を使う。一部の動画では字幕などの解決に外部の JavaScript runtime が必要になる。PATH 上で `yt-dlp` が利用できる Deno（`deno`）、Node.js（`node`）の順に自動選択する。どちらも使えないときは、runtime が必要な動画の取得は失敗する
 - `fetch` の GitHub は、`GITHUB_TOKEN` または `GH_TOKEN` 環境変数があれば認証付きで API を呼ぶ。Discussion は token が必須で、無いときは `github` の試行は失敗する
 - `login twitter` と `fetch` の `twifork` は X のアカウントを要る。`twifork` は `login twitter` が保存した Cookie を要る
 - `twifork[impersonate]` と `yt-dlp[curl-cffi]` は `curl-cffi` のバージョンが衝突するため、同時に有効化した環境では動作を保証しない
@@ -258,7 +259,7 @@ URL のパターンは上から順に照合し、最初に一致した経路を�
 | Reddit の投稿。host が `reddit.com` または `*.reddit.com` で、path が `/r/<sub>/comments/<postId>` | `reddit` |
 | Stack Overflow の質問。host が `stackoverflow.com` または `www.stackoverflow.com` で、path が `/questions/<questionId>` | `stackoverflow` |
 | YouTube の動画。host が `youtube.com`・`www.youtube.com`・`m.youtube.com`・`music.youtube.com` で path が `/watch` に `v=<videoId>` の parameter を伴うもの、または `/shorts/<videoId>`。あるいは host が `youtu.be` で path が `/<videoId>` | `youtube` |
-| X のツイート。host が `x.com`・`twitter.com`（`www.`・`mobile.` の接頭辞を含む。以下同じ）で、path が `/<user>/status/<tweetId>`（`statuses` も同じ） | `fxtwitter` → `twifork` |
+| X のツイート。host が `x.com`・`twitter.com`（`www.`・`mobile.` の接頭辞を含む。以下同じ）で、path が `/<user>/status/<tweetId>`（`statuses` も同じ） | `login twitter` の Cookie ファイルの存在を確認できたときは `twifork` → `fxtwitter`、それ以外は `fxtwitter` → `twifork` |
 | X の検索。path が `/search` で `q` の parameter がある | `twifork` |
 | X のユーザーページ。path が `/<user>` で、`<user>` が X の機能ページの名前でない | `twifork` |
 | GitHub のリポジトリ。host が `github.com` または `www.github.com` で、path が `/<owner>/<repo>` | `github` → `camoufox` |

@@ -1,7 +1,8 @@
-import asyncio
+from __future__ import annotations
+
 import json
 import sys
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from stealthserp.args import (
     DisplayCommand,
@@ -16,27 +17,12 @@ from stealthserp.args import (
     UsageError,
     parse_args,
 )
-from stealthserp.browser.session import BrowserLaunchError, BrowserSession
-from stealthserp.display import run_display
-from stealthserp.fetch.format import format_fetch_json
-from stealthserp.fetch.runner import execute_fetch
-from stealthserp.fetch.types import (
-    FetchFailedError,
-    FetchResponse,
-    InvalidFetchUrlError,
-)
-from stealthserp.login import run_login_twitter
-from stealthserp.mcp_server import run_mcp_server
-from stealthserp.search import (
-    SearchFailedError,
-    SearchResponse,
-    execute_search,
-    format_search_json,
-    format_search_markdown,
-)
-from stealthserp.serve.commands import dispatch_serve
-from stealthserp.signals import SignalInterrupted, run_with_signal_handling
 from stealthserp.usage import FULL_USAGE
+
+if TYPE_CHECKING:
+    from stealthserp.browser.session import BrowserSession
+    from stealthserp.fetch.types import FetchResponse
+    from stealthserp.search import SearchResponse
 
 _EXIT_OK = 0
 _EXIT_FAILURE = 1
@@ -65,17 +51,29 @@ def _dispatch(command: ParsedCommand) -> int:
         case HelpCommand():
             print(FULL_USAGE)
             return _EXIT_OK
+        case DisplayCommand(action=action):
+            from stealthserp.display import run_display
+
+            return run_display(action)
+        case ServeCommand():
+            from stealthserp.serve.commands import dispatch_serve
+
+            return dispatch_serve(command)
+
+    import asyncio
+
+    match command:
         case SearchCommand(json_output=json_output, query=query, lang=lang, engine=engine):
             return asyncio.run(_run_search(query, lang, engine, json_output))
         case FetchCommand(json_output=json_output, url=url):
             return asyncio.run(_run_fetch(url, json_output))
         case LoginTwitterCommand():
+            from stealthserp.login import run_login_twitter
+
             return asyncio.run(run_login_twitter())
-        case DisplayCommand(action=action):
-            return run_display(action)
-        case ServeCommand():
-            return dispatch_serve(command)
         case McpCommand():
+            from stealthserp.mcp_server import run_mcp_server
+
             return asyncio.run(run_mcp_server())
 
 
@@ -85,6 +83,10 @@ async def _run_search(
     engine: EngineName | None,
     json_output: bool,
 ) -> int:
+    from stealthserp.browser.session import BrowserLaunchError, BrowserSession
+    from stealthserp.search import SearchFailedError, format_search_json, format_search_markdown
+    from stealthserp.signals import SignalInterrupted, run_with_signal_handling
+
     session = BrowserSession()
     try:
         response = await run_with_signal_handling(_search_then_close(session, query, lang, engine))
@@ -102,6 +104,11 @@ async def _run_search(
 
 
 async def _run_fetch(url: str, json_output: bool) -> int:
+    from stealthserp.browser.session import BrowserLaunchError, BrowserSession
+    from stealthserp.fetch.format import format_fetch_json
+    from stealthserp.fetch.types import FetchFailedError, InvalidFetchUrlError
+    from stealthserp.signals import SignalInterrupted, run_with_signal_handling
+
     session = BrowserSession()
     try:
         response = await run_with_signal_handling(_fetch_then_close(session, url))
@@ -124,6 +131,8 @@ async def _search_then_close(
     lang: str | None,
     engine: EngineName | None,
 ) -> SearchResponse:
+    from stealthserp.search import execute_search
+
     try:
         return await execute_search(session, query, lang=lang, engine=engine)
     finally:
@@ -131,6 +140,8 @@ async def _search_then_close(
 
 
 async def _fetch_then_close(session: BrowserSession, url: str) -> FetchResponse:
+    from stealthserp.fetch.runner import execute_fetch
+
     try:
         return await execute_fetch(url, session=session)
     finally:
@@ -138,6 +149,8 @@ async def _fetch_then_close(session: BrowserSession, url: str) -> FetchResponse:
 
 
 async def _close_session(session: BrowserSession) -> None:
+    import asyncio
+
     close_task = asyncio.create_task(_close_and_report(session))
     try:
         await asyncio.shield(close_task)
