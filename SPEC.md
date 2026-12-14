@@ -28,9 +28,9 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 | 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthserp` で実行できる。上限は、依存の一部（`camoufox` が依存する `fpgen`、`twifork` が依存する `js2py-3-13`）が Python 3.15 で動かないことによる。wheel と sdist の両方に `LICENSE` と `THIRD_PARTY_LICENSES.md` を同梱する |
 | CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。ヘルプの表示には読み込まない |
 | 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、別に起動しておく server process を必要としない |
-| ブラウザ | Camoufox。fingerprint の生成とブラウザ本体の導入は、Python 版の公式 launcher（パッケージ `camoufox==0.5.9`）の API（`camoufox.utils.launch_options()` と `to_camel_case_dict()`）を使う。`search`・`fetch`・`login twitter`・`mcp` は、公式 launcher が要求する `playwright`（1.63 未満）を stealthserp の依存として持ち、それでブラウザを起動する。ブラウザ本体の位置は公式 launcher が解決する。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する |
-| Linux の仮想ディスプレイ | stealthserp が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。公式 launcher の `headless: "virtual"` は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で `Xvfb -displayfd` が失敗するため使わない |
-| `serve` の server 起動 | Python の `camoufox.utils.launch_options()` で起動オプションを生成し、`to_camel_case_dict()` で Playwright の形式へ変換して、接続元の playwright-cli と同じインストール先の `playwright-core`（Node.js）を子プロセスとして `firefox.launchServer()` で Playwright server を起動する。公式 launcher 自身の `launchServer()` が起動する server は `playwright` 1.63 未満で動き、バージョンが異なるクライアントの ws 接続を拒否する（1.62 の server に 1.64 のクライアントが接続すると 428 で拒否される）ため使わない |
+| ブラウザ | Camoufox。ブラウザ本体の導入とブラウザ本体の位置の解決には、Python 版の公式 launcher（パッケージ `camoufox==0.5.9`）を使う。ブラウザの起動は、stealthserp が Playwright で `camoufox-bin` を直接行い、公式 launcher による fingerprint の生成と適用は行わない。`search`・`fetch`・`login twitter`・`mcp` は、公式 launcher が要求する `playwright`（1.63 未満）を stealthserp の依存として持つ。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する |
+| Linux の仮想ディスプレイ | stealthserp が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
+| `serve` の server 起動 | stealthserp が生成した起動オプションを Playwright の形式へ変換して、接続元の playwright-cli と同じインストール先の `playwright-core`（Node.js）を子プロセスとして `firefox.launchServer()` で Playwright server を起動する。公式 launcher 自身の `launchServer()` が起動する server は `playwright` 1.63 未満で動き、バージョンが異なるクライアントの ws 接続を拒否する（1.62 の server に 1.64 のクライアントが接続すると 428 で拒否される）ため使わない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
 | SERP parser | openserp は `karust/openserp` の commit `0f9eefd2691b47e5e77a8251aa8256b36ce869b2` とする。その Google・DuckDuckGo・Bing の parser を Python に移植する。移植したソースファイルには openserp の著作権表示を残す |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
@@ -443,7 +443,6 @@ Linux の `login twitter` が起動した `Xvfb` と `x11vnc` の出力は、sta
 
 - ws エンドポイント: `--port` が無ければポート 9379、あればポート `<port>` で待ち受ける。ws エンドポイントは `ws://127.0.0.1:<port>/camoufox` になる
 - `playwright-core`: PATH 上の `playwright-cli` の実体から、同じインストール先の `playwright-core` を探す。`--playwright-core <path>` があれば `<path>`（`playwright-core` の package root ディレクトリ）を優先する
-- fingerprint: 起動したブラウザに 1つ適用し、接続してきたクライアント間で共有する
 - 状態ファイル: server は ws エンドポイントの準備ができた時点で、自分のプロセス ID、ブラウザのプロセス ID、Playwright server（Node 子プロセス）のプロセス ID、ws エンドポイント（仮想ディスプレイを使うときは `Xvfb` のプロセス ID も）を、state directory の `serve-<port>.json` へ書く。終了するとき、ブラウザ・Playwright server・`Xvfb` の停止を確認できたら削除する。確認できなかったときは残す
 - ログファイル: `serve start` が起動した server では、server 自身と `Xvfb` と Playwright server（Node 子プロセス）の stderr を、state directory の `serve-<port>.log` へ追記する。foreground の `serve` では、これらをログファイルに書かず、stderr へそのまま出力する
 

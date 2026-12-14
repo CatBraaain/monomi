@@ -1,5 +1,6 @@
 import os
 import subprocess
+import warnings
 from pathlib import Path
 from typing import Any, cast
 
@@ -87,7 +88,7 @@ def test_resolve_executable_path_resolves_legacy_cache_symlink(
     assert resolved == os.path.realpath(real_binary)
 
 
-def test_resolve_executable_path_returns_none_for_regular_versioned_install(
+def test_resolve_executable_path_returns_regular_versioned_install_binary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -100,7 +101,7 @@ def test_resolve_executable_path_returns_none_for_regular_versioned_install(
     monkeypatch.setattr(pkgman, "camoufox_path", lambda download_if_missing=True: version_dir)
     monkeypatch.setattr(pkgman, "launch_path", lambda browser_path=None: str(regular_binary))
 
-    assert resolve_executable_path() is None
+    assert resolve_executable_path() == os.path.realpath(regular_binary)
 
 
 def test_is_camoufox_installed_uses_env_var_without_touching_pkgman(
@@ -203,7 +204,7 @@ def test_ensure_camoufox_installed_skips_download_when_already_installed(
 
     result = ensure_camoufox_installed()
 
-    assert result is None
+    assert result == os.path.realpath(regular_binary)
     assert observed_flags == [False, False]
 
 
@@ -300,31 +301,22 @@ def test_resolve_display_mode_raises_for_force_headed_on_linux_without_xvfb(
 
 def test_build_launch_options_uses_explicit_virtual_display_with_headless_false(
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    monkeypatch.setattr(camoufox_module, "resolve_executable_path", lambda: "/opt/camoufox-bin")
+    fake_binary = _set_fake_camoufox_executable(monkeypatch, tmp_path)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("STEALTHSERP_TEST_INHERITED", "kept")
 
-    received_kwargs: dict[str, Any] = {}
+    options = build_launch_options(headless=True, virtual_display=":99")
 
-    def fake_launch_options(**kwargs: Any) -> dict[str, Any]:
-        received_kwargs.update(kwargs)
-        print("Skipping unknown patch noisy:key : value")
-        return {"executable_path": kwargs["executable_path"]}
-
-    monkeypatch.setattr(utils, "launch_options", fake_launch_options)
-
-    build_launch_options(headless=True, virtual_display=":99")
-
-    assert received_kwargs == {
-        "headless": False,
-        "virtual_display": ":99",
-        "executable_path": "/opt/camoufox-bin",
-    }
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "Skipping unknown patch" in captured.err
+    assert options["headless"] is False
+    assert options["executable_path"] == str(fake_binary)
+    assert options["env"]["DISPLAY"] == ":99"
+    assert options["env"]["GDK_BACKEND"] == "x11"
+    assert options["env"]["MOZ_ENABLE_WAYLAND"] == "0"
+    assert options["env"]["STEALTHSERP_TEST_INHERITED"] == "kept"
+    assert "WAYLAND_DISPLAY" not in options["env"]
 
 
 async def test_session_launch_passes_virtual_display_and_headed_mode_to_firefox(
@@ -332,7 +324,7 @@ async def test_session_launch_passes_virtual_display_and_headed_mode_to_firefox(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    fake_binary = _prepare_isolated_camoufox_bundle(monkeypatch, tmp_path)
+    fake_binary = _set_fake_camoufox_executable(monkeypatch, tmp_path)
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
     monkeypatch.setattr(camoufox_module.sys, "platform", "linux")
@@ -374,7 +366,7 @@ async def test_session_launch_passes_headless_without_virtual_display_to_firefox
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    fake_binary = _prepare_isolated_camoufox_bundle(monkeypatch, tmp_path)
+    fake_binary = _set_fake_camoufox_executable(monkeypatch, tmp_path)
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.setattr(camoufox_module.sys, "platform", "linux")
     monkeypatch.setattr(camoufox_module, "is_xvfb_available", lambda: False)
@@ -407,63 +399,58 @@ async def test_session_launch_passes_headless_without_virtual_display_to_firefox
 
 def test_build_launch_options_converts_keys_to_camel_case(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    monkeypatch.setattr(camoufox_module, "resolve_executable_path", lambda: None)
-
-    def fake_launch_options(**kwargs: Any) -> dict[str, Any]:
-        return {
-            "executable_path": "/managed/camoufox-bin",
-            "args": ["--flag"],
-            "env": {"FOO": "bar"},
-            "firefox_user_prefs": {"pref.one": True},
-            "headless": kwargs["headless"],
-        }
-
-    monkeypatch.setattr(utils, "launch_options", fake_launch_options)
+    fake_binary = _set_fake_camoufox_executable(monkeypatch, tmp_path)
 
     options = build_launch_options(headless=True, camel_case=True)
 
     assert options == {
-        "executablePath": "/managed/camoufox-bin",
-        "args": ["--flag"],
-        "env": {"FOO": "bar"},
-        "firefoxUserPrefs": {"pref.one": True},
         "headless": True,
+        "executablePath": str(fake_binary),
+        "env": dict(os.environ),
     }
 
 
 def test_build_launch_options_respects_explicit_executable_path_argument(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    received_kwargs: dict[str, Any] = {}
+    monkeypatch.setattr(
+        camoufox_module,
+        "resolve_executable_path",
+        lambda: pytest.fail("resolve_executable_path must not be called"),
+    )
 
-    def fake_launch_options(**kwargs: Any) -> dict[str, Any]:
-        received_kwargs.update(kwargs)
-        return {"executable_path": kwargs["executable_path"], "headless": kwargs["headless"]}
+    options = build_launch_options(headless=True, executable_path="/explicit/camoufox-bin")
 
-    monkeypatch.setattr(utils, "launch_options", fake_launch_options)
-
-    build_launch_options(headless=True, executable_path="/explicit/camoufox-bin")
-
-    assert received_kwargs == {
-        "headless": True,
-        "executable_path": "/explicit/camoufox-bin",
-    }
+    assert options["executable_path"] == "/explicit/camoufox-bin"
 
 
-def test_build_launch_options_wraps_launcher_exception(
+def test_build_launch_options_does_not_call_official_launcher(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(camoufox_module, "resolve_executable_path", lambda: None)
+    _set_fake_camoufox_executable(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        utils,
+        "launch_options",
+        lambda **_kwargs: pytest.fail("launch_options must not be called"),
+    )
 
-    def raise_error(**_kwargs: Any) -> dict[str, Any]:
-        raise FileNotFoundError("fonts.conf missing")
+    build_launch_options(headless=True)
 
-    monkeypatch.setattr(utils, "launch_options", raise_error)
 
-    with pytest.raises(CamoufoxError, match="fonts.conf missing"):
+def test_build_launch_options_emits_no_leak_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _set_fake_camoufox_executable(monkeypatch, tmp_path)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         build_launch_options(headless=True)
+
+    assert [w for w in caught if issubclass(w.category, utils.LeakWarning)] == []
 
 
 class _AliveProcess:
@@ -504,57 +491,8 @@ class _CapturingPlaywrightStarter:
         return _CapturingPlaywright(self._launch_calls)
 
 
-def _prepare_isolated_camoufox_bundle(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> Path:
-    bundle = tmp_path / "bundle"
-    bundle.mkdir()
-    fake_binary = bundle / "camoufox-bin"
+def _set_fake_camoufox_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    fake_binary = tmp_path / "camoufox-bin"
     fake_binary.write_bytes(b"binary")
-    (bundle / "application.ini").write_text("[App]\nVersion=152.0.4\n", encoding="utf-8")
-    (bundle / "properties.json").write_text("[]", encoding="utf-8")
-    addon_dir = bundle / "addons" / "UBO"
-    addon_dir.mkdir(parents=True)
-    (addon_dir / "manifest.json").write_text("{}", encoding="utf-8")
-    for os_dir in ("linux", "windows", "macos"):
-        fc_dir = bundle / "fontconfig" / os_dir
-        fc_dir.mkdir(parents=True)
-        (fc_dir / "fonts.conf").write_text(
-            '<fontconfig><dir prefix="cwd">fonts</dir></fontconfig>',
-            encoding="utf-8",
-        )
-
-    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", str(fake_binary))
-    monkeypatch.setattr(utils, "INSTALL_DIR", tmp_path / "cache")
-    monkeypatch.setattr(utils, "warn_if_package_outdated", lambda: None)
-    monkeypatch.setattr(utils, "get_screen_cons", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(utils, "host_gpu", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        utils,
-        "generate_fingerprint",
-        lambda **_kwargs: {
-            "screen": {
-                "availWidth": 1920,
-                "availHeight": 1040,
-                "width": 1920,
-                "height": 1080,
-                "colorDepth": 24,
-                "pixelDepth": 24,
-            },
-            "navigator": {
-                "userAgent": (
-                    "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0"
-                ),
-                "language": "en-US",
-                "languages": ["en-US"],
-                "platform": "Linux x86_64",
-                "hardwareConcurrency": 8,
-                "maxTouchPoints": 0,
-            },
-            "videoCard": {"vendor": "Mozilla", "renderer": "Mozilla"},
-            "headers": {},
-        },
-    )
     return fake_binary

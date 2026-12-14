@@ -6,7 +6,7 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any, TextIO
 
-from camoufox import pkgman, server, utils
+from camoufox import pkgman, server
 
 from stealthserp.browser.xvfb import is_xvfb_available
 
@@ -43,9 +43,9 @@ def resolve_executable_path() -> str | None:
         return str(configured_path)
 
     launch_binary = _installed_binary()
-    if launch_binary is not None and launch_binary.is_symlink():
-        return os.path.realpath(launch_binary)
-    return None
+    if launch_binary is None:
+        return None
+    return os.path.realpath(launch_binary)
 
 
 def is_camoufox_installed() -> bool:
@@ -105,19 +105,16 @@ def build_launch_options(
     )
     effective_headless = False if virtual_display is not None else headless
 
-    launch_kwargs: dict[str, Any] = {"headless": effective_headless}
+    env = dict(os.environ)
     if virtual_display is not None:
-        launch_kwargs["virtual_display"] = virtual_display
-    if resolved_executable is not None:
-        launch_kwargs["executable_path"] = resolved_executable
+        env["DISPLAY"] = virtual_display
+        env["GDK_BACKEND"] = "x11"
+        env["MOZ_ENABLE_WAYLAND"] = "0"
+        env.pop("WAYLAND_DISPLAY", None)
 
-    with _redirect_stdout_to_stderr():
-        try:
-            options = utils.launch_options(**launch_kwargs)
-        except CamoufoxError:
-            raise
-        except Exception as exc:
-            raise CamoufoxError(f"Failed to build Camoufox launch options: {exc}") from exc
+    options: dict[str, Any] = {"headless": effective_headless, "env": env}
+    if resolved_executable is not None:
+        options["executable_path"] = resolved_executable
 
     if camel_case:
         return server.to_camel_case_dict(options)
