@@ -1,0 +1,101 @@
+from stealthserp.fetch.format import (
+    extract_title_from_markdown,
+    format_camoufox_markdown,
+    format_fetch_json,
+)
+from stealthserp.fetch.types import FetchFallback, FetchResponse
+
+
+def test_extract_title_from_markdown_returns_first_h1_trimmed() -> None:
+    markdown = "#   Main Title   \n\n## 1. Numbered Item\n\n# Second Title"
+    assert extract_title_from_markdown(markdown) == "Main Title"
+
+
+def test_extract_title_from_markdown_skips_blank_h1_and_uses_next_h1() -> None:
+    markdown = "#    \n\n# Actual Title\n"
+    assert extract_title_from_markdown(markdown) == "Actual Title"
+
+
+def test_extract_title_from_markdown_prefers_h1_over_earlier_numbered_subheading() -> None:
+    markdown = "## 1. Early Item\n\n# Later H1 Title\n"
+    assert extract_title_from_markdown(markdown) == "Later H1 Title"
+
+
+def test_extract_title_from_markdown_falls_back_to_numbered_h2() -> None:
+    markdown = "Intro text\n\n## 1.   First Result  \n\n### 2. Second Result"
+    assert extract_title_from_markdown(markdown) == "First Result"
+
+
+def test_extract_title_from_markdown_falls_back_to_numbered_h3() -> None:
+    markdown = "## Regular Heading\n\n### 12.   Third-Level Entry  \n"
+    assert extract_title_from_markdown(markdown) == "Third-Level Entry"
+
+
+def test_extract_title_from_markdown_returns_none_when_no_matching_heading_exists() -> None:
+    markdown = "## Plain Heading\n\n#### 1. Too Deep\n\n#NoSpace\n\nJust body text."
+    assert extract_title_from_markdown(markdown) is None
+
+
+def test_format_camoufox_markdown_includes_h1_when_title_is_present() -> None:
+    formatted = format_camoufox_markdown(
+        "https://example.com/guide",
+        "  Paragraph one.\n\nParagraph two.  ",
+        "  Field\nGuide  ",
+    )
+    assert (
+        formatted
+        == "# Field Guide\n\n- URL: https://example.com/guide\n\nParagraph one.\n\nParagraph two."
+    )
+
+
+def test_format_camoufox_markdown_omits_h1_when_title_is_missing_or_blank() -> None:
+    without_title = format_camoufox_markdown("https://example.com/guide", "Body text", None)
+    with_blank_title = format_camoufox_markdown("https://example.com/guide", "Body text", "   ")
+    expected = "- URL: https://example.com/guide\n\nBody text"
+    assert without_title == expected
+    assert with_blank_title == expected
+
+
+def test_format_fetch_json_includes_title_and_fallbacks() -> None:
+    response = FetchResponse(
+        url="https://example.com/final",
+        backend="camoufox",
+        title="Example Field Guide",
+        body="# Example Field Guide\n\n- URL: https://example.com/final\n\nBody",
+        took_ms=345,
+        fallbacks=[
+            FetchFallback(backend="rss", error="http 500"),
+            FetchFallback(backend="camoufox", error="captcha"),
+        ],
+    )
+    assert format_fetch_json(response) == {
+        "url": "https://example.com/final",
+        "backend": "camoufox",
+        "title": "Example Field Guide",
+        "body": "# Example Field Guide\n\n- URL: https://example.com/final\n\nBody",
+        "tookMs": 345,
+        "fallbacks": [
+            {"backend": "rss", "error": "http 500"},
+            {"backend": "camoufox", "error": "captcha"},
+        ],
+    }
+
+
+def test_format_fetch_json_omits_title_when_none_and_keeps_empty_fallbacks() -> None:
+    response = FetchResponse(
+        url="https://example.com/plain",
+        backend="camoufox",
+        title=None,
+        body="- URL: https://example.com/plain\n\nBody",
+        took_ms=12,
+        fallbacks=[],
+    )
+    payload = format_fetch_json(response)
+    assert "title" not in payload
+    assert payload == {
+        "url": "https://example.com/plain",
+        "backend": "camoufox",
+        "body": "- URL: https://example.com/plain\n\nBody",
+        "tookMs": 12,
+        "fallbacks": [],
+    }

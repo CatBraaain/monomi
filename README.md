@@ -1,30 +1,40 @@
 # stealthserp
 
-stealthserp is a CLI that searches the web and fetches page content with [Camoufox](https://www.npmjs.com/package/camoufox). No API keys are required. Developers and coding agents can run these commands from the terminal:
+stealthserp is a CLI that searches the web and fetches page content with [Camoufox](https://github.com/daijro/camoufox), a browser that is hard to detect as a robot. No API keys are required. Developers and coding agents can run these commands from the terminal:
 
-- `search`: Output search results as Markdown or JSON.
-- `fetch`: Output the main content of a web page as Markdown.
-- `serve`: Start a local Playwright server so tools such as `playwright-cli` can control the browser.
+- `search`: Output search results from Google, DuckDuckGo, and Bing as Markdown or JSON.
+- `fetch`: Output the main content of a page as Markdown. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
+- `login twitter`: Log in to X by hand in a browser and save the cookies. `fetch` uses the saved cookies for X.
+- `display`: Open and close the screen sharing of the login browser (Linux only).
+- `serve`: Start a local Playwright server that tools such as `playwright-cli` can connect to.
+- `mcp`: Start an MCP server over stdio that provides `search` and `fetch` to MCP clients.
 
 ## Requirements
 
-- Node.js 22.15.0 or later.
-- Linux: GTK3, Pango, NSS, dbus, ALSA, and X11 shared libraries (`libXcomposite`, `libXdamage`, `libXrandr`).
+- Python 3.12 to 3.14 and [`uv`](https://docs.astral.sh/uv/). You can run the commands with `uvx stealthserp`.
+- Linux: GTK3, Pango, NSS, dbus, ALSA, and the X11 shared libraries (`libXcomposite`, `libXdamage`, `libXrandr`).
+- `login twitter` and `display` on Linux: `Xvfb` and `x11vnc` in `PATH`. Bring your own VNC client.
+- `serve`: Node.js `playwright-core`. Unless you pass `--playwright-core`, `playwright-cli` in `PATH` and the `playwright-core` installed with it.
+- Some YouTube videos in `fetch`: `yt-dlp` needs an external JavaScript runtime (`deno` by default. `node` and `bun` also work). If it is not in `PATH`, fetching that video fails.
+- GitHub Discussions in `fetch`: the `GITHUB_TOKEN` or `GH_TOKEN` environment variable. Repositories, issues, and pull requests work without a token. With a token, stealthserp calls the API with authentication.
+- X search, user pages, and replies in `fetch`: an X account and the cookies saved by `login twitter`.
 
-On Linux, stealthserp starts the browser on a virtual display if `Xvfb` is in `PATH`, or in headless mode if `Xvfb` is missing. On macOS and Windows, it uses headless mode. In all cases, no browser window appears on screen.
+The browser display mode depends on the OS. On Linux, stealthserp starts the browser headed on a virtual display when `Xvfb` is in `PATH`, and headless otherwise. On macOS and Windows, it starts the browser headless. Except for `login twitter`, no browser window appears on the screen in either mode. `login twitter` starts `Xvfb` and `x11vnc` (listening on `127.0.0.1:5900` only) on Linux, and opens a window on the real screen on macOS and Windows.
 
-If the Camoufox binary is missing, the official launcher downloads, verifies, and extracts it to the OS default cache directory (`~/.cache/camoufox` on Linux) on the first browser launch. It also fetches model data for browser fingerprint generation. On WSL2, the browser download is about 1.2 GB and the extracted model data is about 200 MB. Initial browser download, verification, and extraction take extra time and are excluded from the 60-second browser launch timeout.
+The Camoufox browser is not bundled. The first command that starts the browser downloads, verifies, and extracts it with the official launcher into the OS default cache directory (`~/.cache/camoufox` on Linux). On WSL2, the download is about 1.2 GB, so the first run takes extra time. To use an existing Camoufox binary, set `CAMOUFOX_EXECUTABLE_PATH` to the path of the executable.
 
-To use an existing Camoufox binary, set `CAMOUFOX_EXECUTABLE_PATH` to the executable path (for example on Linux: `CAMOUFOX_EXECUTABLE_PATH=/path/to/camoufox-bin stealthserp search "weather tokyo"`). When this environment variable is unset, stealthserp uses `camoufox-bin` in the cache directory if it exists. Otherwise, the official launcher resolves the binary location.
+```sh
+CAMOUFOX_EXECUTABLE_PATH=/path/to/camoufox-bin stealthserp search "weather tokyo"
+```
 
 ## Installation
 
 ```sh
-npm install -g stealthserp
+uv tool install stealthserp
 stealthserp --help
 ```
 
-`--help` prints the commands and options. To run without installing globally, start the command with `npx stealthserp`, for example `npx stealthserp --help`.
+To run without installing, start the command with `uvx stealthserp` (for example, `uvx stealthserp --help`).
 
 ## Usage
 
@@ -34,10 +44,11 @@ See the [CLI specification](SPEC.md) for full details.
 
 ```sh
 stealthserp search "weather tokyo"
+stealthserp search "weather tokyo" --lang ja --engine duck
 stealthserp search "weather tokyo" --json
 ```
 
-`search` tries Google (`google`), DuckDuckGo (`duck`), and Bing (`bing`) in that order. It outputs up to 10 organic results from the first search engine that succeeds. Ads are excluded. If a CAPTCHA or challenge page still appears after a retry, or if a search engine returns no results, `search` moves to the next search engine. If all search engines fail, the command exits with an error. Pass `--engine <name>` (for example, `stealthserp search "weather tokyo" --engine duck`) to try only that search engine.
+`search` tries Google (`google`), DuckDuckGo (`duck`), and Bing (`bing`) in that order. It outputs up to 10 organic results from the first search engine that succeeds. Ads are excluded. If a CAPTCHA or challenge page still appears after a retry, or if the results are empty, `search` moves to the next search engine. Pass `--engine <name>` to try only one search engine. Pass `--lang <code>` to set `hl` and `gl` (Google), `kl` (DuckDuckGo), and `mkt` (Bing).
 
 The default output format is Markdown. Example output from DuckDuckGo (first result only):
 
@@ -48,39 +59,27 @@ The default output format is Markdown. Example output from DuckDuckGo (first res
    Tokyo, Tokyo, Japan Weather Forecast, with current conditions, wind, air quality, and what to expect for the next 3 days.
 ```
 
-`--json` outputs a single JSON object. `tookMs` is the duration of the successful attempt in milliseconds. `fallbacks` lists failed attempts before success in attempt order. The same search engine can appear more than once; `fallbacks` is an empty array when no attempts failed.
+`--json` outputs a single JSON object. `tookMs` is the duration of the successful attempt in milliseconds. `fallbacks` lists the failed attempts before success in attempt order. The same search engine can appear more than once. `fallbacks` is an empty array when no attempt failed.
 
-Example captured on WSL2 on 2026-12-11, where Google showed a CAPTCHA and `search` fell back to DuckDuckGo (pretty-printed, showing only the first entry in `results`):
-
-```json
-{
-  "query": "weather tokyo",
-  "engine": "duck",
-  "tookMs": 1816,
-  "results": [
-    {
-      "rank": 1,
-      "title": "Tokyo, Tokyo, Japan Weather Forecast | AccuWeather",
-      "url": "https://www.accuweather.com/en/jp/tokyo/226396/weather-forecast/226396",
-      "snippet": "Tokyo, Tokyo, Japan Weather Forecast, with current conditions, wind, air quality, and what to expect for the next 3 days."
-    }
-  ],
-  "fallbacks": [
-    { "engine": "google", "reason": "captcha" },
-    { "engine": "google", "reason": "captcha" }
-  ]
-}
-```
-
-### Fetch page content: `fetch`
+### Fetch a page: `fetch`
 
 ```sh
 stealthserp fetch https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Overview
+stealthserp fetch "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+stealthserp fetch https://x.com/X/status/1234567890
+stealthserp fetch https://github.com/daijro/camoufox/issues/666
+stealthserp fetch https://www.reddit.com/r/python/comments/<postId>/
+stealthserp fetch https://stackoverflow.com/questions/<questionId>
+stealthserp fetch "https://news.ycombinator.com/item?id=<itemId>"
+stealthserp fetch https://en.wikipedia.org/wiki/Camouflage
+stealthserp fetch https://arxiv.org/abs/2401.12345
+stealthserp fetch https://hnrss.org/newest
+stealthserp fetch <url> --json
 ```
 
-Pass an absolute `http:` or `https:` URL. [trafilatura](https://www.npmjs.com/package/trafilatura) extracts the main content of the page. If the URL redirects, the output uses the final URL. The command fails if a CAPTCHA or challenge page still appears after a retry, or if no content can be extracted.
+Pass an absolute `http:` or `https:` URL. For each URL pattern, stealthserp fetches the page with the API of the site (subtitles, tweets and replies, the README of a repository, issue comments, posts and comments, questions and answers, comment trees, article text, abstracts, feed entries) or renders the page with Camoufox and extracts the main content with [trafilatura](https://trafilatura.readthedocs.io/). For GitHub, stealthserp moves to the Camoufox path when the API fails. For other URLs, stealthserp first tries to fetch the URL as an RSS, Atom, or RDF feed. If the page is not a feed, stealthserp extracts the main content with Camoufox.
 
-Example output (starts with `- URL:` if no title is found):
+Example output from the Camoufox path (`- URL:` is the first line when no title is found):
 
 ```markdown
 # An overview of HTTP
@@ -90,29 +89,56 @@ Example output (starts with `- URL:` if no title is found):
 HTTP is a protocol for fetching resources such as HTML documents.
 ```
 
+`--json` outputs a single JSON object with `url`, `backend`, `title`, `body`, `tookMs`, and `fallbacks`. On the Camoufox path, `url` is the final URL after redirects.
+
+### Log in to X: `login twitter`
+
+```sh
+stealthserp login twitter
+```
+
+stealthserp opens the X login page in Camoufox. When you log in by hand in the browser, stealthserp saves the cookies of x.com and twitter.com to `twitter-cookies.json` in the cache directory and prints `Logged in. Cookies saved to <path>`. The CLI does not accept credentials. If the login is not completed within 10 minutes, the command fails.
+
+On Linux, the screen is shared over VNC. Connect a VNC client to `127.0.0.1:5900`. Sharing starts open. These commands close and open it:
+
+```sh
+stealthserp display hide
+stealthserp display show
+```
+
+`display show` prints the VNC endpoint on one line. `display hide` rejects new connections and disconnects connected clients. It does not stop `x11vnc`. On macOS and Windows, stealthserp opens a window on the real screen, and `display` is not available.
+
 ### Start a Playwright server: `serve`
 
-- `stealthserp serve`: Start the server in the foreground and print the WebSocket URL when it is ready.
-- `stealthserp serve start`: Start the server in the background, print the WebSocket URL when it is ready, and exit while the server keeps running.
-- `stealthserp serve stop`: Stop the server on the specified port.
+```sh
+stealthserp serve
+stealthserp serve start
+stealthserp serve stop
+stealthserp serve restart
+```
 
-By default, startup prints one line with the following WebSocket URL. The server accepts local connections only.
+- `stealthserp serve`: Start the server in the foreground and print the WebSocket URL when it is ready.
+- `stealthserp serve start`: Start the server in the background, print the WebSocket URL when it is ready, and exit. The server keeps running.
+- `stealthserp serve stop`: Stop the running server.
+- `stealthserp serve restart`: Stop the server and start it again.
+
+By default, the server listens on the following WebSocket URL. It accepts local connections only.
 
 ```text
 ws://127.0.0.1:9379/camoufox
 ```
 
-Use `--port <port>` to choose another port. Pass the same port when stopping the server (for example, `stealthserp serve stop --port 9380`).
+Use `--port <port>` to choose another port. Pass the same port when you stop the server (for example, `stealthserp serve stop --port 9380`).
 
-`serve` launches the server with the `playwright-core` used by `playwright-cli` in `PATH`. If stealthserp cannot find it automatically, pass the package root of the client's `playwright-core` with `--playwright-core <path>` (for example, `stealthserp serve --playwright-core <path>`).
+The server starts with the `playwright-core` installed with `playwright-cli` in `PATH`. If stealthserp cannot find it, pass the package root of the client's `playwright-core` with `--playwright-core <path>`.
 
-The state file (`serve-<port>.json`) and the log file for servers started with `serve start` (`serve-<port>.log`) are stored in the `stealthserp` directory under the OS default state directory. On Linux, stealthserp uses `$XDG_STATE_HOME/stealthserp` if `XDG_STATE_HOME` is an absolute path, or `~/.local/state/stealthserp` otherwise. `serve start` prints the log file path to stderr. In foreground mode, server logs go directly to stderr.
+The state file (`serve-<port>.json`) and the log file of servers started with `serve start` (`serve-<port>.log`) are stored in the `stealthserp` directory under the OS default state directory. On Linux, stealthserp uses `$XDG_STATE_HOME/stealthserp` if `XDG_STATE_HOME` is an absolute path, or `~/.local/state/stealthserp` otherwise. `serve start` prints the log file path to stderr. In the foreground, server logs go directly to stderr.
 
-## Connect with playwright-cli
+### Connect with playwright-cli
 
 1. If `playwright-cli` is not installed, run `npm install -g @playwright/cli@latest`.
 2. Run `stealthserp serve start`.
-3. In the directory where you run `playwright-cli`, add the following `browser` configuration to `.playwright/cli.config.json` (for example on Linux or macOS: `mkdir -p .playwright && vi .playwright/cli.config.json`). If you used a custom port, set `remoteEndpoint` to the WebSocket URL printed on startup.
+3. In the directory where you run `playwright-cli`, add the following `browser` configuration to `.playwright/cli.config.json`. If you used a custom port, set `remoteEndpoint` to the WebSocket URL printed at startup.
 
    ```json
    {
@@ -123,7 +149,7 @@ The state file (`serve-<port>.json`) and the log file for servers started with `
    }
    ```
 
-4. In the same directory, open a page, take a snapshot, and close the session. Stop the server when finished.
+4. In the same directory, open a page, take a snapshot, and close the session. Stop the server when you are finished.
 
    ```sh
    playwright-cli -s=demo open https://example.com/
@@ -132,12 +158,33 @@ The state file (`serve-<port>.json`) and the log file for servers started with `
    stealthserp serve stop
    ```
 
+### Use from an MCP client: `mcp`
+
+```sh
+stealthserp mcp
+```
+
+Register `stealthserp mcp` as the stdio server command in the configuration of your MCP client.
+
+```json
+{
+  "mcpServers": {
+    "stealthserp": {
+      "command": "stealthserp",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server provides two tools, `search` and `fetch`. Their input and output use the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`. The browser starts on the first tool call and is reused until the server exits. Each tool call has a limit of 300 seconds. This limit includes the first download of the Camoufox browser. Set the tool call timeout of the client to longer than 300 seconds.
+
 ## Output and exit codes
 
-- On success, commands exit with code `0` and write only the result to stdout. `serve stop` prints nothing on success.
-- On failure, commands exit with code `1`, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write usage to stderr instead.
-- Progress messages and warnings go to stderr, including cleanup warnings when `search`, `fetch`, or foreground `serve` cannot confirm that the browser or `Xvfb` stopped. Warnings do not change stdout or the exit code. Use only stdout when redirecting or piping Markdown or JSON to a file or another command.
-- `search`, `fetch`, and `serve start` (while waiting for startup) exit with `129` on `SIGHUP`, `130` on `SIGINT`, and `143` on `SIGTERM`. A running foreground `serve` exits with `0` when stopped cleanly by these signals.
+- On success, commands exit with code `0` and write only the result to stdout. `display hide` and `serve stop` print nothing on success.
+- On failure, commands exit with code `1`, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write the applicable usage to stderr.
+- Progress messages and warnings go to stderr. This includes cleanup warnings when `search`, `fetch`, or foreground `serve` cannot confirm that the browser or `Xvfb` stopped. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
+- `search`, `fetch`, `login twitter`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. They close the browser and `Xvfb` (`x11vnc` too for `login twitter` on Linux) before they exit. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
 
 ## License
 

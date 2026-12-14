@@ -1,0 +1,1906 @@
+import io
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import pytest
+
+from stealthserp.args import ServeCommand
+from stealthserp.browser.xvfb import XvfbProcess
+from stealthserp.serve import commands as commands_module
+from stealthserp.serve import server as server_module
+from stealthserp.serve import state as state_module
+from stealthserp.serve.commands import (
+    dispatch_serve,
+    run_serve_restart,
+    run_serve_start,
+    run_serve_stop,
+)
+from stealthserp.serve.playwright_node import (
+    PlaywrightCoreNotFoundError,
+    PlaywrightLaunchTimeoutError,
+    PortInUseError,
+)
+from stealthserp.serve.server import (
+    SERVE_LOG_FILE_ENV,
+    SERVE_STARTUP_ERROR_FILE_ENV,
+    check_port_available,
+    run_serve,
+)
+from stealthserp.serve.state import ServeState, read_serve_state, write_serve_state
+
+PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE = (
+    "playwright-core not found. Install playwright-cli or pass --playwright-core <path>."
+)
+
+
+class FakeServerHandle:
+    def __init__(
+        self,
+        *,
+        pid: int = 2002,
+        browser_pid: int | None = 3003,
+        ws_endpoint: str = "ws://127.0.0.1:9379/camoufox",
+        wait_outcome: Literal["stopped", "closed"] = "stopped",
+        on_wait: Callable[[threading.Event], Literal["stopped", "closed"]] | None = None,
+        on_close: Callable[[], None] | None = None,
+        close_result: tuple[bool, str | None] = (True, None),
+    ) -> None:
+        self.pid = pid
+        self.browser_pid = browser_pid
+        self.ws_endpoint = ws_endpoint
+        self._wait_outcome = wait_outcome
+        self._on_wait = on_wait
+        self._on_close = on_close
+        self._close_result = close_result
+        self.closed_called = False
+        self._running = True
+
+    def is_running(self) -> bool:
+        return self._running
+
+    def wait_for_close_or_stop(self, stop_event: threading.Event) -> Literal["stopped", "closed"]:
+        if self._on_wait is not None:
+            return self._on_wait(stop_event)
+        return self._wait_outcome
+
+    def close(self) -> tuple[bool, str | None]:
+        self.closed_called = True
+        self._running = False
+        if self._on_close is not None:
+            self._on_close()
+        return self._close_result
+
+
+class FakeBackgroundPopen:
+    def __init__(
+        self,
+        *,
+        pid: int = 5050,
+        poll_results: list[int | None] | None = None,
+        on_poll: Callable[[int], None] | None = None,
+        exit_on_terminate: bool = True,
+        exit_on_kill: bool = True,
+    ) -> None:
+        self.pid = pid
+        self._poll_results = list(poll_results) if poll_results is not None else []
+        self._on_poll = on_poll
+        self._exit_on_terminate = exit_on_terminate
+        self._exit_on_kill = exit_on_kill
+        self.returncode: int | None = None
+        self.terminated = False
+        self.killed = False
+        self.poll_count = 0
+
+    def poll(self) -> int | None:
+        self.poll_count += 1
+        if self._on_poll is not None:
+            self._on_poll(self.poll_count)
+        if self.returncode is not None:
+            return self.returncode
+        if self._poll_results:
+            result = self._poll_results.pop(0)
+            if result is not None:
+                self.returncode = result
+            return result
+        return None
+
+    def terminate(self) -> None:
+        self.terminated = True
+        if self._exit_on_terminate:
+            self.returncode = 0
+
+    def kill(self) -> None:
+        self.killed = True
+        if self._exit_on_kill:
+            self.returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.returncode is not None:
+            return self.returncode
+        raise subprocess.TimeoutExpired(cmd=["python"], timeout=timeout or 0)
+
+
+def _configure_serve_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> tuple[Path, Path]:
+    state_dir = tmp_path / "state"
+    monkeypatch.setattr(
+        server_module,
+        "get_serve_state_path",
+        lambda port: state_dir / f"serve-{port}.json",
+    )
+    monkeypatch.setattr(
+        commands_module,
+        "get_serve_state_path",
+        lambda port: state_dir / f"serve-{port}.json",
+    )
+    monkeypatch.setattr(
+        commands_module,
+        "get_serve_log_path",
+        lambda port: state_dir / f"serve-{port}.log",
+    )
+    monkeypatch.setattr(commands_module, "SERVE_POLL_INTERVAL_SEC", 0.005)
+    return state_dir / "serve-9379.json", state_dir / "serve-9379.log"
+
+
+def _fake_xvfb(pid: int = 4004, display: str = ":95") -> XvfbProcess:
+    fake_proc = cast("subprocess.Popen[bytes]", FakeBackgroundPopen(pid=pid))
+    return XvfbProcess(display=display, display_number=95, pid=pid, process=fake_proc)
+
+
+def _patch_foreground_happy_deps(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    use_xvfb: bool = True,
+    handle: FakeServerHandle | None = None,
+    xvfb: XvfbProcess | None = None,
+    xvfb_stop_result: bool = True,
+    launch_calls: list[dict[str, Any]] | None = None,
+    xvfb_calls: list[dict[str, Any]] | None = None,
+) -> tuple[FakeServerHandle, XvfbProcess]:
+    chosen_handle = handle if handle is not None else FakeServerHandle()
+    chosen_xvfb = xvfb if xvfb is not None else _fake_xvfb()
+
+    monkeypatch.setattr(
+        server_module,
+        "resolve_playwright_core",
+        lambda _explicit=None: Path("/fake/playwright-core/index.js"),
+    )
+    monkeypatch.setattr(server_module, "resolve_node_executable", lambda: "/usr/bin/node")
+    monkeypatch.setattr(server_module, "check_port_available", lambda _port: None)
+    monkeypatch.setattr(server_module, "ensure_camoufox_installed", lambda: "/fake/camoufox-bin")
+    monkeypatch.setattr(
+        server_module,
+        "resolve_display_mode",
+        lambda *, force_headed=False: (not use_xvfb, use_xvfb),
+    )
+
+    def fake_start_xvfb(**kwargs: Any) -> XvfbProcess:
+        if xvfb_calls is not None:
+            xvfb_calls.append(kwargs)
+        return chosen_xvfb
+
+    monkeypatch.setattr(server_module, "start_xvfb", fake_start_xvfb)
+    monkeypatch.setattr(server_module, "stop_xvfb", lambda _xvfb: xvfb_stop_result)
+    monkeypatch.setattr(
+        server_module,
+        "build_launch_options",
+        lambda **kwargs: {"headless": kwargs["headless"], "camelCase": kwargs["camel_case"]},
+    )
+
+    def fake_launch(**kwargs: Any) -> FakeServerHandle:
+        if launch_calls is not None:
+            launch_calls.append(kwargs)
+        return chosen_handle
+
+    monkeypatch.setattr(server_module, "launch_playwright_server", fake_launch)
+    monkeypatch.setattr(server_module, "cleanup_recorded_processes", lambda _pids: [])
+    monkeypatch.setattr(server_module, "process_start_time", lambda pid: f"boot:{pid}")
+    return chosen_handle, chosen_xvfb
+
+
+def test_run_serve_foreground_starts_with_xvfb_prints_endpoint_and_cleans_up_on_signal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.delenv(SERVE_LOG_FILE_ENV, raising=False)
+    monkeypatch.delenv(SERVE_STARTUP_ERROR_FILE_ENV, raising=False)
+
+    launch_calls: list[dict[str, Any]] = []
+    xvfb_calls: list[dict[str, Any]] = []
+    observed_state_while_running: list[ServeState | None] = []
+
+    def wait_and_capture(stop_event: threading.Event) -> Literal["stopped", "closed"]:
+        observed_state_while_running.append(read_serve_state(9379, state_path))
+        stop_event.set()
+        return "stopped"
+
+    handle = FakeServerHandle(on_wait=wait_and_capture)
+    _patch_foreground_happy_deps(
+        monkeypatch,
+        use_xvfb=True,
+        handle=handle,
+        launch_calls=launch_calls,
+        xvfb_calls=xvfb_calls,
+    )
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 0
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert err_stream.getvalue() == ""
+    assert handle.closed_called is True
+    assert state_path.exists() is False
+    assert log_path.exists() is False
+    assert xvfb_calls[0]["log_file"] is None
+    assert xvfb_calls[0]["stderr_to_devnull"] is False
+    assert launch_calls[0]["log_file"] is None
+
+    running_state = observed_state_while_running[0]
+    assert running_state is not None
+    assert running_state.pid == os.getpid()
+    assert running_state.playwright_server_pid == 2002
+    assert running_state.browser_pid == 3003
+    assert running_state.xvfb_pid == 4004
+    assert running_state.ws_endpoint == "ws://127.0.0.1:9379/camoufox"
+
+
+def test_run_serve_reports_a_keyboard_interrupt_before_launch_as_one_error_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.delenv(SERVE_LOG_FILE_ENV, raising=False)
+    monkeypatch.delenv(SERVE_STARTUP_ERROR_FILE_ENV, raising=False)
+    handle, _xvfb = _patch_foreground_happy_deps(monkeypatch)
+
+    def interrupt_before_launch(_port: int) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(server_module, "check_port_available", interrupt_before_launch)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert err_stream.getvalue().endswith("\n")
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert handle.closed_called is False
+    assert state_path.exists() is False
+
+
+def test_run_serve_foreground_omits_xvfb_when_headless(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    xvfb_calls: list[dict[str, Any]] = []
+    captured_states: list[ServeState | None] = []
+
+    def wait_and_capture(_stop_event: threading.Event) -> Literal["stopped", "closed"]:
+        captured_states.append(read_serve_state(9379, state_path))
+        return "stopped"
+
+    _patch_foreground_happy_deps(
+        monkeypatch,
+        use_xvfb=False,
+        handle=FakeServerHandle(on_wait=wait_and_capture),
+        xvfb_calls=xvfb_calls,
+    )
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 0
+    assert xvfb_calls == []
+    assert captured_states[0] is not None
+    assert captured_states[0].xvfb_pid is None
+
+
+def test_foreground_ignores_internal_log_file_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    target_log = tmp_path / "bg.log"
+    monkeypatch.setenv(SERVE_LOG_FILE_ENV, str(target_log))
+
+    launch_calls: list[dict[str, Any]] = []
+    xvfb_calls: list[dict[str, Any]] = []
+    _patch_foreground_happy_deps(
+        monkeypatch,
+        use_xvfb=True,
+        launch_calls=launch_calls,
+        xvfb_calls=xvfb_calls,
+    )
+
+    exit_code = run_serve(port=9379, stdout=io.StringIO(), stderr=io.StringIO())
+
+    assert exit_code == 0
+    assert xvfb_calls[0]["log_file"] is None
+    assert launch_calls[0]["log_file"] is None
+    assert not target_log.exists()
+
+
+def test_run_serve_returns_error_when_playwright_core_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    startup_err_file = tmp_path / "startup.error"
+    monkeypatch.setenv(SERVE_STARTUP_ERROR_FILE_ENV, str(startup_err_file))
+
+    def fail_resolve(_explicit: str | None = None) -> Path:
+        raise PlaywrightCoreNotFoundError(PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE)
+
+    monkeypatch.setattr(server_module, "resolve_playwright_core", fail_resolve)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert err_stream.getvalue() == f"{PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE}\n"
+    assert not startup_err_file.exists()
+
+
+def test_run_serve_returns_error_when_port_is_in_use(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        server_module,
+        "resolve_playwright_core",
+        lambda _explicit=None: Path("/fake/index.js"),
+    )
+    monkeypatch.setattr(server_module, "resolve_node_executable", lambda: "/usr/bin/node")
+
+    def fail_port(port: int) -> None:
+        raise PortInUseError(f"Port {port} is already in use. Use --port to choose another port.")
+
+    monkeypatch.setattr(server_module, "check_port_available", fail_port)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9410, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert err_stream.getvalue() == (
+        "Port 9410 is already in use. Use --port to choose another port.\n"
+    )
+
+
+def test_run_serve_stops_xvfb_and_errors_on_launch_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=True)
+    stopped_xvfb: list[int] = []
+    monkeypatch.setattr(
+        server_module,
+        "stop_xvfb",
+        lambda xvfb: (stopped_xvfb.append(xvfb.pid), True)[1],
+    )
+
+    def fail_timeout(**_kwargs: Any) -> Any:
+        raise PlaywrightLaunchTimeoutError("Browser launch timed out after 60s.")
+
+    monkeypatch.setattr(server_module, "launch_playwright_server", fail_timeout)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert "timed out" in err_stream.getvalue()
+    assert stopped_xvfb == [4004]
+
+
+def test_run_serve_exits_with_code_1_and_does_not_restart_when_browser_crashes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    launch_calls: list[dict[str, Any]] = []
+    handle = FakeServerHandle(wait_outcome="closed")
+    _patch_foreground_happy_deps(
+        monkeypatch,
+        use_xvfb=True,
+        handle=handle,
+        launch_calls=launch_calls,
+    )
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert len(launch_calls) == 1
+    assert err_stream.getvalue() == "Camoufox browser exited unexpectedly.\n"
+    assert handle.closed_called is True
+    assert state_path.exists() is False
+
+
+def test_run_serve_preserves_state_file_and_warns_when_cleanup_cannot_confirm_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    _patch_foreground_happy_deps(
+        monkeypatch,
+        use_xvfb=True,
+        handle=FakeServerHandle(wait_outcome="stopped"),
+        xvfb_stop_result=False,
+    )
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 0
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert state_path.exists() is True
+    assert "Warning:" in err_stream.getvalue()
+    assert "Xvfb" in err_stream.getvalue()
+
+
+def test_run_serve_start_is_idempotent_when_serve_process_already_running(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    write_serve_state(
+        ServeState(
+            pid=7001,
+            ws_endpoint="ws://127.0.0.1:9379/camoufox",
+            playwright_server_pid=7002,
+            browser_pid=7003,
+        ),
+        9379,
+        state_path,
+    )
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda _s, _p: True)
+
+    def fail_spawn(**_kwargs: Any) -> Any:
+        raise AssertionError("Background server must not be spawned when already running")
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", fail_spawn)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_start(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 0
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert err_stream.getvalue() == f"Log: {log_path}\n"
+
+
+def test_run_serve_start_cleans_stale_state_and_starts_new_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    write_serve_state(
+        ServeState(
+            pid=7001,
+            ws_endpoint="ws://127.0.0.1:9379/camoufox",
+            playwright_server_pid=7002,
+            browser_pid=7003,
+            xvfb_pid=7004,
+        ),
+        9379,
+        state_path,
+    )
+    cleaned_records: list[Any] = []
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda _s, _p: False)
+    monkeypatch.setattr(
+        commands_module,
+        "cleanup_recorded_processes",
+        lambda recorded: (cleaned_records.append(recorded), [])[1],
+    )
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+
+    spawn_calls: list[dict[str, Any]] = []
+
+    def fake_spawn(**kwargs: Any) -> subprocess.Popen[bytes]:
+        spawn_calls.append(kwargs)
+        assert state_path.exists() is False
+
+        def publish_state_on_poll(poll_count: int) -> None:
+            if poll_count == 1:
+                write_serve_state(
+                    ServeState(
+                        pid=8888,
+                        ws_endpoint="ws://127.0.0.1:9379/camoufox",
+                        playwright_server_pid=8889,
+                        browser_pid=8890,
+                    ),
+                    9379,
+                    state_path,
+                )
+
+        return cast(
+            "subprocess.Popen[bytes]",
+            FakeBackgroundPopen(pid=8888, on_poll=publish_state_on_poll),
+        )
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", fake_spawn)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_start(
+        port=9379,
+        playwright_core="/custom/pw",
+        stdout=out_stream,
+        stderr=err_stream,
+    )
+
+    assert exit_code == 0
+    assert len(cleaned_records) == 1
+    assert spawn_calls[0]["port"] == 9379
+    assert spawn_calls[0]["playwright_core"] == "/custom/pw"
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert err_stream.getvalue() == f"Log: {log_path}\n"
+
+
+def test_run_serve_start_preserves_stale_state_and_fails_when_cleanup_cannot_confirm_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text('{"pid":"bad","browserPid":3003}', encoding="utf-8")
+
+    monkeypatch.setattr(
+        commands_module,
+        "cleanup_recorded_processes",
+        lambda _rec: ["browser (pid 3003)"],
+    )
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_start(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert state_path.exists() is True
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert "browser (pid 3003)" in err_stream.getvalue()
+
+
+def test_run_serve_start_waits_without_timeout_and_prints_notice_when_camoufox_not_installed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: False)
+
+    observed_deadlines: list[float | None] = []
+    real_wait = commands_module._wait_for_background_ready
+
+    def spy_wait(**kwargs: Any) -> Any:
+        observed_deadlines.append(kwargs["deadline"])
+        return real_wait(**kwargs)
+
+    monkeypatch.setattr(commands_module, "_wait_for_background_ready", spy_wait)
+
+    def fake_spawn(**_kwargs: Any) -> subprocess.Popen[bytes]:
+        def publish_later(poll_count: int) -> None:
+            if poll_count == 2:
+                write_serve_state(
+                    ServeState(
+                        pid=9001,
+                        ws_endpoint="ws://127.0.0.1:9379/camoufox",
+                        playwright_server_pid=9002,
+                        browser_pid=9003,
+                    ),
+                    9379,
+                    state_path,
+                )
+
+        return cast("subprocess.Popen[bytes]", FakeBackgroundPopen(pid=9001, on_poll=publish_later))
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", fake_spawn)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_start(
+        port=9379,
+        stdout=out_stream,
+        stderr=err_stream,
+        ready_timeout_sec=0.001,
+    )
+
+    assert exit_code == 0
+    assert observed_deadlines == [None]
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    err_lines = err_stream.getvalue().splitlines()
+    assert err_lines[0] == f"Log: {log_path}"
+    assert "several minutes" in err_lines[1]
+    assert len(err_lines) == 2
+
+
+def test_run_serve_start_stops_child_and_errors_on_installed_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+
+    fake_child = FakeBackgroundPopen(pid=9100)
+    monkeypatch.setattr(
+        commands_module,
+        "_spawn_background_server",
+        lambda **_kwargs: cast("subprocess.Popen[bytes]", fake_child),
+    )
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_start(
+        port=9379,
+        stdout=out_stream,
+        stderr=err_stream,
+        ready_timeout_sec=0.03,
+    )
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert fake_child.terminated is True
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert "Timed out" in err_stream.getvalue()
+
+
+def test_run_serve_start_reports_startup_error_file_when_background_exits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+
+    def fake_spawn(*, startup_error_path: Path, **_kwargs: Any) -> subprocess.Popen[bytes]:
+        startup_error_path.parent.mkdir(parents=True, exist_ok=True)
+        startup_error_path.write_text(f"{PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE}\n", encoding="utf-8")
+        return cast("subprocess.Popen[bytes]", FakeBackgroundPopen(pid=9200, poll_results=[1]))
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", fake_spawn)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_start(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert err_stream.getvalue() == f"{PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE}\n"
+
+
+def test_start_does_not_report_old_or_new_log_warnings_as_startup_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("old-error-from-previous-run\n", encoding="utf-8")
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+
+    monkeypatch.setattr(
+        commands_module,
+        "_spawn_background_server",
+        lambda **_kwargs: cast(
+            "subprocess.Popen[bytes]", FakeBackgroundPopen(pid=9201, poll_results=[1])
+        ),
+    )
+
+    err_default = io.StringIO()
+    assert run_serve_start(port=9379, stdout=io.StringIO(), stderr=err_default) == 1
+    assert err_default.getvalue() == "Background server exited before it was ready.\n"
+
+    def fake_spawn_writing_log(**_kwargs: Any) -> subprocess.Popen[bytes]:
+        with log_path.open("ab") as handle:
+            handle.write(b"Warning: no optional addon\nBackground setup in progress\n")
+        return cast("subprocess.Popen[bytes]", FakeBackgroundPopen(pid=9202, poll_results=[1]))
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", fake_spawn_writing_log)
+
+    err_from_log = io.StringIO()
+    assert run_serve_start(port=9379, stdout=io.StringIO(), stderr=err_from_log) == 1
+    assert err_from_log.getvalue() == "Background server exited before it was ready.\n"
+
+
+_SIGNAL_EXIT_CASES: list[tuple[int, int]] = [
+    (int(signal.SIGINT), 130),
+    (int(signal.SIGTERM), 143),
+]
+_SIGHUP = getattr(signal, "SIGHUP", None)
+if _SIGHUP is not None:
+    _SIGNAL_EXIT_CASES.append((int(_SIGHUP), 129))
+
+
+@pytest.mark.parametrize(("signum", "expected_code"), _SIGNAL_EXIT_CASES)
+def test_run_serve_start_stops_child_and_returns_signal_exit_code_when_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    signum: int,
+    expected_code: int,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+
+    fake_child = FakeBackgroundPopen(pid=9300)
+    monkeypatch.setattr(
+        commands_module,
+        "_spawn_background_server",
+        lambda **_kwargs: cast("subprocess.Popen[bytes]", fake_child),
+    )
+
+    timer = threading.Timer(0.03, lambda: os.kill(os.getpid(), signum))
+    timer.start()
+    try:
+        out_stream = io.StringIO()
+        err_stream = io.StringIO()
+        exit_code = run_serve_start(
+            port=9379,
+            stdout=out_stream,
+            stderr=err_stream,
+            ready_timeout_sec=5.0,
+        )
+    finally:
+        timer.cancel()
+
+    assert exit_code == expected_code
+    assert fake_child.terminated is True
+    assert out_stream.getvalue() == ""
+
+
+def test_run_serve_stop_returns_zero_silently_when_state_file_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+
+    err_stream = io.StringIO()
+    exit_code = run_serve_stop(port=9379, stderr=err_stream)
+
+    assert exit_code == 0
+    assert err_stream.getvalue() == ""
+
+
+def test_run_serve_stop_gracefully_stops_serve_and_deletes_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    write_serve_state(
+        ServeState(
+            pid=6001,
+            ws_endpoint="ws://127.0.0.1:9379/camoufox",
+            playwright_server_pid=6002,
+            browser_pid=6003,
+            xvfb_pid=6004,
+        ),
+        9379,
+        state_path,
+    )
+    sent_signals: list[tuple[int, int]] = []
+    serve_alive = True
+
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda _s, _p: True)
+
+    def fake_send(pid: int, sig: int) -> bool:
+        nonlocal serve_alive
+        sent_signals.append((pid, sig))
+        if sig == signal.SIGTERM:
+            serve_alive = False
+        return True
+
+    monkeypatch.setattr(commands_module, "_send_signal_to_pid", fake_send)
+    monkeypatch.setattr(
+        commands_module,
+        "is_same_process_alive",
+        lambda pid, _started=None: serve_alive if pid == 6001 else False,
+    )
+    monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda _rec: [])
+
+    err_stream = io.StringIO()
+    exit_code = run_serve_stop(
+        port=9379,
+        stderr=err_stream,
+        graceful_timeout_sec=0.2,
+        force_timeout_sec=0.1,
+    )
+
+    assert exit_code == 0
+    assert err_stream.getvalue() == ""
+    assert sent_signals == [(6001, signal.SIGTERM)]
+    assert state_path.exists() is False
+
+
+def test_run_serve_stop_escalates_sigterm_to_sigkill_and_cleans_children(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    write_serve_state(
+        ServeState(
+            pid=6101,
+            ws_endpoint="ws://127.0.0.1:9379/camoufox",
+            playwright_server_pid=6102,
+            browser_pid=6103,
+            xvfb_pid=6104,
+        ),
+        9379,
+        state_path,
+    )
+    sent_signals: list[tuple[int, int]] = []
+    serve_alive = True
+    cleaned_children: list[ServeState] = []
+
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda _s, _p: serve_alive)
+
+    def fake_send(pid: int, sig: int) -> bool:
+        nonlocal serve_alive
+        sent_signals.append((pid, sig))
+        if sig == getattr(signal, "SIGKILL", signal.SIGTERM):
+            serve_alive = False
+        return True
+
+    monkeypatch.setattr(commands_module, "_send_signal_to_pid", fake_send)
+    monkeypatch.setattr(
+        commands_module,
+        "is_same_process_alive",
+        lambda pid, _started=None: serve_alive if pid == 6101 else False,
+    )
+    monkeypatch.setattr(
+        commands_module,
+        "cleanup_recorded_processes",
+        lambda state: (cleaned_children.append(state), [])[1],
+    )
+
+    started = time.monotonic()
+    err_stream = io.StringIO()
+    exit_code = run_serve_stop(
+        port=9379,
+        stderr=err_stream,
+        graceful_timeout_sec=0.03,
+        force_timeout_sec=0.05,
+    )
+    elapsed = time.monotonic() - started
+
+    assert exit_code == 0
+    assert elapsed >= 0.025
+    assert sent_signals == [(6101, signal.SIGTERM), (6101, signal.SIGKILL)]
+    assert len(cleaned_children) == 1
+    assert state_path.exists() is False
+
+
+def test_run_serve_stop_preserves_state_and_fails_when_process_cannot_be_confirmed_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    write_serve_state(
+        ServeState(
+            pid=6201,
+            ws_endpoint="ws://127.0.0.1:9379/camoufox",
+            playwright_server_pid=6202,
+            browser_pid=6203,
+        ),
+        9379,
+        state_path,
+    )
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda _s, _p: True)
+    monkeypatch.setattr(commands_module, "_send_signal_to_pid", lambda _pid, _sig: True)
+    monkeypatch.setattr(commands_module, "is_same_process_alive", lambda _pid, _s=None: True)
+    monkeypatch.setattr(
+        commands_module,
+        "cleanup_recorded_processes",
+        lambda _state: ["browser (pid 6203)"],
+    )
+
+    err_stream = io.StringIO()
+    exit_code = run_serve_stop(
+        port=9379,
+        stderr=err_stream,
+        graceful_timeout_sec=0.02,
+        force_timeout_sec=0.02,
+    )
+
+    assert exit_code == 1
+    assert state_path.exists() is True
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert "serve (pid 6201)" in err_stream.getvalue()
+    assert "browser (pid 6203)" in err_stream.getvalue()
+
+
+def test_run_serve_stop_cleans_corrupt_state_without_killing_unknown_main_pid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        '{"pid":9999,"browserPid":3333,"xvfbPid":4444,"browserStartedAt":"a","xvfbStartedAt":"b"}',
+        encoding="utf-8",
+    )
+
+    killed_main: list[int] = []
+    monkeypatch.setattr(
+        commands_module,
+        "_send_signal_to_pid",
+        lambda pid, _sig: (killed_main.append(pid), True)[1],
+    )
+    snapshots = {
+        3333: state_module.ProcessSnapshot("camoufox -profile temp -juggler-pipe", started_at="a"),
+        4444: state_module.ProcessSnapshot("Xvfb :95", started_at="b"),
+    }
+    monkeypatch.setattr(state_module, "is_pid_alive", lambda pid: pid in snapshots)
+    monkeypatch.setattr(state_module, "inspect_process", snapshots.get)
+    stopped_children: list[int] = []
+
+    def stop_child(pid, sig):
+        stopped_children.append(pid)
+        del snapshots[pid]
+
+    monkeypatch.setattr(state_module.os, "kill", stop_child)
+
+    err_stream = io.StringIO()
+    exit_code = run_serve_stop(port=9379, stderr=err_stream)
+
+    assert exit_code == 0
+    assert killed_main == []
+    assert stopped_children == [3333, 4444]
+    assert state_path.exists() is False
+
+
+def test_run_serve_restart_runs_stop_then_start_with_forwarded_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_order: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_stop(**kwargs: Any) -> int:
+        call_order.append(("stop", kwargs))
+        return 0
+
+    def fake_start(**kwargs: Any) -> int:
+        call_order.append(("start", kwargs))
+        return 0
+
+    monkeypatch.setattr(commands_module, "run_serve_stop", fake_stop)
+    monkeypatch.setattr(commands_module, "run_serve_start", fake_start)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_restart(
+        port=9455,
+        playwright_core="/opt/pw",
+        stdout=out_stream,
+        stderr=err_stream,
+    )
+
+    assert exit_code == 0
+    assert [name for name, _ in call_order] == ["stop", "start"]
+    assert call_order[0][1]["port"] == 9455
+    assert call_order[1][1]["port"] == 9455
+    assert call_order[1][1]["playwright_core"] == "/opt/pw"
+
+
+def test_run_serve_restart_aborts_when_stop_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_stop(*, stderr: Any = None, **_kwargs: Any) -> int:
+        if stderr is not None:
+            print("Could not confirm process exit.", file=stderr)
+        return 1
+
+    def fail_start(**_kwargs: Any) -> int:
+        raise AssertionError("run_serve_start must not run when stop fails")
+
+    monkeypatch.setattr(commands_module, "run_serve_stop", fake_stop)
+    monkeypatch.setattr(commands_module, "run_serve_start", fail_start)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_restart(port=9455, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert err_stream.getvalue() == "Could not confirm process exit.\n"
+
+
+@pytest.mark.parametrize("action", ["run", "start", "stop", "restart"])
+def test_dispatch_serve_routes_each_action(
+    monkeypatch: pytest.MonkeyPatch,
+    action: Literal["run", "start", "stop", "restart"],
+) -> None:
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        commands_module,
+        "run_serve",
+        lambda **kwargs: (recorded.append(("run", kwargs)), 11)[1],
+    )
+    monkeypatch.setattr(
+        commands_module,
+        "run_serve_start",
+        lambda **kwargs: (recorded.append(("start", kwargs)), 12)[1],
+    )
+    monkeypatch.setattr(
+        commands_module,
+        "run_serve_stop",
+        lambda **kwargs: (recorded.append(("stop", kwargs)), 13)[1],
+    )
+    monkeypatch.setattr(
+        commands_module,
+        "run_serve_restart",
+        lambda **kwargs: (recorded.append(("restart", kwargs)), 14)[1],
+    )
+
+    cmd = ServeCommand(
+        action=action,
+        port=9500,
+        playwright_core=None if action == "stop" else "/pw/core",
+    )
+    expected_codes = {"run": 11, "start": 12, "stop": 13, "restart": 14}
+
+    actual_code = dispatch_serve(cmd, stdout=io.StringIO(), stderr=io.StringIO())
+
+    assert actual_code == expected_codes[action]
+    assert len(recorded) == 1
+    assert recorded[0][0] == action
+    assert recorded[0][1]["port"] == 9500
+    if action != "stop":
+        assert recorded[0][1]["playwright_core"] == "/pw/core"
+
+
+def test_check_port_available_detects_listening_socket_and_allows_free_port() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        busy_port = int(listener.getsockname()[1])
+
+        with pytest.raises(PortInUseError) as exc_info:
+            check_port_available(busy_port)
+
+        assert str(exc_info.value) == (
+            f"Port {busy_port} is already in use. Use --port to choose another port."
+        )
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        free_port = int(probe.getsockname()[1])
+
+    check_port_available(free_port)
+
+
+def test_run_serve_cleans_up_and_errors_when_state_file_write_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    stopped_xvfb: list[int] = []
+    handle = FakeServerHandle()
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=True, handle=handle)
+    monkeypatch.setattr(
+        server_module,
+        "stop_xvfb",
+        lambda xvfb: (stopped_xvfb.append(xvfb.pid), True)[1],
+    )
+
+    def fail_write(*_args: Any, **_kwargs: Any) -> str:
+        raise PermissionError("read-only state dir")
+
+    monkeypatch.setattr(server_module, "write_serve_state", fail_write)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert handle.closed_called is True
+    assert stopped_xvfb == [4004]
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert "Failed to write serve state file" in err_stream.getvalue()
+
+
+@pytest.mark.parametrize(("signum", "_expected_start_code"), _SIGNAL_EXIT_CASES)
+def test_run_serve_foreground_exits_zero_on_os_signal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    signum: int,
+    _expected_start_code: int,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+
+    def wait_for_real_signal(stop_event: threading.Event) -> Literal["stopped", "closed"]:
+        timer = threading.Timer(0.02, lambda: os.kill(os.getpid(), signum))
+        timer.start()
+        try:
+            stop_event.wait(timeout=2.0)
+        finally:
+            timer.cancel()
+        return "stopped" if stop_event.is_set() else "closed"
+
+    handle = FakeServerHandle(on_wait=wait_for_real_signal)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=True, handle=handle)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 0
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert err_stream.getvalue() == ""
+    assert handle.closed_called is True
+    assert state_path.exists() is False
+
+
+def test_run_serve_start_errors_when_spawning_background_process_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+
+    def fail_spawn(**_kwargs: Any) -> Any:
+        raise OSError("cannot execute python")
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", fail_spawn)
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    exit_code = run_serve_start(port=9379, stdout=out_stream, stderr=err_stream)
+
+    assert exit_code == 1
+    assert out_stream.getvalue() == ""
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert "cannot execute python" in err_stream.getvalue()
+
+
+def test_spawn_background_server_uses_detached_session_and_log_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    log_path = tmp_path / "logs" / "serve-9411.log"
+    err_path = tmp_path / "logs" / "startup.error"
+    captured: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+        captured.append((cmd, kwargs))
+        kwargs["stderr"].write(b"background-stderr\n")
+        kwargs["stderr"].flush()
+        return FakeBackgroundPopen(pid=7777)
+
+    monkeypatch.setattr(commands_module.sys, "platform", "linux")
+    monkeypatch.setattr(commands_module.subprocess, "Popen", fake_popen)
+
+    commands_module._spawn_background_server(
+        port=9411,
+        playwright_core="/opt/pw",
+        log_path=log_path,
+        startup_error_path=err_path,
+    )
+
+    assert len(captured) == 1
+    cmd, kwargs = captured[0]
+    assert cmd[-5:] == [
+        "stealthserp.serve.server",
+        "--port",
+        "9411",
+        "--playwright-core",
+        "/opt/pw",
+    ]
+    assert kwargs["start_new_session"] is True
+    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert kwargs["stdout"] == subprocess.DEVNULL
+    assert kwargs["env"][SERVE_LOG_FILE_ENV] == str(log_path)
+    assert kwargs["env"][SERVE_STARTUP_ERROR_FILE_ENV] == str(err_path)
+    assert log_path.read_text(encoding="utf-8") == "background-stderr\n"
+
+
+def test_run_serve_stop_preserves_corrupt_state_when_child_cannot_be_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text('{"pid":"bad","xvfbPid":4444}', encoding="utf-8")
+
+    monkeypatch.setattr(
+        commands_module,
+        "cleanup_recorded_processes",
+        lambda _rec: ["Xvfb (pid 4444)"],
+    )
+
+    err_stream = io.StringIO()
+    exit_code = run_serve_stop(port=9379, stderr=err_stream)
+
+    assert exit_code == 1
+    assert state_path.exists() is True
+    assert len(err_stream.getvalue().splitlines()) == 1
+    assert "Xvfb (pid 4444)" in err_stream.getvalue()
+
+
+def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_path: Path) -> None:
+    from stealthserp.browser.camoufox import is_camoufox_installed, resolve_executable_path
+    from stealthserp.serve.playwright_node import resolve_playwright_core
+
+    if (
+        not shutil.which("node")
+        or not shutil.which("playwright-cli")
+        or not is_camoufox_installed()
+    ):
+        pytest.skip("Requires installed Camoufox, node and playwright-cli")
+    binary = resolve_executable_path()
+    if not binary:
+        from camoufox import pkgman
+
+        binary = str(pkgman.launch_path(pkgman.camoufox_path(download_if_missing=False)))
+    core = resolve_playwright_core()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "CAMOUFOX_EXECUTABLE_PATH": binary,
+        "TMPDIR": str(tmp_path),
+        "LANG": "C.UTF-8",
+        "LOCALAPPDATA": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+    }
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    state_root = (
+        tmp_path / "Library" / "Application Support" if sys.platform == "darwin" else tmp_path
+    )
+    state_dir = state_root / "stealthserp"
+    state_dir.mkdir(parents=True)
+    log = state_dir / f"serve-{port}.log"
+    state = state_dir / f"serve-{port}.json"
+    log.write_text("earlier run\n")
+    node_probe = tmp_path / "log-probe.cjs"
+    node_probe.write_text('console.error("server stderr probe");')
+    env["NODE_OPTIONS"] = f'--require="{node_probe.as_posix()}"'
+
+    def serve(action: str):
+        return subprocess.run(
+            [sys.executable, "-m", "stealthserp", "serve", action, "--port", str(port)],
+            env=env,
+            cwd=tmp_path,
+            timeout=110,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    try:
+        started = serve("start")
+        assert started.returncode == 0, started.stderr
+        endpoint = f"ws://127.0.0.1:{port}/camoufox"
+        assert started.stdout == f"{endpoint}\n"
+        assert started.stderr == f"Log: {log}\n"
+        record = json.loads(state.read_text())
+        assert record["browserPid"] > 0
+        assert record["wsEndpoint"] == endpoint
+        clients = """
+        const {firefox} = require(process.argv[1]);
+        async function inspect(browser) {
+          const page = await browser.newPage({viewport:null});
+          return page.evaluate(() => [navigator.userAgent,navigator.platform,navigator.languages,
+            navigator.hardwareConcurrency, screen.width, screen.height]);
+        }
+        async function run() {
+          const first = await firefox.connect(process.argv[2]);
+          const second = await firefox.connect(process.argv[2]);
+          try {
+            console.log(JSON.stringify([await inspect(first), await inspect(second)]));
+          } finally {
+            await Promise.all([first.close(),second.close()]);
+          }
+        }
+        run().catch(error => { console.error(error); process.exit(1); });
+        """
+        connected = subprocess.run(
+            ["node", "-e", clients, str(core), endpoint],
+            cwd=tmp_path,
+            env=env,
+            timeout=45,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        first, second = json.loads(connected.stdout)
+        assert first[0] and first == second
+        assert json.loads(state.read_text())["browserPid"] == record["browserPid"]
+        assert log.read_text().startswith("earlier run\n")
+        assert "server stderr probe" in log.read_text()
+    finally:
+        stopped = serve("stop")
+        assert stopped.returncode == 0, stopped.stderr
+        assert not state.exists()
+
+
+def _write_sample_state(state_path: Path) -> ServeState:
+    state = ServeState(
+        pid=9000,
+        ws_endpoint="ws://127.0.0.1:9379/camoufox",
+        playwright_server_pid=9001,
+        browser_pid=9002,
+        started_at="123",
+    )
+    write_serve_state(state, 9379, state_path)
+    return state
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+@pytest.mark.parametrize(
+    "scenario", ["dead", "unrelated", "reused", "corrupt", "unreadable_process"]
+)
+def test_stale_state_does_not_signal_unknown_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: Literal["start", "stop"], scenario: str
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    _write_sample_state(state_path)
+    if scenario == "corrupt":
+        state_path.write_bytes(b"{broken\xff")
+    before = state_path.read_bytes()
+    snapshots = {
+        "unrelated": state_module.ProcessSnapshot("other stealthserp serve", started_at="123"),
+        "reused": state_module.ProcessSnapshot("stealthserp serve", started_at="456"),
+    }
+    monkeypatch.setattr(
+        state_module, "is_pid_alive", lambda pid: pid == 9000 and scenario != "dead"
+    )
+    monkeypatch.setattr(state_module, "inspect_process", lambda pid: snapshots.get(scenario))
+    monkeypatch.setattr(
+        commands_module, "_send_signal_to_pid", lambda *args: pytest.fail("wrong owner")
+    )
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+    spawned = []
+
+    def spawn(**kwargs):
+        assert not state_path.exists()
+        spawned.append(True)
+        _write_sample_state(state_path)
+        return FakeBackgroundPopen(pid=9000)
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    out, err = io.StringIO(), io.StringIO()
+    code = dispatch_serve(ServeCommand(action=action), stdout=out, stderr=err)
+    if scenario == "unreadable_process":
+        assert code == 1
+        assert state_path.read_bytes() == before
+        assert not spawned and not out.getvalue()
+        assert err.getvalue() == "Could not verify process 9000.\n"
+    else:
+        assert code == 0
+        assert bool(spawned) == (action == "start")
+        assert state_path.exists() == (action == "start")
+
+
+def test_start_rejects_state_published_at_ninety_second_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    clock = [0.0]
+    child = FakeBackgroundPopen(pid=9000)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+    monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda rec: [])
+    monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
+
+    def spawn(**kwargs):
+        clock[0] = 90.0
+        _write_sample_state(state_path)
+        return child
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    out, err = io.StringIO(), io.StringIO()
+    assert run_serve_start(stdout=out, stderr=err) == 1
+    assert err.getvalue() == "Timed out waiting for background server after 90s.\n"
+    assert not out.getvalue() and child.terminated
+
+
+def test_linux_stop_uses_ten_then_two_seconds_with_real_wait_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    _write_sample_state(state_path)
+    monkeypatch.setattr(commands_module.sys, "platform", "linux")
+    monkeypatch.setattr(state_module.sys, "platform", "linux")
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda state, port: True)
+    monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda state: [])
+
+    clock = [0.0]
+    alive = [True]
+    sent: list[tuple[int, int, float]] = []
+
+    def fake_sleep(duration: float) -> None:
+        clock[0] += duration
+
+    def fake_kill(pid: int, sig: int) -> None:
+        sent.append((pid, sig, clock[0]))
+        if sig == signal.SIGKILL:
+            alive[0] = False
+
+    monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(commands_module.time, "sleep", fake_sleep)
+    monkeypatch.setattr(commands_module.os, "kill", fake_kill)
+    monkeypatch.setattr(commands_module, "is_same_process_alive", lambda pid, started: alive[0])
+
+    assert run_serve_stop() == 0
+    assert len(sent) == 2
+    assert sent[0][:2] == (9000, signal.SIGTERM)
+    assert sent[1][:2] == (9000, signal.SIGKILL)
+    assert sent[1][2] == pytest.approx(10.0)
+    assert not state_path.exists()
+
+
+def test_windows_stop_creates_request_file_detected_and_deleted_by_real_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(state_module, "get_serve_state_path", lambda port: state_path)
+    monkeypatch.setattr(server_module.sys, "platform", "win32")
+    monkeypatch.setattr(commands_module.sys, "platform", "win32")
+    monkeypatch.setattr(state_module.sys, "platform", "win32")
+    monkeypatch.setattr(server_module, "_STOP_POLL_INTERVAL_SEC", 0.01)
+
+    self_pid = os.getpid()
+    self_started_at = "638000000000000100"
+    server_alive = threading.Event()
+    server_alive.set()
+    stop_file_observed = threading.Event()
+    stop_result: list[int] = []
+    stop_err = io.StringIO()
+
+    def fake_powershell(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        script = cmd[-1]
+        if f"ProcessId = {self_pid}" in script:
+            if not server_alive.is_set():
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            payload = {
+                "startedAt": self_started_at,
+                "commandLine": "python.exe -m stealthserp.serve.server --port 9379",
+            }
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+        if "ProcessId = 2002" in script:
+            payload = {
+                "startedAt": "638000000000000200",
+                "commandLine": "node.exe -e __STEALTHSERP_SERVE__:",
+            }
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps(payload) if server_alive.is_set() else "", ""
+            )
+        if "ProcessId = 3003" in script:
+            payload = {
+                "startedAt": "638000000000000300",
+                "commandLine": "camoufox.exe -profile temp -juggler-pipe",
+            }
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps(payload) if server_alive.is_set() else "", ""
+            )
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(state_module.subprocess, "run", fake_powershell)
+    monkeypatch.setattr(
+        commands_module.os, "kill", lambda *args: pytest.fail("graceful stop must not kill")
+    )
+    monkeypatch.setattr(
+        state_module.os, "kill", lambda *args: pytest.fail("exited children must not be killed")
+    )
+
+    handle = FakeServerHandle(pid=2002, browser_pid=3003, on_close=server_alive.clear)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=False, handle=handle)
+    monkeypatch.setattr(server_module, "process_start_time", state_module.process_start_time)
+    monkeypatch.setattr(
+        server_module, "cleanup_recorded_processes", state_module.cleanup_recorded_processes
+    )
+
+    expected_stop_file = state_path.with_suffix(f".{self_pid}.{self_started_at}.stop")
+    real_exists = Path.exists
+
+    def watch_exists(path_obj: Path) -> bool:
+        exists = real_exists(path_obj)
+        if path_obj == expected_stop_file and exists:
+            stop_file_observed.set()
+        return exists
+
+    monkeypatch.setattr(Path, "exists", watch_exists)
+
+    def trigger_stop() -> None:
+        deadline = time.monotonic() + 3.0
+        while not state_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        stop_result.append(run_serve_stop(port=9379, stderr=stop_err))
+
+    stopper = threading.Thread(target=trigger_stop, daemon=True)
+    stopper.start()
+
+    out_stream = io.StringIO()
+    err_stream = io.StringIO()
+    serve_code = run_serve(port=9379, stdout=out_stream, stderr=err_stream)
+    stopper.join(timeout=5.0)
+
+    assert serve_code == 0
+    assert stop_result == [0]
+    assert stop_file_observed.is_set() is True
+    assert not list(state_path.parent.glob("*.stop"))
+    assert not state_path.exists()
+    assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert err_stream.getvalue() == ""
+    assert stop_err.getvalue() == ""
+
+
+def test_windows_stop_escalates_after_ten_seconds_and_waits_two_seconds_via_real_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    state = _write_sample_state(state_path)
+    monkeypatch.setattr(state_module, "get_serve_state_path", lambda port: state_path)
+    monkeypatch.setattr(commands_module.sys, "platform", "win32")
+    monkeypatch.setattr(state_module.sys, "platform", "win32")
+
+    clock = [0.0]
+    serve_alive = [True]
+    kill_events: list[tuple[int, int, float, bool]] = []
+    stop_file_seen_during_graceful = [False]
+    expected_stop_file = state_path.with_suffix(f".{state.pid}.{state.started_at}.stop")
+
+    def fake_powershell(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        script = cmd[-1]
+        if f"ProcessId = {state.pid}" in script and serve_alive[0]:
+            payload = {
+                "startedAt": state.started_at,
+                "commandLine": "python.exe -m stealthserp.serve.server --port 9379",
+            }
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def fake_sleep(duration: float) -> None:
+        if expected_stop_file.exists():
+            stop_file_seen_during_graceful[0] = True
+        clock[0] += duration
+
+    def fake_kill(pid: int, sig: int) -> None:
+        kill_events.append((pid, sig, clock[0], expected_stop_file.exists()))
+        if pid == state.pid and sig == signal.SIGTERM:
+            serve_alive[0] = False
+
+    monkeypatch.setattr(state_module.subprocess, "run", fake_powershell)
+    monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(commands_module.time, "sleep", fake_sleep)
+    monkeypatch.setattr(commands_module.os, "kill", fake_kill)
+
+    err_stream = io.StringIO()
+    assert run_serve_stop(stderr=err_stream) == 0
+    assert stop_file_seen_during_graceful[0] is True
+    assert len(kill_events) == 1
+    assert kill_events[0][0] == state.pid
+    assert kill_events[0][1] == signal.SIGTERM
+    assert kill_events[0][2] == pytest.approx(10.0)
+    assert kill_events[0][3] is False
+    assert not list(state_path.parent.glob("*.stop"))
+    assert not state_path.exists()
+    assert err_stream.getvalue() == ""
+
+
+def test_windows_stop_fails_when_forced_kill_survives_two_seconds_via_real_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    state = _write_sample_state(state_path)
+    monkeypatch.setattr(state_module, "get_serve_state_path", lambda port: state_path)
+    monkeypatch.setattr(commands_module.sys, "platform", "win32")
+    monkeypatch.setattr(state_module.sys, "platform", "win32")
+
+    clock = [0.0]
+
+    def fake_powershell(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        script = cmd[-1]
+        if f"ProcessId = {state.pid}" in script:
+            payload = {
+                "startedAt": state.started_at,
+                "commandLine": "python.exe -m stealthserp.serve.server --port 9379",
+            }
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(state_module.subprocess, "run", fake_powershell)
+    monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(commands_module.time, "sleep", lambda d: clock.__setitem__(0, clock[0] + d))
+    monkeypatch.setattr(commands_module.os, "kill", lambda pid, sig: None)
+
+    err_stream = io.StringIO()
+    assert run_serve_stop(stderr=err_stream) == 1
+    assert clock[0] == pytest.approx(12.0)
+    assert state_path.exists() is True
+    assert not list(state_path.parent.glob("*.stop"))
+    assert f"serve (pid {state.pid})" in err_stream.getvalue()
+
+
+def test_slow_install_is_excluded_and_xvfb_and_options_share_sixty_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    calls: list[dict[str, Any]] = []
+    _patch_foreground_happy_deps(monkeypatch, launch_calls=calls)
+    clock = [0.0]
+    monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
+
+    def install():
+        clock[0] += 300
+
+    def xvfb(**kwargs):
+        clock[0] += 20
+        return _fake_xvfb()
+
+    def options(**kwargs):
+        clock[0] += 15
+        assert kwargs["camel_case"]
+        return {}
+
+    monkeypatch.setattr(server_module, "ensure_camoufox_installed", install)
+    monkeypatch.setattr(server_module, "start_xvfb", xvfb)
+    monkeypatch.setattr(server_module, "build_launch_options", options)
+    assert run_serve(stdout=io.StringIO(), stderr=io.StringIO()) == 0
+    assert calls[0]["timeout_sec"] == 25
+
+
+def test_options_timeout_does_not_wait_for_blocked_builder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    calls: list[dict[str, Any]] = []
+    stopped_xvfb: list[int] = []
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=True, launch_calls=calls)
+    monkeypatch.setattr(
+        server_module,
+        "stop_xvfb",
+        lambda xvfb: (stopped_xvfb.append(xvfb.pid), True)[1],
+    )
+    release = threading.Event()
+    builder_finished = threading.Event()
+    late_options: dict[str, Any] = {"headless": False, "env": {"DISPLAY": ":95"}}
+
+    def slow_builder(**_kwargs: Any) -> dict[str, Any]:
+        release.wait(3)
+        builder_finished.set()
+        return late_options
+
+    monkeypatch.setattr(server_module, "build_launch_options", slow_builder)
+    out = io.StringIO()
+    err = io.StringIO()
+    try:
+        started = time.monotonic()
+        assert run_serve(stdout=out, stderr=err, launch_timeout_sec=0.1) == 1
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+
+    assert builder_finished.wait(2)
+    deadline = time.monotonic() + 2.0
+    while late_options and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert late_options == {}
+    assert not calls
+    assert stopped_xvfb == [4004]
+    assert out.getvalue() == ""
+    err_lines = err.getvalue().splitlines()
+    assert len(err_lines) == 1
+    assert "timed out" in err_lines[0]
+
+
+def test_options_signal_aborts_cleans_xvfb_discards_late_result_and_exits_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    calls: list[dict[str, Any]] = []
+    stopped_xvfb: list[int] = []
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=True, launch_calls=calls)
+    monkeypatch.setattr(
+        server_module,
+        "stop_xvfb",
+        lambda xvfb: (stopped_xvfb.append(xvfb.pid), True)[1],
+    )
+    release = threading.Event()
+    builder_started = threading.Event()
+    builder_finished = threading.Event()
+    late_options: dict[str, Any] = {"headless": False}
+
+    def blocked_builder(**_kwargs: Any) -> dict[str, Any]:
+        builder_started.set()
+        release.wait(5)
+        builder_finished.set()
+        return late_options
+
+    monkeypatch.setattr(server_module, "build_launch_options", blocked_builder)
+
+    def send_sigterm() -> None:
+        if builder_started.wait(2):
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    signaler = threading.Thread(target=send_sigterm, daemon=True)
+    signaler.start()
+    out = io.StringIO()
+    err = io.StringIO()
+    try:
+        started = time.monotonic()
+        exit_code = run_serve(stdout=out, stderr=err, launch_timeout_sec=10.0)
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        signaler.join(timeout=2)
+
+    assert exit_code == 0
+    assert elapsed < 1.5
+    assert not calls
+    assert stopped_xvfb == [4004]
+    assert out.getvalue() == ""
+    assert err.getvalue() == ""
+    assert builder_finished.wait(2)
+    deadline = time.monotonic() + 2.0
+    while late_options and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert late_options == {}
+
+
+@pytest.mark.parametrize(
+    "builder_failure",
+    [
+        lambda **_kw: (_ for _ in ()).throw(RuntimeError("line1\nline2")),
+        lambda **_kw: (_ for _ in ()).throw(KeyError("missing_key")),
+        lambda **_kw: None,
+    ],
+)
+def test_options_failure_or_invalid_result_writes_single_line_and_stops_launch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    builder_failure: Callable[..., Any],
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    calls: list[dict[str, Any]] = []
+    stopped_xvfb: list[int] = []
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=True, launch_calls=calls)
+    monkeypatch.setattr(
+        server_module,
+        "stop_xvfb",
+        lambda xvfb: (stopped_xvfb.append(xvfb.pid), True)[1],
+    )
+    monkeypatch.setattr(server_module, "build_launch_options", builder_failure)
+
+    out = io.StringIO()
+    err = io.StringIO()
+    exit_code = run_serve(stdout=out, stderr=err)
+
+    assert exit_code == 1
+    assert out.getvalue() == ""
+    assert len(err.getvalue().splitlines()) == 1
+    assert not calls
+    assert stopped_xvfb == [4004]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM subprocess test")
+def test_foreground_process_exit_zero_not_delayed_by_blocked_options_thread(
+    tmp_path: Path,
+) -> None:
+    marker = tmp_path / "builder-started"
+    script = f"""
+import pathlib, time
+from stealthserp.serve import server as server_module
+server_module.resolve_playwright_core = lambda _p=None: pathlib.Path("/fake/index.js")
+server_module.resolve_node_executable = lambda: "/usr/bin/node"
+server_module.check_port_available = lambda _port: None
+server_module.ensure_camoufox_installed = lambda: "/fake/camoufox"
+server_module.resolve_display_mode = lambda *, force_headed=False: (True, False)
+def blocked_builder(**_kwargs):
+    pathlib.Path({str(marker)!r}).write_text("started", encoding="utf-8")
+    time.sleep(30)
+    return {{}}
+server_module.build_launch_options = blocked_builder
+raise SystemExit(server_module.run_serve(port=19499, launch_timeout_sec=30.0))
+"""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while not marker.exists() and time.monotonic() < deadline:
+            assert proc.poll() is None
+            time.sleep(0.01)
+        assert marker.exists() is True
+        started = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        stdout_text, stderr_text = proc.communicate(timeout=3.0)
+        elapsed = time.monotonic() - started
+        assert proc.returncode == 0
+        assert elapsed < 2.0
+        assert stdout_text == ""
+        assert stderr_text == ""
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc unreaped zombie stop test")
+def test_serve_stop_succeeds_and_removes_state_for_unreaped_linux_zombie_child(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        deadline = time.monotonic() + 5.0
+        stat_path = Path(f"/proc/{child.pid}/stat")
+        became_zombie = False
+        while time.monotonic() < deadline:
+            text = stat_path.read_text(encoding="utf-8", errors="replace")
+            fields = text[text.rfind(") ") + 2 :].strip().split(" ")
+            if fields and fields[0] == "Z":
+                became_zombie = True
+                break
+            time.sleep(0.01)
+        assert became_zombie is True
+
+        write_serve_state(
+            ServeState(
+                pid=999999,
+                ws_endpoint="ws://127.0.0.1:9379/camoufox",
+                playwright_server_pid=999998,
+                browser_pid=child.pid,
+                browser_started_at="boot:12345",
+            ),
+            9379,
+            state_path,
+        )
+        err_stream = io.StringIO()
+        assert run_serve_stop(port=9379, stderr=err_stream) == 0
+        assert err_stream.getvalue() == ""
+        assert not state_path.exists()
+    finally:
+        child.wait(timeout=5.0)
+
+
+def test_final_verified_cleanup_removes_state_after_failed_close(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    handle = FakeServerHandle(close_result=(False, "close failed"))
+    _patch_foreground_happy_deps(monkeypatch, handle=handle)
+    assert run_serve(stdout=io.StringIO(), stderr=io.StringIO()) == 0
+    assert handle.closed_called and not state_path.exists()

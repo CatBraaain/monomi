@@ -1,0 +1,487 @@
+import asyncio
+import json
+import os
+import signal
+import sys
+from collections.abc import Generator
+from contextlib import contextmanager
+from io import StringIO
+from typing import Any, ClassVar
+
+import pytest
+
+from stealthserp import cli
+from stealthserp.browser.session import BrowserLaunchError
+from stealthserp.engines.common import SearchResult
+from stealthserp.fetch.types import FetchFallback, FetchResponse
+from stealthserp.search import SearchFailedError, SearchFallback, SearchResponse
+from stealthserp.usage import FULL_USAGE, SEARCH_USAGE
+
+
+@contextmanager
+def _captured_output() -> Generator[tuple[StringIO, StringIO], None, None]:
+    stdout, stderr = StringIO(), StringIO()
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = stdout, stderr
+    try:
+        yield stdout, stderr
+    finally:
+        sys.stdout, sys.stderr = original_stdout, original_stderr
+
+
+class _FakeSession:
+    instances: ClassVar[list["_FakeSession"]] = []
+    closed: ClassVar[list["_FakeSession"]] = []
+    warnings_on_close: ClassVar[list[str]] = []
+    on_close: ClassVar[Any] = None
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        _FakeSession.instances.append(self)
+
+    @property
+    def is_closed(self) -> bool:
+        return self in _FakeSession.closed
+
+    async def close(self) -> list[str]:
+        on_close = _FakeSession.on_close
+        if on_close is not None:
+            await on_close()
+        _FakeSession.closed.append(self)
+        return list(_FakeSession.warnings_on_close)
+
+
+@pytest.fixture
+def fake_sessions(monkeypatch: pytest.MonkeyPatch) -> Generator[list[_FakeSession], None, None]:
+    monkeypatch.setattr(_FakeSession, "instances", [])
+    monkeypatch.setattr(_FakeSession, "closed", [])
+    monkeypatch.setattr(_FakeSession, "warnings_on_close", [])
+    monkeypatch.setattr(_FakeSession, "on_close", None)
+    monkeypatch.setattr(cli, "BrowserSession", _FakeSession)
+    yield _FakeSession.instances
+
+
+def _stub_execute_search(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[str]:
+    calls: list[str] = []
+
+    async def fake_execute_search(
+        session: Any,
+        query: str,
+        *,
+        lang: str | None = None,
+        engine: str | None = None,
+        challenge_checker: Any = None,
+    ) -> Any:
+        calls.append(f"{query}|{lang}|{engine}")
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(cli, "execute_search", fake_execute_search)
+    return calls
+
+
+def _stub_execute_fetch(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[str]:
+    calls: list[str] = []
+
+    async def fake_execute_fetch(url: str, *, session: Any = None) -> Any:
+        calls.append(url)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(cli, "execute_fetch", fake_execute_fetch)
+    return calls
+
+
+def _search_response() -> SearchResponse:
+    return SearchResponse(
+        query="query",
+        engine="duck",
+        took_ms=12,
+        results=[SearchResult(rank=1, title="Title", url="https://example.com", snippet="Snippet")],
+        fallbacks=[],
+    )
+
+
+def _fetch_response(body: str = "# Title\n\n- URL: https://example.com\n\nBody") -> FetchResponse:
+    return FetchResponse(
+        url="https://example.com",
+        backend="camoufox",
+        title="Title",
+        body=body,
+        took_ms=20,
+        fallbacks=[FetchFallback(backend="rss", error="http 403")],
+    )
+
+
+def test_help_prints_full_usage_to_stdout() -> None:
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["--help"])
+
+    assert exit_code == 0
+    assert stdout.getvalue() == f"{FULL_USAGE}\n"
+    assert stderr.getvalue() == ""
+
+
+def test_no_arguments_prints_full_usage_to_stderr() -> None:
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main([])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == f"{FULL_USAGE}\n"
+
+
+def test_unknown_flag_prints_subcommand_usage_to_stderr() -> None:
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query", "--unknown"])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == f"{SEARCH_USAGE}\n"
+
+
+def test_search_prints_markdown_and_passes_options(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    calls = _stub_execute_search(monkeypatch, _search_response())
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query", "--lang", "JA", "--engine", "duck"])
+
+    assert exit_code == 0
+    assert stdout.getvalue() == ("# query (duck)\n\n1. [Title](https://example.com)\n   Snippet\n")
+    assert calls == ["query|JA|duck"]
+    assert stderr.getvalue() == ""
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+def test_search_prints_single_line_json(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    _stub_execute_search(monkeypatch, _search_response())
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query", "--json"])
+
+    assert exit_code == 0
+    assert json.loads(stdout.getvalue()) == {
+        "query": "query",
+        "engine": "duck",
+        "tookMs": 12,
+        "results": [
+            {
+                "rank": 1,
+                "title": "Title",
+                "url": "https://example.com",
+                "snippet": "Snippet",
+            }
+        ],
+        "fallbacks": [],
+    }
+    assert stdout.getvalue().endswith("\n")
+    assert stdout.getvalue().count("\n") == 1
+    assert stderr.getvalue() == ""
+
+
+def test_search_failure_prints_one_line_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    failure = SearchFailedError(
+        [
+            SearchFallback(engine="google", reason="captcha"),
+            SearchFallback(engine="duck", reason="no results"),
+        ]
+    )
+    _stub_execute_search(monkeypatch, failure)
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query"])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == "Search failed: google: captcha; duck: no results\n"
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+def test_search_launch_failure_prints_one_line_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    _stub_execute_search(monkeypatch, BrowserLaunchError("Timed out\nwhile launching\nthe browser"))
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query"])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == "Timed out while launching the browser\n"
+
+
+def test_search_unexpected_error_prints_error_line(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    _stub_execute_search(monkeypatch, RuntimeError("boom\nboom"))
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query"])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == "error: boom boom\n"
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+def test_close_warning_goes_to_stderr_without_changing_exit_code(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    _stub_execute_search(monkeypatch, _search_response())
+    monkeypatch.setattr(_FakeSession, "warnings_on_close", ["could not confirm Xvfb stopped"])
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query"])
+
+    assert exit_code == 0
+    assert stdout.getvalue().startswith("# query (duck)\n")
+    assert stderr.getvalue() == "Warning: could not confirm Xvfb stopped\n"
+
+
+def _signal_cases() -> list[pytest.ParameterSet]:
+    cases = [(signal.SIGINT, 130), (signal.SIGTERM, 143)]
+    if hasattr(signal, "SIGHUP"):
+        cases.append((signal.SIGHUP, 129))
+    return [
+        pytest.param(signum, expected, id=signal.Signals(signum).name) for signum, expected in cases
+    ]
+
+
+@pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
+def test_search_signal_closes_browser_and_exits_with_signal_code(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_sessions: list[_FakeSession],
+    signum: int,
+    expected_exit_code: int,
+) -> None:
+    async def interrupted_execute_search(
+        session: Any,
+        query: str,
+        *,
+        lang: str | None = None,
+        engine: str | None = None,
+        challenge_checker: Any = None,
+    ) -> Any:
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.05, os.kill, os.getpid(), signum)
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(cli, "execute_search", interrupted_execute_search)
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["search", "query"])
+
+    assert exit_code == expected_exit_code
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == ""
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+@pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
+def test_search_signal_during_final_close_still_closes_browser(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_sessions: list[_FakeSession],
+    signum: int,
+    expected_exit_code: int,
+) -> None:
+    async def signal_then_finish_close() -> None:
+        os.kill(os.getpid(), signum)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(_FakeSession, "on_close", signal_then_finish_close)
+    _stub_execute_search(monkeypatch, _search_response())
+
+    with _captured_output() as (stdout, _stderr):
+        exit_code = cli.main(["search", "query"])
+
+    assert exit_code == expected_exit_code
+    assert stdout.getvalue() == ""
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+def test_fetch_prints_markdown_with_single_trailing_newline(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    calls = _stub_execute_fetch(monkeypatch, _fetch_response(body="# Title\n\nBody"))
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["fetch", "https://example.com/"])
+
+    assert exit_code == 0
+    assert stdout.getvalue() == "# Title\n\nBody\n"
+    assert calls == ["https://example.com/"]
+    assert stderr.getvalue() == ""
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+def test_fetch_prints_json(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    _stub_execute_fetch(monkeypatch, _fetch_response())
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["fetch", "https://example.com/", "--json"])
+
+    assert exit_code == 0
+    assert json.loads(stdout.getvalue()) == {
+        "url": "https://example.com",
+        "backend": "camoufox",
+        "title": "Title",
+        "body": "# Title\n\n- URL: https://example.com\n\nBody",
+        "tookMs": 20,
+        "fallbacks": [{"backend": "rss", "error": "http 403"}],
+    }
+    assert stdout.getvalue().count("\n") == 1
+    assert stderr.getvalue() == ""
+
+
+def test_fetch_invalid_url_prints_one_line_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    from stealthserp.fetch.types import InvalidFetchUrlError
+
+    _stub_execute_fetch(monkeypatch, InvalidFetchUrlError("expected an absolute http or https URL"))
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["fetch", "ftp://example.com/"])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == "expected an absolute http or https URL\n"
+
+
+def test_fetch_failure_prints_fetch_failed_line(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
+) -> None:
+    from stealthserp.fetch.types import FetchFailedError
+
+    _stub_execute_fetch(
+        monkeypatch,
+        FetchFailedError(
+            [
+                FetchFallback(backend="rss", error="http 403"),
+                FetchFallback(backend="camoufox", error="captcha"),
+            ]
+        ),
+    )
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["fetch", "https://example.com/"])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == "Fetch failed: rss: http 403; camoufox: captcha\n"
+
+
+@pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
+def test_fetch_signal_closes_browser_and_exits_with_signal_code(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_sessions: list[_FakeSession],
+    signum: int,
+    expected_exit_code: int,
+) -> None:
+    async def interrupted_execute_fetch(url: str, *, session: Any = None) -> Any:
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.05, os.kill, os.getpid(), signum)
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(cli, "execute_fetch", interrupted_execute_fetch)
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["fetch", "https://example.com/"])
+
+    assert exit_code == expected_exit_code
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == ""
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+@pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
+def test_fetch_signal_during_final_close_still_closes_browser(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_sessions: list[_FakeSession],
+    signum: int,
+    expected_exit_code: int,
+) -> None:
+    async def signal_then_finish_close() -> None:
+        os.kill(os.getpid(), signum)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(_FakeSession, "on_close", signal_then_finish_close)
+    _stub_execute_fetch(monkeypatch, _fetch_response())
+
+    with _captured_output() as (stdout, _stderr):
+        exit_code = cli.main(["fetch", "https://example.com/"])
+
+    assert exit_code == expected_exit_code
+    assert stdout.getvalue() == ""
+    assert [session.is_closed for session in fake_sessions] == [True]
+
+
+def test_login_delegates_to_run_login_twitter(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def fake_run_login_twitter() -> int:
+        calls.append("login")
+        return 0
+
+    monkeypatch.setattr(cli, "run_login_twitter", fake_run_login_twitter)
+
+    assert cli.main(["login", "twitter"]) == 0
+    assert calls == ["login"]
+
+
+def test_display_delegates_to_run_display(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake_run_display(action: str) -> int:
+        calls.append(action)
+        return 0
+
+    monkeypatch.setattr(cli, "run_display", fake_run_display)
+
+    assert cli.main(["display", "hide"]) == 0
+    assert calls == ["hide"]
+
+
+def test_serve_delegates_to_dispatch_serve(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Any] = []
+
+    def fake_dispatch_serve(command: Any) -> int:
+        calls.append(command)
+        return 7
+
+    monkeypatch.setattr(cli, "dispatch_serve", fake_dispatch_serve)
+
+    assert cli.main(["serve", "start", "--port", "9380"]) == 7
+    assert calls[0].action == "start"
+    assert calls[0].port == 9380
+
+
+def test_mcp_delegates_to_run_mcp_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def fake_run_mcp_server() -> int:
+        calls.append("mcp")
+        return 129
+
+    monkeypatch.setattr(cli, "run_mcp_server", fake_run_mcp_server)
+
+    assert cli.main(["mcp"]) == 129
+    assert calls == ["mcp"]
+
+
+def test_keyboard_interrupt_exits_130(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raising_dispatch(command: Any) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_dispatch", raising_dispatch)
+
+    assert cli.main(["mcp"]) == 130

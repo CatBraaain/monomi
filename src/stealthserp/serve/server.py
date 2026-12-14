@@ -1,0 +1,441 @@
+import errno
+import os
+import socket
+import sys
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TextIO
+
+from stealthserp.args import DEFAULT_SERVE_PORT, ServeCommand, UsageError, parse_args
+from stealthserp.browser.camoufox import (
+    BROWSER_LAUNCH_TIMEOUT_SEC,
+    CamoufoxError,
+    build_launch_options,
+    ensure_camoufox_installed,
+    resolve_display_mode,
+)
+from stealthserp.browser.xvfb import XvfbError, XvfbProcess, start_xvfb, stop_xvfb
+from stealthserp.paths import get_serve_state_path
+from stealthserp.serve.playwright_node import (
+    SERVE_HOST,
+    PlaywrightLaunchInterruptedError,
+    PlaywrightLaunchTimeoutError,
+    PlaywrightNodeError,
+    PlaywrightServerHandle,
+    PortInUseError,
+    launch_playwright_server,
+    resolve_node_executable,
+    resolve_playwright_core,
+    run_launch_step,
+)
+from stealthserp.serve.state import (
+    RecordedChildPids,
+    ServeState,
+    ServeStateError,
+    cleanup_recorded_processes,
+    inspect_process,
+    process_start_time,
+    remove_serve_state,
+    windows_stop_path,
+    write_serve_state,
+)
+from stealthserp.signals import managed_signals
+
+SERVE_LOG_FILE_ENV = "STEALTHSERP_SERVE_LOG_FILE"
+SERVE_STARTUP_ERROR_FILE_ENV = "STEALTHSERP_SERVE_STARTUP_ERROR_FILE"
+
+_STOP_POLL_INTERVAL_SEC = 0.05
+_SOCKET_PROBE_TIMEOUT_SEC = 0.5
+_BROWSER_EXITED_MESSAGE = "Camoufox browser exited unexpectedly."
+_ADDR_IN_USE_ERRNOS = frozenset(
+    {errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)}
+)
+
+
+class ServeError(Exception):
+    pass
+
+
+@dataclass
+class _ServeResources:
+    xvfb: XvfbProcess | None = None
+    xvfb_started_at: str | None = None
+    server_handle: PlaywrightServerHandle | None = None
+    playwright_server_started_at: str | None = None
+    browser_started_at: str | None = None
+    state_path: Path | None = None
+    published_contents: str | None = None
+
+
+def check_port_available(port: int, host: str = SERVE_HOST) -> None:
+    if not _can_bind_tcp(host, port) or _can_connect_tcp(host, port):
+        raise PortInUseError(f"Port {port} is already in use. Use --port to choose another port.")
+
+
+def run_serve(
+    *,
+    port: int = DEFAULT_SERVE_PORT,
+    playwright_core: str | None = None,
+    log_file: Path | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+    launch_timeout_sec: float = BROWSER_LAUNCH_TIMEOUT_SEC,
+) -> int:
+    out_stream = stdout if stdout is not None else sys.stdout
+    err_stream = stderr if stderr is not None else sys.stderr
+    startup_error_file = _resolve_env_path(SERVE_STARTUP_ERROR_FILE_ENV) if log_file else None
+    state_path = get_serve_state_path(port)
+
+    stop_event = threading.Event()
+    resources = _ServeResources(state_path=state_path)
+
+    def handle_signal(_signum: int) -> None:
+        stop_event.set()
+
+    with managed_signals(on_signal=handle_signal):
+        try:
+            return _execute_serve_lifecycle(
+                port=port,
+                playwright_core=playwright_core,
+                log_file=log_file,
+                state_path=state_path,
+                launch_timeout_sec=launch_timeout_sec,
+                stop_event=stop_event,
+                resources=resources,
+                out_stream=out_stream,
+            )
+        except PlaywrightLaunchInterruptedError:
+            return 0
+        except (
+            PlaywrightNodeError,
+            CamoufoxError,
+            XvfbError,
+            ServeStateError,
+            ServeError,
+            OSError,
+        ) as exc:
+            if stop_event.is_set():
+                return 0
+            message = _single_line(str(exc))
+            if resources.published_contents is None and startup_error_file is not None:
+                _write_startup_error_file(startup_error_file, message)
+            _write_error(err_stream, message)
+            return 1
+        finally:
+            warnings = _cleanup_serve_resources(port=port, resources=resources)
+            for warning in warnings:
+                _write_warning(err_stream, warning)
+
+
+def _execute_serve_lifecycle(
+    *,
+    port: int,
+    playwright_core: str | None,
+    log_file: Path | None,
+    state_path: Path,
+    launch_timeout_sec: float,
+    stop_event: threading.Event,
+    resources: _ServeResources,
+    out_stream: TextIO,
+) -> int:
+    try:
+        return _run_serve_lifecycle(
+            port=port,
+            playwright_core=playwright_core,
+            log_file=log_file,
+            state_path=state_path,
+            launch_timeout_sec=launch_timeout_sec,
+            stop_event=stop_event,
+            resources=resources,
+            out_stream=out_stream,
+        )
+    except (
+        PlaywrightLaunchInterruptedError,
+        PlaywrightNodeError,
+        CamoufoxError,
+        XvfbError,
+        ServeStateError,
+        ServeError,
+        OSError,
+    ):
+        raise
+    except KeyboardInterrupt as exc:
+        if stop_event.is_set():
+            return 0
+        raise ServeError("Interrupted before the signal handler was installed") from exc
+    except Exception as exc:
+        raise ServeError(str(exc)) from exc
+
+
+def _run_serve_lifecycle(
+    *,
+    port: int,
+    playwright_core: str | None,
+    log_file: Path | None,
+    state_path: Path,
+    launch_timeout_sec: float,
+    stop_event: threading.Event,
+    resources: _ServeResources,
+    out_stream: TextIO,
+) -> int:
+    playwright_core_entry = resolve_playwright_core(playwright_core)
+    if stop_event.is_set():
+        return 0
+
+    node_executable = resolve_node_executable()
+    if stop_event.is_set():
+        return 0
+
+    check_port_available(port)
+    if stop_event.is_set():
+        return 0
+
+    executable_path = ensure_camoufox_installed()
+    if stop_event.is_set():
+        return 0
+
+    launch_deadline = time.monotonic() + launch_timeout_sec
+    headless, use_xvfb = resolve_display_mode(force_headed=False)
+    virtual_display: str | None = None
+
+    if use_xvfb:
+        remaining_for_xvfb = launch_deadline - time.monotonic()
+        if remaining_for_xvfb <= 0:
+            raise PlaywrightLaunchTimeoutError(
+                f"Browser launch timed out after {launch_timeout_sec:g}s."
+            )
+        xvfb = run_launch_step(
+            lambda: start_xvfb(
+                log_file=log_file,
+                stderr_to_devnull=False,
+                startup_timeout_sec=remaining_for_xvfb,
+            ),
+            launch_deadline,
+            stop_event,
+            stop_xvfb,
+        )
+        resources.xvfb = xvfb
+        resources.xvfb_started_at = process_start_time(xvfb.pid)
+        virtual_display = xvfb.display
+
+    if stop_event.is_set():
+        return 0
+
+    launch_options = run_launch_step(
+        lambda: build_launch_options(
+            headless=headless,
+            virtual_display=virtual_display,
+            executable_path=executable_path,
+            camel_case=True,
+        ),
+        launch_deadline,
+        stop_event,
+        discard=_discard_launch_options,
+    )
+    if not isinstance(launch_options, Mapping):
+        raise ServeError("Failed to build Camoufox launch options.")
+    remaining_launch_sec = launch_deadline - time.monotonic()
+    if remaining_launch_sec <= 0:
+        raise PlaywrightLaunchTimeoutError(
+            f"Browser launch timed out after {launch_timeout_sec:g}s."
+        )
+
+    server_handle = launch_playwright_server(
+        node_executable=node_executable,
+        playwright_core_entry=playwright_core_entry,
+        port=port,
+        launch_options=launch_options,
+        timeout_sec=remaining_launch_sec,
+        log_file=log_file,
+        stop_event=stop_event,
+    )
+    resources.server_handle = server_handle
+    if time.monotonic() >= launch_deadline:
+        raise PlaywrightLaunchTimeoutError(
+            f"Browser launch timed out after {launch_timeout_sec:g}s."
+        )
+    if server_handle.browser_pid is None:
+        raise ServeError("Could not determine the Camoufox process ID.")
+    resources.playwright_server_started_at = process_start_time(server_handle.pid)
+    resources.browser_started_at = process_start_time(server_handle.browser_pid)
+
+    if stop_event.is_set():
+        return 0
+
+    state = _build_serve_state(port=port, resources=resources)
+    try:
+        published_contents = write_serve_state(state, port, state_path)
+    except OSError as exc:
+        raise ServeError(f"Failed to write serve state file {state_path}: {exc}") from exc
+    resources.published_contents = published_contents
+
+    print(server_handle.ws_endpoint, file=out_stream, flush=True)
+
+    if sys.platform == "win32":
+        request = windows_stop_path(state, port, state_path)
+        try:
+            while server_handle.is_running():
+                if request.exists() or stop_event.is_set():
+                    return 0
+                stop_event.wait(_STOP_POLL_INTERVAL_SEC)
+        finally:
+            request.unlink(missing_ok=True)
+
+    wait_outcome = server_handle.wait_for_close_or_stop(stop_event)
+    if wait_outcome == "stopped" or stop_event.is_set():
+        return 0
+    raise ServeError(_BROWSER_EXITED_MESSAGE)
+
+
+def _build_serve_state(*, port: int, resources: _ServeResources) -> ServeState:
+    server_handle = resources.server_handle
+    if server_handle is None:
+        raise ServeError("Playwright server handle is unavailable.")
+
+    self_pid = os.getpid()
+    self_snapshot = inspect_process(self_pid)
+    xvfb = resources.xvfb
+    if self_snapshot is None or not self_snapshot.started_at:
+        raise ServeError("Could not identify the serve process.")
+    if not resources.playwright_server_started_at or not resources.browser_started_at:
+        raise ServeError("Could not identify the browser or Playwright server process.")
+    if xvfb is not None and not resources.xvfb_started_at:
+        raise ServeError("Could not identify the Xvfb process.")
+
+    return ServeState(
+        pid=self_pid,
+        ws_endpoint=server_handle.ws_endpoint,
+        playwright_server_pid=server_handle.pid,
+        browser_pid=server_handle.browser_pid,
+        xvfb_pid=xvfb.pid if xvfb is not None else None,
+        port=port,
+        started_at=self_snapshot.started_at,
+        command_line=self_snapshot.command_line,
+        playwright_server_started_at=resources.playwright_server_started_at,
+        browser_started_at=resources.browser_started_at,
+        xvfb_started_at=resources.xvfb_started_at,
+    )
+
+
+def _cleanup_serve_resources(*, port: int, resources: _ServeResources) -> list[str]:
+    server_handle = resources.server_handle
+    xvfb = resources.xvfb
+    state_path = resources.state_path
+    published_contents = resources.published_contents
+
+    resources.server_handle = None
+    resources.xvfb = None
+    resources.published_contents = None
+
+    warnings: list[str] = []
+    all_stopped = True
+
+    if server_handle is not None:
+        try:
+            server_handle.close()
+        except OSError as exc:
+            warnings.append(f"Playwright server close failed: {exc}")
+        remaining = cleanup_recorded_processes(
+            RecordedChildPids(
+                playwright_server_pid=server_handle.pid,
+                playwright_server_started_at=resources.playwright_server_started_at,
+                browser_pid=server_handle.browser_pid,
+                browser_started_at=resources.browser_started_at,
+            )
+        )
+        if remaining:
+            all_stopped = False
+            warnings.append(f"Could not confirm process exit: {', '.join(remaining)}.")
+
+    if xvfb is not None:
+        xvfb_stopped = stop_xvfb(xvfb)
+        if not xvfb_stopped:
+            all_stopped = False
+            warnings.append(f"Failed to confirm Xvfb (pid {xvfb.pid}) exited.")
+
+    if published_contents is not None and state_path is not None:
+        if all_stopped:
+            try:
+                remove_serve_state(port, state_path, expected_contents=published_contents)
+            except OSError as exc:
+                warnings.append(f"Failed to remove serve state file {state_path}: {exc}")
+        else:
+            warnings.append(
+                f"Preserved serve state file {state_path} because not all processes "
+                "could be confirmed stopped."
+            )
+
+    return warnings
+
+
+def _discard_launch_options(options: object) -> None:
+    if isinstance(options, dict):
+        options.clear()
+
+
+def _resolve_env_path(env_name: str) -> Path | None:
+    raw_value = os.environ.get(env_name, "").strip()
+    if not raw_value:
+        return None
+    return Path(raw_value)
+
+
+def _write_startup_error_file(error_file: Path, message: str) -> None:
+    with suppress(OSError):
+        error_file.parent.mkdir(parents=True, exist_ok=True)
+        error_file.write_text(message + "\n", encoding="utf-8")
+
+
+def _can_bind_tcp(host: str, port: int) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if sys.platform != "win32":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+            return True
+    except OSError as exc:
+        return exc.errno not in _ADDR_IN_USE_ERRNOS
+
+
+def _can_connect_tcp(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=_SOCKET_PROBE_TIMEOUT_SEC):
+            return True
+    except OSError:
+        return False
+
+
+def _write_error(err_stream: TextIO, message: str) -> None:
+    print(_single_line(message), file=err_stream, flush=True)
+
+
+def _write_warning(err_stream: TextIO, message: str) -> None:
+    print(f"Warning: {_single_line(message)}", file=err_stream, flush=True)
+
+
+def _single_line(message: str) -> str:
+    return " ".join(message.split()) or "unknown error"
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        cmd = parse_args(["serve", *raw_argv])
+    except UsageError as exc:
+        print(exc.usage, file=sys.stderr, end="")
+        return 1
+    if not isinstance(cmd, ServeCommand) or cmd.action != "run":
+        return 1
+    return run_serve(
+        port=cmd.port,
+        playwright_core=cmd.playwright_core,
+        log_file=_resolve_env_path(SERVE_LOG_FILE_ENV),
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

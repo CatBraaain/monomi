@@ -1,0 +1,604 @@
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+from stealthserp import signals as signals_module
+from stealthserp.browser.session import BrowserLaunchError, BrowserSession
+from stealthserp.fetch import camoufox_backend
+from stealthserp.fetch import runner as runner_module
+from stealthserp.fetch.runner import execute_fetch
+from stealthserp.fetch.types import (
+    DEFAULT_USER_AGENT,
+    BackendFailedError,
+    BackendName,
+    BackendOutcome,
+    FetchFailedError,
+    FetchFallback,
+    InvalidFetchUrlError,
+    RouteMatch,
+    RssNotFeedError,
+    fetch_http,
+    format_error_reason,
+)
+from stealthserp.signals import DeadlineExceededError, current_deadline
+
+ARTICLE_HTML = (Path(__file__).resolve().parent / "fixtures" / "flow" / "article.html").read_text(
+    encoding="utf-8"
+)
+
+
+class SpyBrowserSession(BrowserSession):
+    def __init__(self, close_warnings: list[str] | None = None) -> None:
+        super().__init__()
+        self._close_warnings = list(close_warnings or [])
+        self.close_calls = 0
+
+    async def close(self) -> list[str]:
+        self.close_calls += 1
+        return self._close_warnings
+
+
+async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_sessions: list[SpyBrowserSession] = []
+
+    def make_spy_session() -> SpyBrowserSession:
+        created = SpyBrowserSession()
+        created_sessions.append(created)
+        return created
+
+    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+
+    async def fake_reddit(route: RouteMatch, session: Any) -> BackendOutcome:
+        assert session is None
+        assert route.params == {"subreddit": "python", "post_id": "abc123"}
+        return BackendOutcome(
+            body="# Reddit Post\n\n- Permalink: https://www.reddit.com/r/python/comments/abc123/\n\nBody"
+        )
+
+    response = await execute_fetch(
+        "https://old.reddit.com/r/python/comments/abc123/",
+        backend_overrides={"reddit": fake_reddit},
+    )
+
+    assert created_sessions == []
+    assert response.backend == "reddit"
+    assert response.url == "https://www.reddit.com/r/python/comments/abc123/"
+    assert response.title == "Reddit Post"
+    assert response.fallbacks == []
+    assert response.took_ms >= 0
+
+
+async def test_execute_fetch_lazily_creates_and_closes_browser_session_for_camoufox(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    created_sessions: list[SpyBrowserSession] = []
+
+    def make_spy_session() -> SpyBrowserSession:
+        created = SpyBrowserSession(close_warnings=["xvfb did not exit cleanly"])
+        created_sessions.append(created)
+        return created
+
+    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+    seen_sessions: list[Any] = []
+
+    async def fake_rss(_route: RouteMatch, session: Any) -> BackendOutcome:
+        seen_sessions.append(session)
+        raise RssNotFeedError("not a feed")
+
+    async def fake_camoufox(_route: RouteMatch, session: Any) -> BackendOutcome:
+        seen_sessions.append(session)
+        return BackendOutcome(
+            body="# Final Page\n\n- URL: https://example.com/final\n\nHello",
+            url="https://example.com/final",
+        )
+
+    response = await execute_fetch(
+        "https://example.com/start",
+        backend_overrides={"rss": fake_rss, "camoufox": fake_camoufox},
+    )
+
+    assert seen_sessions[0] is None
+    assert len(created_sessions) == 1
+    owned_session = created_sessions[0]
+    assert seen_sessions[1] is owned_session
+    assert owned_session.close_calls == 1
+    assert response.backend == "camoufox"
+    assert response.url == "https://example.com/final"
+    assert response.title == "Final Page"
+    assert response.fallbacks == []
+    assert "Warning: xvfb did not exit cleanly" in capsys.readouterr().err
+
+
+async def test_execute_fetch_does_not_close_caller_provided_session() -> None:
+    caller_session = SpyBrowserSession()
+
+    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise RssNotFeedError("not a feed")
+
+    async def fake_camoufox(_route: RouteMatch, session: Any) -> BackendOutcome:
+        assert session is caller_session
+        return BackendOutcome(
+            body="- URL: https://example.com/a\n\nText", url="https://example.com/a"
+        )
+
+    response = await execute_fetch(
+        "https://example.com/a",
+        session=caller_session,
+        backend_overrides={"rss": fake_rss, "camoufox": fake_camoufox},
+    )
+
+    assert response.title is None
+    assert caller_session.close_calls == 0
+
+
+async def test_execute_fetch_omits_rss_not_feed_from_fetch_failed_error() -> None:
+    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise RssNotFeedError("html page")
+
+    async def fake_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BackendFailedError("captcha", stage_failures=("captcha", "captcha"))
+
+    with pytest.raises(FetchFailedError) as exc_info:
+        await execute_fetch(
+            "https://example.com/article",
+            session=SpyBrowserSession(),
+            backend_overrides={"rss": fake_rss, "camoufox": fake_camoufox},
+        )
+
+    assert exc_info.value.failures == [FetchFallback(backend="camoufox", error="captcha")]
+    assert str(exc_info.value) == "Fetch failed: camoufox: captcha"
+
+
+async def test_execute_fetch_records_all_stage_failures_in_fallbacks_on_success() -> None:
+    async def fake_github(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BackendFailedError(
+            "http 403",
+            stage_failures=("http 429", "http 403"),
+        )
+
+    async def fake_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        return BackendOutcome(
+            body="# Repo\n\n- URL: https://github.com/octocat/hello\n\nREADME",
+            url="https://github.com/octocat/hello",
+            stage_failures=("captcha",),
+        )
+
+    response = await execute_fetch(
+        "https://github.com/octocat/hello",
+        session=SpyBrowserSession(),
+        backend_overrides={"github": fake_github, "camoufox": fake_camoufox},
+    )
+
+    assert response.backend == "camoufox"
+    assert response.fallbacks == [
+        FetchFallback(backend="github", error="http 429"),
+        FetchFallback(backend="github", error="http 403"),
+        FetchFallback(backend="camoufox", error="captcha"),
+    ]
+
+
+async def test_execute_fetch_uses_last_stage_failure_per_backend_in_fetch_failed_error() -> None:
+    async def fake_github(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BackendFailedError(
+            "http 502",
+            stage_failures=("http 403", "timeout", "http 502"),
+        )
+
+    async def fake_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BackendFailedError(
+            "no content",
+            stage_failures=("captcha", "no content"),
+        )
+
+    with pytest.raises(FetchFailedError) as exc_info:
+        await execute_fetch(
+            "https://github.com/octocat/hello",
+            session=SpyBrowserSession(),
+            backend_overrides={"github": fake_github, "camoufox": fake_camoufox},
+        )
+
+    assert exc_info.value.failures == [
+        FetchFallback(backend="github", error="http 502"),
+        FetchFallback(backend="camoufox", error="no content"),
+    ]
+    assert str(exc_info.value) == "Fetch failed: github: http 502; camoufox: no content"
+
+
+async def test_execute_fetch_measures_took_ms_for_successful_attempt_only() -> None:
+    async def slow_failing_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        await asyncio.sleep(0.08)
+        raise BackendFailedError("http 500")
+
+    async def fast_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        await asyncio.sleep(0.01)
+        return BackendOutcome(
+            body="# Fast\n\n- URL: https://example.com/fast\n\nBody",
+            url="https://example.com/fast",
+        )
+
+    response = await execute_fetch(
+        "https://example.com/fast",
+        session=SpyBrowserSession(),
+        backend_overrides={"rss": slow_failing_rss, "camoufox": fast_camoufox},
+    )
+
+    assert response.took_ms >= 5
+    assert response.took_ms < 70
+    assert response.fallbacks == [FetchFallback(backend="rss", error="http 500")]
+
+
+async def test_execute_fetch_propagates_browser_launch_error_and_closes_owned_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_sessions: list[SpyBrowserSession] = []
+
+    def make_spy_session() -> SpyBrowserSession:
+        created = SpyBrowserSession()
+        created_sessions.append(created)
+        return created
+
+    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+
+    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise RssNotFeedError("not a feed")
+
+    async def failing_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BrowserLaunchError("failed to launch browser")
+
+    with pytest.raises(BrowserLaunchError, match="failed to launch browser"):
+        await execute_fetch(
+            "https://example.com/page",
+            backend_overrides={"rss": fake_rss, "camoufox": failing_camoufox},
+        )
+
+    assert len(created_sessions) == 1
+    assert created_sessions[0].close_calls == 1
+
+
+async def test_execute_fetch_raises_invalid_fetch_url_error_for_bad_url() -> None:
+    with pytest.raises(InvalidFetchUrlError):
+        await execute_fetch("not-a-url")
+
+
+async def test_fetch_http_returns_response_with_default_user_agent_and_follows_redirects() -> None:
+    seen_headers: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.extensions["timeout"] == {
+            "connect": 15.0,
+            "read": 15.0,
+            "write": 15.0,
+            "pool": 15.0,
+        }
+        seen_headers.append(dict(request.headers))
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"Location": "https://example.com/final"})
+        return httpx.Response(200, text="hello world", headers={"X-Test": "ok"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        response = await fetch_http("https://example.com/start", client=client)
+
+    assert response.status_code == 200
+    assert response.text == "hello world"
+    assert response.url == "https://example.com/final"
+    assert response.headers["x-test"] == "ok"
+    assert seen_headers[0]["user-agent"] == DEFAULT_USER_AGENT
+
+
+async def test_fetch_http_respects_explicit_user_agent_header() -> None:
+    seen_user_agent: str | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_user_agent
+        seen_user_agent = request.headers.get("user-agent")
+        return httpx.Response(200, text="ok")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        await fetch_http(
+            "https://example.com/custom",
+            headers={"user-agent": "custom-agent/2.0"},
+            client=client,
+        )
+
+    assert seen_user_agent == "custom-agent/2.0"
+
+
+async def test_fetch_http_maps_http_error_status_to_backend_failed_error() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text="rate limited")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(BackendFailedError) as exc_info:
+            await fetch_http("https://example.com/rate-limit", client=client)
+
+    assert exc_info.value.error == "http 429"
+    assert exc_info.value.stage_failures == ("http 429",)
+
+
+async def test_fetch_http_maps_timeout_to_timeout_reason() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out reading body", request=request)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(BackendFailedError) as exc_info:
+            await fetch_http("https://example.com/slow", client=client)
+
+    assert exc_info.value.error == "timeout"
+
+
+async def test_http_deadline_covers_the_whole_response_stream() -> None:
+    class SlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+                yield b"chunk"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=SlowStream())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(BackendFailedError) as failure:
+            await fetch_http("https://example.com/stream", timeout_sec=0.05, client=client)
+        assert not client.is_closed
+    assert failure.value.error == "timeout"
+
+
+async def test_fetch_http_maps_network_error_to_error_reason() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(BackendFailedError) as exc_info:
+            await fetch_http("https://example.com/down", client=client)
+
+    assert exc_info.value.error == "error: connection refused"
+
+
+def test_format_error_reason_normalizes_timeouts_and_multiline_messages() -> None:
+    assert format_error_reason(TimeoutError("too slow")) == "timeout"
+    assert format_error_reason(PlaywrightTimeoutError("pw timeout")) == "timeout"
+    assert format_error_reason(httpx.ConnectTimeout("connect timeout")) == "timeout"
+    assert format_error_reason(RuntimeError("line 1\nline 2")) == "error: line 1 line 2"
+    assert format_error_reason(RuntimeError("")) == "error: RuntimeError"
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
+    monkeypatch: pytest.MonkeyPatch, retry: bool
+) -> None:
+    now = 0.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(runner_module, "time", clock)
+    monkeypatch.setattr(camoufox_backend, "time", clock)
+
+    class SimpleResponse:
+        status = 200
+
+    class SimplePage:
+        url = "https://example.com/redirected-guide"
+
+        async def goto(self, _url: str, **_kwargs: Any) -> SimpleResponse:
+            nonlocal now
+            if retry and now == 0:
+                now += 3.0
+                raise TimeoutError
+            now += 0.025
+            return SimpleResponse()
+
+        async def wait_for_load_state(self, _state: str, **_kwargs: Any) -> None:
+            return None
+
+        async def content(self) -> str:
+            return ARTICLE_HTML
+
+    class SimpleContext:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def new_page(self) -> SimplePage:
+            return SimplePage()
+
+        async def close(self) -> None:
+            self.closed = True
+
+    class SimpleSession(BrowserSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.contexts: list[SimpleContext] = []
+
+        async def ensure_started(self) -> None:
+            return None
+
+        async def new_context(self) -> Any:
+            context = SimpleContext()
+            self.contexts.append(context)
+            return context
+
+    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise RssNotFeedError("not a feed")
+
+    session = SimpleSession()
+    response = await execute_fetch(
+        "https://example.com/start",
+        session=session,
+        backend_overrides={"rss": fake_rss},
+    )
+
+    assert response.backend == "camoufox"
+    assert response.url == "https://example.com/redirected-guide"
+    assert response.title == "Example Field Guide"
+    expected_failures = [FetchFallback(backend="camoufox", error="timeout")] if retry else []
+    assert response.fallbacks == expected_failures
+    assert response.took_ms == 25
+    assert len(session.contexts) == (2 if retry else 1)
+    assert all(context.closed for context in session.contexts)
+
+
+def test_backend_import_specs_match_fixed_module_and_function_contract() -> None:
+    expected: dict[BackendName, tuple[str, str]] = {
+        "reddit": ("stealthserp.fetch.reddit", "fetch_reddit"),
+        "stackoverflow": ("stealthserp.fetch.stackoverflow", "fetch_stackoverflow"),
+        "youtube": ("stealthserp.fetch.youtube", "fetch_youtube"),
+        "fxtwitter": ("stealthserp.fetch.twitter", "fetch_fxtwitter"),
+        "twifork": ("stealthserp.fetch.twitter", "fetch_twifork"),
+        "github": ("stealthserp.fetch.github", "fetch_github"),
+        "hackernews": ("stealthserp.fetch.hackernews", "fetch_hackernews"),
+        "wikipedia": ("stealthserp.fetch.wikipedia", "fetch_wikipedia"),
+        "arxiv": ("stealthserp.fetch.arxiv", "fetch_arxiv"),
+        "rss": ("stealthserp.fetch.rss", "fetch_rss"),
+    }
+    assert runner_module._BACKEND_IMPORT_SPECS == expected
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_error"),
+    [
+        (OverflowError("timestamp out of range"), "error: timestamp out of range"),
+        (AttributeError("missing field"), "error: missing field"),
+        (IndexError("list index out of range"), "error: list index out of range"),
+    ],
+)
+async def test_execute_fetch_falls_back_on_unlisted_backend_exceptions(
+    exc: Exception,
+    expected_error: str,
+) -> None:
+    async def broken_fxtwitter(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise exc
+
+    async def ok_twifork(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        return BackendOutcome(
+            body="# Tweet\n\n- URL: https://x.com/alice/status/123\n\nHello",
+        )
+
+    response = await execute_fetch(
+        "https://x.com/alice/status/123",
+        backend_overrides={"fxtwitter": broken_fxtwitter, "twifork": ok_twifork},
+    )
+
+    assert response.backend == "twifork"
+    assert response.fallbacks == [FetchFallback(backend="fxtwitter", error=expected_error)]
+
+
+async def test_execute_fetch_stops_before_next_backend_when_deadline_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 10.0
+    monkeypatch.setattr(signals_module, "_monotonic_clock", lambda: now)
+    created_sessions: list[SpyBrowserSession] = []
+
+    def make_spy_session() -> SpyBrowserSession:
+        created = SpyBrowserSession()
+        created_sessions.append(created)
+        return created
+
+    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+    camoufox_called = False
+
+    async def slow_github(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        nonlocal now
+        assert current_deadline.get() == 20.0
+        now = 25.0
+        raise BackendFailedError("http 503")
+
+    async def should_not_run(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        nonlocal camoufox_called
+        camoufox_called = True
+        return BackendOutcome(body="# Should not run")
+
+    with pytest.raises(DeadlineExceededError):
+        await execute_fetch(
+            "https://github.com/octocat/hello",
+            backend_overrides={"github": slow_github, "camoufox": should_not_run},
+            deadline=20.0,
+        )
+
+    assert camoufox_called is False
+    assert created_sessions == []
+    assert current_deadline.get() is None
+
+
+async def test_execute_fetch_propagates_deadline_exceeded_from_backend_without_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 40.0
+    monkeypatch.setattr(signals_module, "_monotonic_clock", lambda: now)
+    first_called = False
+    second_called = False
+
+    async def first_backend(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        nonlocal now, first_called
+        first_called = True
+        now = 55.0
+        await fetch_http("https://example.com/blocked")
+        return BackendOutcome(body="# Never")
+
+    async def second_backend(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        nonlocal second_called
+        second_called = True
+        return BackendOutcome(body="# Fallback")
+
+    with pytest.raises(DeadlineExceededError):
+        await execute_fetch(
+            "https://x.com/alice/status/999",
+            backend_overrides={"fxtwitter": first_backend, "twifork": second_backend},
+            deadline=50.0,
+        )
+
+    assert first_called is True
+    assert second_called is False
+    assert current_deadline.get() is None
+
+
+async def test_execute_fetch_default_deadline_keeps_current_deadline_none() -> None:
+    observed_deadlines: list[float | None] = []
+
+    async def fake_reddit(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        observed_deadlines.append(current_deadline.get())
+        return BackendOutcome(
+            body="# Post\n\n- Permalink: https://www.reddit.com/r/python/comments/abc123/\n\nBody"
+        )
+
+    response = await execute_fetch(
+        "https://www.reddit.com/r/python/comments/abc123/",
+        backend_overrides={"reddit": fake_reddit},
+    )
+
+    assert response.backend == "reddit"
+    assert observed_deadlines == [None]
+    assert current_deadline.get() is None
+
+
+async def test_fetch_http_does_not_send_request_when_deadline_expired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(signals_module, "_monotonic_clock", lambda: 100.0)
+    request_count = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(200, text="ok")
+
+    token = current_deadline.set(100.0)
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(DeadlineExceededError):
+                await fetch_http("https://example.com/never-sent", client=client)
+    finally:
+        current_deadline.reset(token)
+
+    assert request_count == 0

@@ -1,0 +1,308 @@
+import asyncio
+import sys
+import time
+from collections.abc import Coroutine
+from pathlib import Path
+from types import TracebackType
+from typing import Any, Self
+
+from camoufox.utils import attach_context_defaults, spoofs_window_dimensions
+from playwright._impl._errors import TargetClosedError
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Playwright,
+    async_playwright,
+)
+from playwright.async_api import (
+    TimeoutError as PlaywrightTimeoutError,
+)
+
+from stealthserp.browser.camoufox import (
+    BROWSER_LAUNCH_TIMEOUT_SEC,
+    build_launch_options,
+    ensure_camoufox_installed,
+    resolve_display_mode,
+)
+from stealthserp.browser.xvfb import XvfbProcess, start_xvfb, stop_xvfb
+
+_XVFB_STARTUP_TIMEOUT_SEC = 10.0
+_BROWSER_CLOSE_TIMEOUT_SEC = 35.0
+_PLAYWRIGHT_STOP_TIMEOUT_SEC = 10.0
+_MIN_LAUNCH_TIMEOUT_SEC = 0.001
+_MS_PER_SEC = 1000.0
+_CLEANUP_ERRORS = (Exception, asyncio.CancelledError)
+
+_DISCONNECT_ERROR_PHRASES = (
+    "target page, context or browser has been closed",
+    "browser has been closed",
+    "browser closed",
+    "browser disconnected",
+    "browser crashed",
+    "target closed",
+    "target crashed",
+    "page crashed",
+    "connection closed",
+    "pipe closed",
+    "broken pipe",
+    "epipe",
+    "econnreset",
+)
+
+
+class BrowserLaunchError(Exception):
+    pass
+
+
+class BrowserDisconnectedError(Exception):
+    pass
+
+
+def is_browser_disconnect_error(exc: BaseException) -> bool:
+    visited: set[int] = set()
+    current: BaseException | None = exc
+
+    while current is not None and id(current) not in visited:
+        visited.add(id(current))
+        if _matches_disconnect_error(current):
+            return True
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
+
+    return False
+
+
+class BrowserSession:
+    def __init__(
+        self,
+        *,
+        force_headed: bool = False,
+        xvfb_log_file: Path | None = None,
+        launch_timeout_sec: float = BROWSER_LAUNCH_TIMEOUT_SEC,
+    ) -> None:
+        self._force_headed = force_headed
+        self._xvfb_log_file = xvfb_log_file
+        self._launch_timeout_sec = launch_timeout_sec
+        self._xvfb: XvfbProcess | None = None
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
+
+    @property
+    def is_running(self) -> bool:
+        if self._browser is None or not self._browser.is_connected():
+            return False
+        return self._xvfb is None or self._xvfb.process.poll() is None
+
+    @property
+    def xvfb(self) -> XvfbProcess | None:
+        return self._xvfb
+
+    @property
+    def browser(self) -> Browser | None:
+        return self._browser
+
+    async def start(self) -> None:
+        if self.is_running:
+            return
+        if self._has_resources():
+            _warn_cleanup(await self.close())
+
+        try:
+            executable_path = await asyncio.to_thread(ensure_camoufox_installed)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise BrowserLaunchError(f"Failed to prepare Camoufox installation: {exc}") from exc
+
+        try:
+            await asyncio.wait_for(
+                self._launch_browser(executable_path),
+                timeout=self._launch_timeout_sec,
+            )
+        except (asyncio.CancelledError, Exception) as exc:
+            _warn_cleanup(await self.close())
+            if isinstance(exc, (asyncio.CancelledError, BrowserLaunchError)):
+                raise
+            if isinstance(exc, TimeoutError):
+                raise BrowserLaunchError(
+                    f"Browser launch timed out after {self._launch_timeout_sec:g}s"
+                ) from exc
+            raise BrowserLaunchError(f"Failed to launch browser: {exc}") from exc
+
+    async def ensure_started(self) -> None:
+        if self.is_running:
+            return
+        if self._has_resources():
+            await self.restart()
+            return
+        await self.start()
+
+    async def restart(self) -> None:
+        _warn_cleanup(await self.close())
+        await self.start()
+
+    async def new_context(self) -> BrowserContext:
+        await self.ensure_started()
+        if self._browser is None:
+            raise BrowserLaunchError("Browser session failed to start")
+        return await self._browser.new_context()
+
+    async def close(self) -> list[str]:
+        warnings, cancelled = await _finish_before_cancelling(self._close_resources())
+        if cancelled is not None:
+            _warn_cleanup(warnings)
+            raise cancelled
+        return warnings
+
+    async def _close_resources(self) -> list[str]:
+        browser = self._browser
+        playwright = self._playwright
+        xvfb = self._xvfb
+        self._browser = None
+        self._playwright = None
+        self._xvfb = None
+
+        warnings: list[str] = []
+
+        if browser is not None:
+            browser_warning = await _close_browser(browser)
+            if browser_warning is not None:
+                warnings.append(browser_warning)
+
+        if playwright is not None:
+            playwright_warning = await _stop_playwright(playwright)
+            if playwright_warning is not None:
+                warnings.append(playwright_warning)
+
+        if xvfb is not None:
+            xvfb_warning = await _stop_xvfb_async(xvfb)
+            if xvfb_warning is not None:
+                warnings.append(xvfb_warning)
+
+        return warnings
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        _warn_cleanup(await self.close())
+
+    def _has_resources(self) -> bool:
+        return self._browser is not None or self._playwright is not None or self._xvfb is not None
+
+    async def _launch_browser(self, executable_path: str | None) -> None:
+        deadline = time.monotonic() + self._launch_timeout_sec
+        headless, use_xvfb = resolve_display_mode(force_headed=self._force_headed)
+
+        virtual_display: str | None = None
+        if use_xvfb:
+            xvfb_timeout_sec = min(_XVFB_STARTUP_TIMEOUT_SEC, self._launch_timeout_sec)
+            starting = asyncio.to_thread(
+                start_xvfb,
+                log_file=self._xvfb_log_file,
+                stderr_to_devnull=self._xvfb_log_file is None,
+                startup_timeout_sec=xvfb_timeout_sec,
+            )
+            self._xvfb, cancelled = await _finish_before_cancelling(starting)
+            if cancelled is not None:
+                raise cancelled
+            virtual_display = self._xvfb.display
+
+        launch_opts = await asyncio.to_thread(
+            build_launch_options,
+            headless=headless,
+            virtual_display=virtual_display,
+            executable_path=executable_path,
+        )
+
+        playwright = await async_playwright().start()
+        self._playwright = playwright
+
+        remaining_sec = max(_MIN_LAUNCH_TIMEOUT_SEC, deadline - time.monotonic())
+        launch_kwargs: dict[str, Any] = {
+            **launch_opts,
+            "handle_sigint": False,
+            "handle_sigterm": False,
+            "handle_sighup": False,
+            "timeout": remaining_sec * _MS_PER_SEC,
+        }
+        self._browser = await playwright.firefox.launch(**launch_kwargs)
+        # Avoid Juggler viewport deadlock on 2nd page (https://github.com/daijro/camoufox/issues/666).
+        attach_context_defaults(self._browser, spoofs_window_dimensions(launch_opts))
+
+
+async def _finish_before_cancelling[T](
+    work: Coroutine[Any, Any, T],
+) -> tuple[T, asyncio.CancelledError | None]:
+    task = asyncio.create_task(work)
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None and not task.cancelled() and task.exception() is not None:
+        raise cancelled from task.exception()
+    return task.result(), cancelled
+
+
+def _warn_cleanup(warnings: list[str]) -> None:
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+
+
+def _matches_disconnect_error(exc: BaseException) -> bool:
+    if isinstance(exc, BrowserDisconnectedError):
+        return True
+    if isinstance(exc, TargetClosedError) or type(exc).__name__ == "TargetClosedError":
+        return True
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, EOFError)):
+        return True
+    if isinstance(exc, (TimeoutError, PlaywrightTimeoutError)):
+        return False
+
+    lowered_message = str(exc).lower()
+    return any(phrase in lowered_message for phrase in _DISCONNECT_ERROR_PHRASES)
+
+
+async def _close_browser(browser: Browser) -> str | None:
+    try:
+        await asyncio.wait_for(browser.close(), timeout=_BROWSER_CLOSE_TIMEOUT_SEC)
+        return None
+    except TimeoutError:
+        return f"Failed to close browser: timed out after {_BROWSER_CLOSE_TIMEOUT_SEC:g}s"
+    except _CLEANUP_ERRORS as exc:
+        return f"Failed to close browser: {_single_line(str(exc))}"
+
+
+async def _stop_playwright(playwright: Playwright) -> str | None:
+    try:
+        await asyncio.wait_for(playwright.stop(), timeout=_PLAYWRIGHT_STOP_TIMEOUT_SEC)
+        return None
+    except TimeoutError:
+        return f"Failed to stop Playwright: timed out after {_PLAYWRIGHT_STOP_TIMEOUT_SEC:g}s"
+    except _CLEANUP_ERRORS as exc:
+        return f"Failed to stop Playwright: {_single_line(str(exc))}"
+
+
+async def _stop_xvfb_async(xvfb: XvfbProcess) -> str | None:
+    try:
+        stopped = await asyncio.to_thread(stop_xvfb, xvfb)
+    except _CLEANUP_ERRORS as exc:
+        return (
+            f"Failed to stop Xvfb on display {xvfb.display} (pid {xvfb.pid}): "
+            f"{_single_line(str(exc))}"
+        )
+    if not stopped:
+        return (
+            f"Failed to stop Xvfb on display {xvfb.display} (pid {xvfb.pid}): process did not exit"
+        )
+    return None
+
+
+def _single_line(message: str) -> str:
+    return " ".join(message.split()) or "unknown error"
