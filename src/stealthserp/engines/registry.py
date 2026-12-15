@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from stealthserp.engines.bing import BING_READY_SELECTORS, build_bing_url, parse_bing_html
-from stealthserp.engines.common import EngineName, SearchResult
+from stealthserp.engines.common import EngineName, ResultUrlResolution, SearchResult
 from stealthserp.engines.duck import DUCK_READY_SELECTORS, build_duck_url, parse_duck_html
 from stealthserp.engines.google import (
     GOOGLE_READY_SELECTORS,
@@ -14,7 +14,7 @@ from stealthserp.engines.google import (
 
 ENGINE_ORDER: tuple[EngineName, ...] = ("google", "duck", "bing")
 
-ResolveUrls = Callable[[Any, list[SearchResult]], Awaitable[list[SearchResult]]]
+ResolveUrls = Callable[[Any, list[SearchResult]], Awaitable[ResultUrlResolution]]
 
 
 @dataclass(frozen=True)

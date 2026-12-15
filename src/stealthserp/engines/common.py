@@ -26,6 +26,12 @@ class SearchResult:
     snippet: str = ""
 
 
+@dataclass(frozen=True)
+class ResultUrlResolution:
+    results: list[SearchResult]
+    warning: str | None
+
+
 def normalize_whitespace(text: str) -> str:
     return " ".join(text.split())
 

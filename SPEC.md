@@ -160,7 +160,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | 検索 URL の組立に失敗した | 検索実行 | 再試行せず、失敗理由を `error: <メッセージ>` として次の engine へ進む。`fallbacks` には失敗した試行として含める |
 | 試行する engine が無くなった | 実行 | `Search failed: <engine>: <失敗理由>; <engine>: <失敗理由>` の形の 1行を stderr へ出力し、終了コード 1 で終わる。失敗理由は engine ごとに最後の試行のものを、試行順に並べる |
 
-1回の試行は、検索 URL を開き（`DOMContentLoaded` まで）、結果のコンテナ要素（「検索ページと結果の取り出し」の各 engine の結果行、またはその行に含まれる link 内の title の要素）または challenge / captcha ページが出るまで待つ。待ちが終わった時点で challenge / captcha の判定を先に行い、一致すれば parser に渡さずに challenge / captcha として扱う。一致しなければ、その時点の HTML を parser に渡す。Google の試行では、parser が返した結果の URL のうち opaque なリンクを、ブラウザコンテキストを閉じる前に「Google の URL」の規定で解決する。解決できなかったリンクは、その URL のまま結果に出す。リンクごとの HTTP 要求の失敗は解決できなかったものとして扱い、それ以外の例外で解決の処理が中断したときは、その旨を stderr の警告として出力し、例外の時点までの結果（未解決のリンクを含む）で続行する。
+1回の試行は、検索 URL を開き（`DOMContentLoaded` まで）、結果のコンテナ要素（「検索ページと結果の取り出し」の各 engine の結果行、またはその行に含まれる link 内の title の要素）または challenge / captcha ページが出るまで待つ。待ちが終わった時点で challenge / captcha の判定を先に行い、一致すれば parser に渡さずに challenge / captcha として扱う。一致しなければ、その時点の HTML を parser に渡す。Google の試行では、parser が返した上位 10件の URL のうち opaque なリンクを、ブラウザコンテキストを閉じる前に「Google の URL」の規定で解決する。解決できなかったリンクは、結果から除く。除いた結果が 0件のときは、試行の結果が 0件として扱う。リンクごとの HTTP 要求の失敗は解決できなかったものとして扱い、それ以外の例外で解決の処理が中断したときは、その旨を stderr の警告として出力し、その時点までの結果（解決できなかった opaque なリンクを除く）で続行する。
 
 ### 検索ページと結果の取り出し
 
@@ -174,7 +174,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | 出力する件数 | 上位 10件 |
 | `rank` | 出力順に 1 から振る |
 | 重複 | URL が同じ結果は、最初の 1件だけを出力する。Google は opaque なリンクの解決後に判定する |
-| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求し、`Location` header の `http:` または `https:` の URL を取り出す。`Location` にその URL が無いとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。繰り返しても取り出せなければ、そのリンクと残りの opaque なリンクは要求せずに、URL をそのまま出力する |
+| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求し、`Location` header の `http:` または `https:` の URL を取り出す。`Location` にその URL が無いとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。繰り返しても取り出せなければ、そのリンクを結果から除いて次の opaque なリンクへ進む |
 | Bing の URL | `ck/a` へのリダイレクトなら、`u` パラメータの先頭 `a1` を除いた部分を base64（URL-safe・padding なし）でデコードした URL にする |
 | DuckDuckGo の URL | `duckduckgo.com/l/?uddg=<url>` のリダイレクトなら、URL デコードした `<url>` にする |
 | 結果のフィールド | `rank`、`title`、`url`、`snippet`。`snippet` は openserp の `description` に当たる |

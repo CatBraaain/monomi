@@ -20,6 +20,7 @@ from stealthserp.engines import (
     build_google_url,
     get_engine,
 )
+from stealthserp.engines import google as google_module
 from stealthserp.search import (
     SearchFailedError,
     SearchFallback,
@@ -1234,9 +1235,10 @@ async def test_execute_search_resolves_google_opaque_links_through_context_reque
     assert events == ["get", "get", "close"]
 
 
-async def test_execute_search_keeps_remaining_opaque_links_when_a_retry_stays_unavailable(
-    clock: PollClock,
+async def test_execute_search_drops_opaque_link_that_stays_unavailable_and_resolves_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
     request = FakeRequest(
         {
             OPAQUE_A: [FakeResponse(None), FakeResponse(None)],
@@ -1247,8 +1249,28 @@ async def test_execute_search_keeps_remaining_opaque_links_when_a_retry_stays_un
 
     response = await execute_search(FakeSession(context), QUERY, engine="google")
 
-    assert [(item.rank, item.url) for item in response.results] == [(1, OPAQUE_A), (2, OPAQUE_B)]
-    assert request.calls == [OPAQUE_A, OPAQUE_A]
+    assert [(item.rank, item.url) for item in response.results] == [(1, "https://target.test/b")]
+    assert request.calls == [OPAQUE_A, OPAQUE_A, OPAQUE_B]
+
+
+async def test_execute_search_falls_back_to_next_engine_when_every_opaque_link_stays_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse(None), FakeResponse(None)],
+            OPAQUE_B: [FakeResponse(None), FakeResponse(None)],
+        }
+    )
+    google_context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=request)
+    duck_context = FakeContext(FakePage(html=DUCK_RESULT_HTML))
+
+    response = await execute_search(FakeSession(google_context, duck_context), QUERY)
+
+    assert response.engine == "duck"
+    assert response.fallbacks == [SearchFallback(engine="google", reason="no results")]
+    assert request.calls == [OPAQUE_A, OPAQUE_A, OPAQUE_B, OPAQUE_B]
 
 
 async def test_execute_search_deduplicates_results_resolved_to_the_same_url() -> None:
@@ -1281,22 +1303,19 @@ async def test_took_ms_includes_result_url_resolution(clock: PollClock) -> None:
     assert format_search_json(response)["tookMs"] == 500
 
 
-async def test_execute_search_warns_and_keeps_results_when_result_url_resolution_raises(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+async def test_execute_search_warns_and_drops_opaque_links_when_result_url_resolution_raises(
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    spec = get_engine("google")
-
-    async def failing_resolve(context: Any, results: list[SearchResult]) -> list[SearchResult]:
-        raise RuntimeError("request context\nclosed")
-
-    monkeypatch.setattr(
-        search_module, "get_engine", lambda _: replace(spec, resolve_urls=failing_resolve)
+    request = FakeRequest({OPAQUE_A: [RuntimeError("request context\nclosed")]})
+    html = GOOGLE_OPAQUE_RESULT_HTML + (
+        '<div class="tF2Cxc"><a href="https://direct.test/page"><h3>Direct</h3></a></div>'
     )
-    context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=FakeRequest({}))
+    context = FakeContext(FakePage(html=html), request=request)
 
     response = await execute_search(FakeSession(context), QUERY, engine="google")
 
-    assert [item.url for item in response.results] == [OPAQUE_A, OPAQUE_B]
+    assert [item.url for item in response.results] == ["https://direct.test/page"]
+    assert request.calls == [OPAQUE_A]
     assert (
         capsys.readouterr().err
         == "Warning: failed to resolve result URLs: request context closed\n"

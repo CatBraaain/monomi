@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup, Tag
 from playwright.async_api import Error as PlaywrightError
 
 from stealthserp.engines.common import (
+    ResultUrlResolution,
     SearchResult,
     decode_url_path,
     deduplicate_and_limit,
@@ -143,29 +144,32 @@ def is_opaque_google_redirect(url: str) -> bool:
 
 async def resolve_google_result_urls(
     context: Any, results: list[SearchResult]
-) -> list[SearchResult]:
+) -> ResultUrlResolution:
     resolved_urls: dict[int, str] = {}
-    opaque_links = [
-        (index, result.url)
-        for index, result in enumerate(results)
-        if is_opaque_google_redirect(result.url)
+    warning: str | None = None
+    opaque_indexes = [
+        index for index, result in enumerate(results) if is_opaque_google_redirect(result.url)
     ]
 
-    for index, url in opaque_links:
-        location = await _fetch_redirect_location(context, url)
-        if location is None:
-            await asyncio.sleep(OPAQUE_LINK_RETRY_DELAY_SEC)
+    try:
+        for index in opaque_indexes:
+            url = results[index].url
             location = await _fetch_redirect_location(context, url)
             if location is None:
-                break
-        resolved_urls[index] = location
+                await asyncio.sleep(OPAQUE_LINK_RETRY_DELAY_SEC)
+                location = await _fetch_redirect_location(context, url)
+            if location is not None:
+                resolved_urls[index] = location
+    except Exception as exc:  # noqa: BLE001
+        warning = str(exc).strip() or type(exc).__name__
 
-    if not resolved_urls:
-        return results
-    return [
-        replace(result, url=resolved_urls.get(index, result.url))
+    unresolved_indexes = [index for index in opaque_indexes if index not in resolved_urls]
+    resolved = [
+        replace(result, url=resolved_urls[index]) if index in resolved_urls else result
         for index, result in enumerate(results)
+        if index not in unresolved_indexes
     ]
+    return ResultUrlResolution(results=resolved, warning=warning)
 
 
 def _is_no_results_document(soup: BeautifulSoup) -> bool:

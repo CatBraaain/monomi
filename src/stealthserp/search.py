@@ -219,16 +219,15 @@ async def _resolve_result_urls(
     *,
     started_at: float,
 ) -> _AttemptOutcome:
-    try:
-        results = await resolve_urls(context, success.results)
-    except Exception as exc:  # noqa: BLE001
-        message = _single_line(str(exc)).strip() or type(exc).__name__
+    resolution = await resolve_urls(context, success.results)
+    if resolution.warning is not None:
+        message = _single_line(resolution.warning)
         print(f"Warning: failed to resolve result URLs: {message}", file=sys.stderr)
-        return success
 
-    return _AttemptSuccess(
-        kind="success", results=deduplicate_and_limit(results), took_ms=_elapsed_ms(started_at)
-    )
+    resolved = deduplicate_and_limit(resolution.results)
+    if not resolved:
+        return _AttemptFailure(kind="failure", reason="no results", retryable=False)
+    return _AttemptSuccess(kind="success", results=resolved, took_ms=_elapsed_ms(started_at))
 
 
 def _elapsed_ms(started_at: float) -> int:

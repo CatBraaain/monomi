@@ -508,13 +508,14 @@ async def test_resolve_google_result_urls_replaces_opaque_links_with_redirect_lo
     )
     results = [_result(1, OPAQUE_A), _result(2, DIRECT), _result(3, OPAQUE_B)]
 
-    resolved = await resolve_google_result_urls(FakeContext(request), results)
+    resolution = await resolve_google_result_urls(FakeContext(request), results)
 
-    assert [(item.rank, item.url) for item in resolved] == [
+    assert [(item.rank, item.url) for item in resolution.results] == [
         (1, "https://target.test/a"),
         (2, DIRECT),
         (3, "https://target.test/b"),
     ]
+    assert resolution.warning is None
     assert [call["url"] for call in request.calls] == [OPAQUE_A, OPAQUE_B]
 
 
@@ -548,9 +549,10 @@ async def test_resolve_google_result_urls_skips_requests_when_no_link_is_opaque(
     request = FakeRequest({})
     results = [_result(1, DIRECT), _result(2, "https://www.google.com/url?q=https://target.test/")]
 
-    resolved = await resolve_google_result_urls(FakeContext(request), results)
+    resolution = await resolve_google_result_urls(FakeContext(request), results)
 
-    assert resolved == results
+    assert resolution.results == results
+    assert resolution.warning is None
     assert request.calls == []
 
 
@@ -560,9 +562,10 @@ async def test_resolve_google_result_urls_retries_once_after_delay_when_location
     monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
     request = FakeRequest({OPAQUE_A: [FakeResponse(None), FakeResponse("https://target.test/a")]})
 
-    resolved = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+    resolution = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
 
-    assert [item.url for item in resolved] == ["https://target.test/a"]
+    assert [item.url for item in resolution.results] == ["https://target.test/a"]
+    assert resolution.warning is None
     assert len(request.calls) == 2
 
 
@@ -574,7 +577,7 @@ async def test_resolve_google_result_urls_retries_once_after_delay_when_location
         pytest.param(FakeResponse("javascript:alert(1)"), id="javascript-location"),
     ],
 )
-async def test_resolve_google_result_urls_keeps_link_url_and_stops_when_retry_lacks_http_location(
+async def test_resolve_google_result_urls_drops_link_and_continues_when_retry_lacks_http_location(
     second_response: FakeResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
@@ -585,18 +588,20 @@ async def test_resolve_google_result_urls_keeps_link_url_and_stops_when_retry_la
         }
     )
 
-    resolved = await resolve_google_result_urls(
+    resolution = await resolve_google_result_urls(
         FakeContext(request), [_result(1, OPAQUE_A), _result(2, OPAQUE_B)]
     )
 
-    assert [item.url for item in resolved] == [OPAQUE_A, OPAQUE_B]
-    assert (
-        request.calls
-        == [{"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS}] * 2
-    )
+    assert [item.url for item in resolution.results] == ["https://target.test/b"]
+    assert resolution.warning is None
+    assert request.calls == [
+        {"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
+        {"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
+        {"url": OPAQUE_B, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
+    ]
 
 
-async def test_resolve_google_result_urls_treats_request_errors_as_unresolved(
+async def test_resolve_google_result_urls_drops_link_when_every_request_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
@@ -604,14 +609,27 @@ async def test_resolve_google_result_urls_treats_request_errors_as_unresolved(
         {OPAQUE_A: [PlaywrightError("Timeout 15000ms exceeded"), PlaywrightError("boom")]}
     )
 
-    resolved = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+    resolution = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
 
-    assert [item.url for item in resolved] == [OPAQUE_A]
+    assert resolution.results == []
+    assert resolution.warning is None
     assert len(request.calls) == 2
 
 
-async def test_resolve_google_result_urls_propagates_errors_other_than_request_failures() -> None:
-    request = FakeRequest({OPAQUE_A: [RuntimeError("bug")]})
+async def test_resolve_google_result_urls_warns_and_keeps_resolved_links_when_resolution_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse("https://target.test/a")],
+            OPAQUE_B: [RuntimeError("request context\nclosed")],
+        }
+    )
+    results = [_result(1, OPAQUE_A), _result(2, OPAQUE_B), _result(3, DIRECT)]
 
-    with pytest.raises(RuntimeError, match="bug"):
-        await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+    resolution = await resolve_google_result_urls(FakeContext(request), results)
+
+    assert [item.url for item in resolution.results] == ["https://target.test/a", DIRECT]
+    assert resolution.warning == "request context\nclosed"
+    assert [call["url"] for call in request.calls] == [OPAQUE_A, OPAQUE_B]
