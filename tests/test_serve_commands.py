@@ -9,6 +9,8 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -526,6 +528,59 @@ def test_run_serve_preserves_state_file_and_warns_when_cleanup_cannot_confirm_st
     assert "Xvfb" in err_stream.getvalue()
 
 
+@pytest.mark.parametrize("first_succeeds", [True, False])
+def test_concurrent_start_checks_state_after_first_start_finishes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first_succeeds: bool
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "managed_signals", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda *_: True)
+    polling, waiting = threading.Event(), threading.Event()
+    children: list[FakeBackgroundPopen] = []
+
+    def publish_on_poll(count: int) -> None:
+        if count == 1:
+            polling.set()
+            assert waiting.wait(timeout=5)
+            if first_succeeds:
+                _write_sample_state(state_path)
+
+    def spawn(**kwargs: Any) -> FakeBackgroundPopen:
+        if not children:
+            child = FakeBackgroundPopen(
+                pid=9000, on_poll=publish_on_poll, poll_results=[] if first_succeeds else [1]
+            )
+        else:
+            assert waiting.is_set(), "Second start spawned before the first one finished"
+            _write_sample_state(state_path)
+            child = FakeBackgroundPopen(pid=9000)
+        children.append(child)
+        return child
+
+    sleep = time.sleep
+
+    def notify_wait(seconds: float) -> None:
+        waiting.set()
+        sleep(seconds)
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    monkeypatch.setattr(commands_module.time, "sleep", notify_wait)
+    out, err = io.StringIO(), io.StringIO()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(run_serve_start, stdout=io.StringIO(), stderr=io.StringIO())
+        try:
+            assert polling.wait(timeout=5)
+            assert run_serve_start(stdout=out, stderr=err) == 0
+        finally:
+            waiting.set()
+        assert first.result() == (0 if first_succeeds else 1)
+
+    assert len(children) == (1 if first_succeeds else 2)
+    assert out.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+    assert err.getvalue() == f"Log: {log_path}\n"
+
+
 def test_run_serve_start_is_idempotent_when_serve_process_already_running(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -795,6 +850,41 @@ _SIGNAL_EXIT_CASES: list[tuple[int, int]] = [
 _SIGHUP = getattr(signal, "SIGHUP", None)
 if _SIGHUP is not None:
     _SIGNAL_EXIT_CASES.append((int(_SIGHUP), 129))
+
+
+@pytest.mark.parametrize(("signum", "expected_code"), _SIGNAL_EXIT_CASES)
+def test_only_same_port_waits_and_signal_does_not_stop_first_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signum: int, expected_code: int
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda *_: True)
+    child = FakeBackgroundPopen(pid=9000)
+    spawned = []
+
+    def spawn(*, port: int, **kwargs: Any) -> FakeBackgroundPopen:
+        spawned.append(port)
+        if port == 9380:
+            endpoint = "ws://127.0.0.1:9380/camoufox"
+            state = ServeState(
+                pid=8000, ws_endpoint=endpoint, playwright_server_pid=8001, browser_pid=8002
+            )
+            write_serve_state(state, port, commands_module.get_serve_state_path(port))
+            return FakeBackgroundPopen(pid=8000)
+
+        _write_sample_state(state_path)
+        with monkeypatch.context() as patch:
+            patch.setattr(commands_module.time, "sleep", lambda _: signal.raise_signal(signum))
+            assert run_serve_start(port=9380) == 0
+            out = io.StringIO()
+            assert run_serve_start(port=9379, stdout=out) == expected_code
+            assert out.getvalue() == ""
+        return child
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    assert run_serve_start(port=9379) == 0
+    assert spawned == [9379, 9380]
+    assert not child.terminated and not child.killed
 
 
 @pytest.mark.parametrize(("signum", "expected_code"), _SIGNAL_EXIT_CASES)

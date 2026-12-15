@@ -421,7 +421,7 @@ Camoufox で X のログイン画面を開き、利用者がブラウザで手�
 
 | OS | 準備 | 終了時（成否にかかわらず） |
 | --- | --- | --- |
-| Linux | 空きのディスプレイ番号で `Xvfb` を起動する。そのディスプレイで `x11vnc` を localhost の 5900 番ポートで起動し、接続受付を開いた状態にする。ブラウザをそのディスプレイへ headed で起動する。準備ができた時点で状態ファイルを書く | ブラウザ、`x11vnc`、`Xvfb` を止める。止まったことを確認できたら状態ファイルを削除する。確認できなかったときは状態ファイルを残す |
+| Linux | 空きのディスプレイ番号で `Xvfb` を起動する。そのディスプレイで `x11vnc` を接続拒否の状態で起動する。下記の待受確認に成功したら接続受付を開く。ブラウザをそのディスプレイへ headed で起動する。準備ができた時点で状態ファイルを書く | ブラウザ、`x11vnc`、`Xvfb` を止める。止まったことを確認できたら状態ファイルを削除する。確認できなかったときは状態ファイルを残す |
 | macOS・Windows | ブラウザを実画面へ headed で起動する。`Xvfb`・`x11vnc`・状態ファイル・ログファイルは使わず、二重起動も防がない | ブラウザを閉じる |
 
 ### 状態ファイルとログファイル
@@ -430,13 +430,20 @@ Linux の `login twitter` は、`Xvfb`・`x11vnc`・ブラウザの準備がで�
 
 Linux の `login twitter` が起動した `Xvfb` と `x11vnc` の出力は、state directory の `login-twitter.log` へ追記する。`login twitter` 自身の stderr はログファイルに書かず、そのまま出力する。
 
+Linux の `login twitter` と `display` は、記録したプロセスを PID だけでなく、所有者・実行ファイル・起動時刻で識別する。PID が別のプロセスに再利用されていれば、元のプロセスは終了したものとして扱い、別のプロセスは操作しない。
+
+### 画面共有の待受確認
+
+`login twitter` と `display show` は、接続受付を開く前に、`127.0.0.1:5900` で待ち受けていることを確認する。IPv4・IPv6 の 5900 番ポートの待受先がすべてループバックで、待受プロセスがすべて対象の `x11vnc` であることも確認する。確認できなければ接続受付を開かず、エラー 1行を stderr へ出力し、終了コード 1 で終了する。
+
 ### 振る舞い
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
 | 実行 | 起動 | OS ごとの準備を行い、`https://x.com/login` を開く |
 | Linux で PATH に `Xvfb` または `x11vnc` が無い | 実行 | 未対応である旨をエラー 1行として stderr へ出力し、終了コード 1 で終了する |
-| Linux で状態ファイルがあり、記録された `login twitter` のプロセスが生存している | 実行 | `login twitter is already running.` を stderr へ出力し、終了コード 1 で終了する |
+| Linux で同じ state directory を使う `login twitter` が準備中、または状態ファイルに記録された `login twitter` が生存している | 実行 | `login twitter is already running.` を stderr へ出力し、終了コード 1 で終了する |
+| Linux で記録された `login twitter` の同一性を判定できない | 起動 | 状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する |
 | Linux で状態ファイルがあるが、記録された `login twitter` のプロセスが生存していない | 起動 | 記録された `x11vnc` と `Xvfb` のプロセスが生存していれば止める。止められたことを確認できたら状態ファイルを削除して続行する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する |
 | Linux でポート 5900 が既に使われている | 起動 | `VNC port 5900 is already in use.` を stderr へ出力し、終了コード 1 で終了する |
 | Linux で `x11vnc` が上限内に起動しない、または起動に失敗した | 起動 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
@@ -452,7 +459,7 @@ Linux の `login twitter` が起動した `Xvfb` と `x11vnc` の出力は、sta
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
 | Linux 以外である | 実行 | 未対応である旨をエラー 1行として stderr へ出力し、終了コード 1 で終了する |
-| 状態ファイルが無い、内容を解析できない、記録された `login twitter` または `x11vnc` のプロセスが生存していない | show / hide | `login twitter is not running.` を stderr へ出力し、終了コード 1 で終了する |
+| 状態ファイルが無い、内容を解析できない、記録された `login twitter` または `x11vnc` の生存を確認できない | show / hide | `login twitter is not running.` を stderr へ出力し、終了コード 1 で終了する |
 | 稼働中の `login twitter` がある | `display show` | `x11vnc` の接続受付を開く。VNC の接続先を 1行 stdout へ出力し、終了コード 0 で終了する |
 | 稼働中の `login twitter` がある | `display hide` | 新しい接続を拒否し、接続中のクライアントを切断する。`x11vnc` は止めない。終了コード 0 で終了する |
 | 接続受付の開閉に失敗した | show / hide | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
@@ -481,6 +488,8 @@ Linux の `login twitter` が起動した `Xvfb` と `x11vnc` の出力は、sta
 
 ### `stealthserp serve start`
 
+同じ state directory とポートを使う `serve start` が重なった場合、後続は先行の起動処理が終わってから状態ファイルを確認し、下表に従う。先行が起動した server が稼働中なら、その ws エンドポイントを返す。異なるポートの起動は互いに待たない。
+
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
 | 実行 | 起動 | バックグラウンドの server を起動する前に、Camoufox 本体が導入済みかを確認する（確認方法は実装に委ねる）。`stealthserp serve`（`--port` と `--playwright-core` をそのまま渡す）をバックグラウンドで起動する |
@@ -490,7 +499,7 @@ Linux の `login twitter` が起動した `Xvfb` と `x11vnc` の出力は、sta
 | 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthserp の `serve` でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | バックグラウンドの server が起動に失敗して終了した | 起動 | その server が stderr に出したエラー 1行を stderr へ出力し、終了コード 1 で終了する。server がエラーを出さずに終了したときは `Background server exited before it was ready.` を、server を起動できないときはそのエラーの内容を、1行の stderr へ出力し、終了コード 1 で終了する |
 | Camoufox 本体が導入済みで、待ちが「タイムアウト」の上限に達した | 起動 | バックグラウンドの server を止め、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
-| 待っている間に SIGINT / SIGTERM / SIGHUP を受け取った | 起動 | バックグラウンドの server を止め、終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
+| 待っている間に SIGINT / SIGTERM / SIGHUP を受け取った | 起動 | 自分が起動したバックグラウンドの server があれば止める。先行の `serve start` が起動した server は止めない。終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
 
 バックグラウンドの server は、`start` の終了後も動き続ける。
 

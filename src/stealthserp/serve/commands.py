@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TextIO
@@ -33,6 +33,7 @@ from stealthserp.serve.state import (
     windows_stop_path,
 )
 from stealthserp.signals import exit_code_for_signal, managed_signals
+from stealthserp.startup_lock import open_startup_lock, try_lock
 
 SERVE_START_READY_TIMEOUT_SEC = 90.0
 SERVE_STOP_GRACEFUL_TIMEOUT_SEC = 10.0
@@ -100,7 +101,17 @@ def run_serve_start(
         if not interrupted_signums:
             interrupted_signums.append(signum)
 
-    with managed_signals(on_signal=handle_signal):
+    with managed_signals(on_signal=handle_signal), ExitStack() as stack:
+        try:
+            lock = stack.enter_context(open_startup_lock(state_path))
+            while not interrupted_signums and not try_lock(lock):
+                time.sleep(SERVE_POLL_INTERVAL_SEC)
+        except OSError as exc:
+            _write_error(err_stream, f"Failed to lock serve startup for port {port}: {exc}")
+            return 1
+        if interrupted_signums:
+            return exit_code_for_signal(interrupted_signums[0])
+
         existing_result = _prepare_existing_state_for_start(
             port=port,
             state_path=state_path,

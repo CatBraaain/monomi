@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 
 import pytest
@@ -21,6 +21,7 @@ import pytest
 from stealthserp import login as login_module
 from stealthserp.browser import session as session_module
 from stealthserp.browser.xvfb import XvfbProcess
+from stealthserp.display import run_display
 from stealthserp.login import (
     LOGIN_POLL_INTERVAL_SEC,
     LOGIN_WAIT_TIMEOUT_SEC,
@@ -224,6 +225,14 @@ def _configure_temp_paths(
     return state_path, log_path, cookies_path
 
 
+def _mock_identities(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        login_module,
+        "_process_identity",
+        lambda pid, *_args, **_kwargs: f"12345678-1234-4321-8765-123456789abc:{pid}:1:2:3:4",
+    )
+
+
 def _install_linux_fakes(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -267,6 +276,7 @@ def _install_linux_fakes(
         return stop_xvfb_result
 
     def fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+        _mock_identities(monkeypatch)
         recorded["x11vnc_popen_calls"].append({"cmd": cmd, "kwargs": kwargs})
         stderr_handle = kwargs.get("stderr")
         if stderr_handle is not None:
@@ -276,6 +286,8 @@ def _install_linux_fakes(
 
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         recorded["x11vnc_run_calls"].append({"cmd": cmd, "kwargs": kwargs})
+        if cmd[-1] == "nodeny":
+            return subprocess.CompletedProcess(cmd, 0, stdout="ack=1", stderr="")
         if x11vnc_ready:
             return subprocess.CompletedProcess(
                 args=cmd,
@@ -298,6 +310,7 @@ def _install_linux_fakes(
     monkeypatch.setattr(login_module.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(login_module.subprocess, "run", fake_run)
     monkeypatch.setattr(login_module, "_can_bind_tcp", lambda host, port: not x11vnc_ready)
+    monkeypatch.setattr(login_module, "_verify_vnc_listeners", lambda pid: None)
     monkeypatch.setattr(session_module, "build_launch_options", fake_build_launch_options)
     monkeypatch.setattr(
         session_module,
@@ -319,7 +332,8 @@ def test_login_constants_match_spec() -> None:
     assert TWITTER_LOGIN_URL == "https://x.com/login"
 
 
-def test_login_state_roundtrip_and_removal(tmp_path: Path) -> None:
+def test_login_state_roundtrip_and_removal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _mock_identities(monkeypatch)
     state_path = tmp_path / "nested" / "login-twitter.json"
     expected = LoginTwitterState(pid=101, x11vnc_pid=202, xvfb_pid=303, display=":99")
 
@@ -455,6 +469,7 @@ async def test_run_login_twitter_linux_happy_path_writes_state_and_saves_cookies
         "-display",
         ":91",
         "-localhost",
+        "-deny_all",
         "-rfbport",
         "5900",
         "-forever",
@@ -462,6 +477,10 @@ async def test_run_login_twitter_linux_happy_path_writes_state_and_saves_cookies
         "-nopw",
     ]
     assert "WAYLAND_DISPLAY" not in recorded["x11vnc_popen_calls"][0]["kwargs"]["env"]
+    assert [call["cmd"] for call in recorded["x11vnc_run_calls"]] == [
+        ["/usr/bin/x11vnc", "-display", ":91", "-Q", "pid"],
+        ["/usr/bin/x11vnc", "-display", ":91", "-sync", "-R", "nodeny"],
+    ]
     assert log_path.read_bytes() == b"xvfb-started\nx11vnc-started\n"
     assert recorded["build_launch_calls"] == [
         {
@@ -512,11 +531,41 @@ async def test_run_login_twitter_linux_fails_when_dependencies_missing(
     assert expected_missing in err_lines[0]
 
 
+@pytest.mark.parametrize("phase", ["_prepare_linux_state", "_cleanup_resources"])
+async def test_linux_login_rejects_duplicates_through_preparation_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, phase: str
+) -> None:
+    state_path, _, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(login_module.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    async def fail_preparation(path: Path) -> None:
+        raise login_module.LoginTwitterError("Preparation failed.")
+
+    monkeypatch.setattr(login_module, "_prepare_linux_state", fail_preparation)
+    original = getattr(login_module, phase)
+    duplicate_err = io.StringIO()
+
+    async def try_duplicate(arg: Any) -> Any:
+        monkeypatch.setattr(login_module, phase, original)
+        assert not state_path.exists()
+        assert await run_login_twitter(platform="linux", stderr=duplicate_err) == 1
+        return await original(arg)
+
+    monkeypatch.setattr(login_module, phase, try_duplicate)
+    assert await run_login_twitter(platform="linux", stderr=io.StringIO()) == 1
+    assert duplicate_err.getvalue() == "login twitter is already running.\n"
+
+    err = io.StringIO()
+    assert await run_login_twitter(platform="linux", stderr=err) == 1
+    assert err.getvalue() == "Preparation failed.\n"
+
+
 async def test_run_login_twitter_linux_rejects_already_running_instance(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     state_path, _log_path, _cookies_path = _configure_temp_paths(monkeypatch, tmp_path)
+    _mock_identities(monkeypatch)
     write_login_state(
         LoginTwitterState(pid=4444, x11vnc_pid=4445, xvfb_pid=4446, display=":92"),
         state_path,
@@ -575,7 +624,7 @@ async def test_run_login_twitter_linux_cleans_up_stale_state_and_proceeds(
     monkeypatch.setattr(login_module, "is_vnc_port_in_use", check_port)
     monkeypatch.setattr(os, "pidfd_open", open_pid, raising=False)
     monkeypatch.setattr(signal, "pidfd_send_signal", fake_send_signal, raising=False)
-    _write_stale_state(monkeypatch, state_path)
+    _write_process_state(monkeypatch, state_path)
 
     out_stream = io.StringIO()
     err_stream = io.StringIO()
@@ -587,15 +636,16 @@ async def test_run_login_twitter_linux_cleans_up_stale_state_and_proceeds(
     assert state_path.exists() is False
 
 
-def _write_stale_state(monkeypatch: pytest.MonkeyPatch, state_path: Path) -> None:
+def _write_process_state(monkeypatch: pytest.MonkeyPatch, state_path: Path) -> None:
     proc = login_module._PROC_ROOT
     boot_file = proc / "sys/kernel/random/boot_id"
     boot_file.parent.mkdir(parents=True)
-    boot_file.write_text("test-boot")
+    boot_file.write_text("12345678-1234-4321-8765-123456789abc")
     log = login_module.get_login_twitter_log_path()
     log.parent.mkdir(parents=True)
     log.touch()
     for pid, name, args in (
+        (5500, "python", b"python\0"),
         (5501, "x11vnc", b"x11vnc\0-display\0:93\0"),
         (5502, "Xvfb", b"Xvfb\0:93\0"),
     ):
@@ -613,16 +663,109 @@ def _write_stale_state(monkeypatch: pytest.MonkeyPatch, state_path: Path) -> Non
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity")
-@pytest.mark.parametrize("mismatch", ["pid-reuse", "display", "executable", "log", "no-identity"])
+@pytest.mark.parametrize("pid", [5500, 5501, 5502])
+async def test_login_ignores_reused_pids_without_signalling_replacements(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pid: int
+) -> None:
+    state_path, _, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    _write_process_state(monkeypatch, state_path)
+    proc = login_module._PROC_ROOT / str(pid)
+    (proc / "stat").write_text(f"{pid} (replacement) S 1 " + "0 " * 17 + "123457")
+    (proc / "exe").unlink()
+    monkeypatch.setattr(login_module, "is_pid_alive", lambda candidate: candidate == pid)
+    send_signal = Mock()
+    monkeypatch.setattr(signal, "pidfd_send_signal", send_signal, raising=False)
+    monkeypatch.setattr(login_module, "is_vnc_port_in_use", lambda *_: True)
+
+    stderr = io.StringIO()
+    assert await run_login_twitter(platform="linux", stderr=stderr) == 1
+    assert stderr.getvalue() == "VNC port 5900 is already in use.\n"
+    assert not state_path.exists()
+    send_signal.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity")
+@pytest.mark.parametrize(
+    "mismatch", ["owner", "executable", "unreadable", "missing", "invalid", "invalid-boot"]
+)
+async def test_login_preserves_state_when_login_identity_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mismatch: str
+) -> None:
+    state_path, _, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    _write_process_state(monkeypatch, state_path)
+    login = login_module._PROC_ROOT / "5500"
+    if mismatch == "owner":
+        monkeypatch.setattr(os, "geteuid", lambda: -1)
+    elif mismatch == "executable":
+        (login / "exe").unlink()
+        (login / "exe").touch()
+    elif mismatch == "unreadable":
+        (login / "stat").unlink()
+    else:
+        payload = json.loads(state_path.read_text())
+        if mismatch == "missing":
+            payload.pop("login_identity", None)
+        elif mismatch == "invalid-boot":
+            payload["login_identity"] = "invalid:5500:123456:1:2:3"
+        else:
+            payload["login_identity"] = "invalid"
+        state_path.write_text(json.dumps(payload))
+
+    original = state_path.read_bytes()
+    monkeypatch.setattr(login_module, "is_pid_alive", lambda pid: True)
+    stop = Mock()
+    monkeypatch.setattr(login_module, "_stop_stale_helper", stop)
+    monkeypatch.setattr(login_module, "is_vnc_port_in_use", lambda *_: pytest.fail("port probe"))
+    stderr = io.StringIO()
+    assert await run_login_twitter(platform="linux", stderr=stderr) == 1
+    assert len(stderr.getvalue().splitlines()) == 1
+    assert "Cannot verify" in stderr.getvalue()
+    assert state_path.read_bytes() == original
+    stop.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity")
+@pytest.mark.parametrize("action", ["show", "hide"])
+@pytest.mark.parametrize("pid", [5500, 5501])
+@pytest.mark.parametrize("mismatch", ["start", "executable", "missing"])
+def test_display_rejects_reused_or_unverified_login_and_x11vnc(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    action: Literal["show", "hide"],
+    pid: int,
+    mismatch: str,
+) -> None:
+    state_path, _, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    _write_process_state(monkeypatch, state_path)
+    proc = login_module._PROC_ROOT / str(pid)
+    if mismatch == "start":
+        (proc / "stat").write_text(f"{pid} (replacement) S 5500 " + "0 " * 17 + "123457")
+    elif mismatch == "executable":
+        (proc / "exe").unlink()
+        (proc / "exe").touch()
+    else:
+        payload = json.loads(state_path.read_text())
+        payload.pop("login_identity" if pid == 5500 else "x11vnc_identity", None)
+        state_path.write_text(json.dumps(payload))
+
+    monkeypatch.setattr(login_module, "is_pid_alive", lambda pid: True)
+    command = Mock(side_effect=AssertionError("unexpected display command"))
+    monkeypatch.setattr(subprocess, "run", command)
+    stderr = io.StringIO()
+    assert run_display(action, stderr=stderr) == 1
+    assert stderr.getvalue() == "login twitter is not running.\n"
+    command.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity")
+@pytest.mark.parametrize("mismatch", ["display", "executable", "log", "no-identity"])
 async def test_stale_login_does_not_signal_unverified_processes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mismatch: str
 ) -> None:
     state_path, _, _ = _configure_temp_paths(monkeypatch, tmp_path)
-    _write_stale_state(monkeypatch, state_path)
+    _write_process_state(monkeypatch, state_path)
     helper = login_module._PROC_ROOT / "5501"
-    if mismatch == "pid-reuse":
-        (helper / "stat").write_text("5501 (x11vnc) S 1 " + "0 " * 17 + "123457")
-    elif mismatch == "display":
+    if mismatch == "display":
         (helper / "cmdline").write_bytes(b"x11vnc\0-display\0:94\0")
     elif mismatch == "executable":
         (helper / "exe").unlink()
@@ -686,6 +829,7 @@ async def test_run_login_twitter_linux_keeps_state_when_stale_process_cannot_be_
     tmp_path: Path,
 ) -> None:
     state_path, _log_path, _cookies_path = _configure_temp_paths(monkeypatch, tmp_path)
+    _mock_identities(monkeypatch)
     write_login_state(
         LoginTwitterState(pid=6600, x11vnc_pid=6601, xvfb_pid=6602, display=":96"),
         state_path,
@@ -780,6 +924,63 @@ async def test_run_login_twitter_linux_cleans_up_when_x11vnc_times_out(
     assert x11vnc_proc.terminated is True
     assert recorded["xvfb_stop_calls"] == [xvfb]
     assert state_path.exists() is False
+
+
+async def test_login_stops_helpers_without_opening_unverified_vnc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    xvfb = _make_xvfb()
+    process = FakePopen()
+    recorded = _install_linux_fakes(
+        monkeypatch, xvfb=xvfb, x11vnc_process=process, browser=FakeBrowser(FakeContext())
+    )
+
+    def fail_verification(pid: int) -> None:
+        assert pid == process.pid
+        raise login_module.LoginTwitterError("Cannot verify VNC listeners.")
+
+    monkeypatch.setattr(login_module, "_verify_vnc_listeners", fail_verification)
+    stderr = io.StringIO()
+    assert await run_login_twitter(platform="linux", stdout=io.StringIO(), stderr=stderr) == 1
+    assert stderr.getvalue() == "Cannot verify VNC listeners.\n"
+    assert [call["cmd"][-1] for call in recorded["x11vnc_run_calls"]] == ["pid"]
+    assert recorded["build_launch_calls"] == []
+    assert process.terminated
+    assert recorded["xvfb_stop_calls"] == [xvfb]
+    assert not state_path.exists()
+
+
+async def test_cancelling_vnc_verification_waits_for_cleanup_without_opening(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, log_path, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    process = FakePopen()
+    recorded = _install_linux_fakes(
+        monkeypatch, xvfb=_make_xvfb(), x11vnc_process=process, browser=FakeBrowser(FakeContext())
+    )
+    loop = asyncio.get_running_loop()
+    verifying = asyncio.Event()
+    release = threading.Event()
+
+    def wait_for_cancel(pid: int) -> None:
+        loop.call_soon_threadsafe(verifying.set)
+        assert release.wait(timeout=2)
+
+    monkeypatch.setattr(login_module, "_verify_vnc_listeners", wait_for_cancel)
+    starting = asyncio.create_task(
+        login_module._start_x11vnc_async(
+            x11vnc_executable="x11vnc", display=":91", log_file=log_path, startup_timeout_sec=10
+        )
+    )
+    await asyncio.wait_for(verifying.wait(), timeout=2)
+    starting.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    assert process.terminated
+    assert [call["cmd"][-1] for call in recorded["x11vnc_run_calls"]] == ["pid"]
 
 
 async def test_run_login_twitter_excludes_camoufox_install_from_launch_timeout(
@@ -893,6 +1094,33 @@ def test_x11vnc_query_uses_remaining_budget_and_rejects_late_success(
     with pytest.raises(login_module.LoginTwitterError, match="did not become ready"):
         login_module._start_x11vnc_guarded(threading.Event(), "x11vnc", ":91", log_path, 0.1)
     assert timeouts == [0.1]
+    assert process.terminated
+
+
+def test_x11vnc_open_uses_remaining_budget_and_rejects_late_success(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, log_path, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    process = FakePopen()
+    _install_linux_fakes(
+        monkeypatch, xvfb=_make_xvfb(), x11vnc_process=process, browser=FakeBrowser(FakeContext())
+    )
+    clock = [0.0]
+    timeouts: list[float] = []
+
+    def late_open(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[-1] == "pid":
+            clock[0] = 0.06
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"aro=pid:{process.pid}")
+        timeouts.append(kwargs["timeout"])
+        clock[0] = 0.11
+        return subprocess.CompletedProcess(cmd, 0, stdout="ack=1", stderr="")
+
+    monkeypatch.setattr(login_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(login_module.subprocess, "run", late_open)
+    with pytest.raises(login_module.LoginTwitterError, match="did not become ready"):
+        login_module._start_x11vnc_guarded(threading.Event(), "x11vnc", ":91", log_path, 0.1)
+    assert timeouts == [pytest.approx(0.04)]
     assert process.terminated
 
 
@@ -1043,6 +1271,7 @@ async def test_run_login_twitter_desktop_skips_xvfb_x11vnc_state_and_log(
     desktop_platform: str,
 ) -> None:
     state_path, log_path, cookies_path = _configure_temp_paths(monkeypatch, tmp_path)
+    _mock_identities(monkeypatch)
     write_login_state(
         LoginTwitterState(pid=os.getpid(), x11vnc_pid=9991, xvfb_pid=9992, display=":99"),
         state_path,
@@ -1073,6 +1302,7 @@ async def test_run_login_twitter_desktop_skips_xvfb_x11vnc_state_and_log(
     def fail_if_called(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("Linux-only helper must not be called on macOS/Windows")
 
+    monkeypatch.setattr(login_module, "get_login_twitter_state_path", fail_if_called)
     monkeypatch.setattr(login_module, "start_xvfb", fail_if_called)
     monkeypatch.setattr(login_module.subprocess, "Popen", fail_if_called)
     monkeypatch.setattr(login_module, "is_vnc_port_in_use", fail_if_called)
