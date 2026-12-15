@@ -163,8 +163,9 @@ async def resolve_google_result_urls(
             if location is None:
                 await asyncio.sleep(OPAQUE_LINK_RETRY_DELAY_SEC)
                 location = await _fetch_redirect_location(context, url)
-            if location is not None:
-                resolved_urls[index] = location
+            if location is None:
+                break
+            resolved_urls[index] = location
     except Exception as exc:  # noqa: BLE001
         warning = str(exc).strip() or type(exc).__name__
 
@@ -277,6 +278,8 @@ async def _fetch_redirect_location(context: Any, url: str) -> str | None:
             url, max_redirects=0, timeout=OPAQUE_LINK_REQUEST_TIMEOUT_MS
         )
     except (PlaywrightError, TimeoutError, OSError):
+        return None
+    if not 300 <= response.status < 400:
         return None
     location = str(response.headers.get("location", "")).strip()
     return location if _is_http_absolute_url(location) else None

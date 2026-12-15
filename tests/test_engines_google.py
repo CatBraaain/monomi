@@ -555,7 +555,8 @@ def test_is_opaque_google_redirect_detects_google_redirects_without_absolute_tar
 
 
 class FakeResponse:
-    def __init__(self, location: str | None) -> None:
+    def __init__(self, location: str | None, *, status: int = 302) -> None:
+        self.status = status
         self.headers = {"location": location} if location is not None else {}
 
 
@@ -656,15 +657,31 @@ async def test_resolve_google_result_urls_retries_once_after_delay_when_location
     assert len(request.calls) == 2
 
 
+@pytest.mark.parametrize("status", [200, 299, 400])
+async def test_resolve_google_result_urls_retries_non_redirect_even_with_location(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest(
+        {OPAQUE_A: [FakeResponse("https://wrong.test/", status=status), FakeResponse(DIRECT)]}
+    )
+
+    resolution = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+
+    assert [item.url for item in resolution.results] == [DIRECT]
+    assert [call["url"] for call in request.calls] == [OPAQUE_A, OPAQUE_A]
+
+
 @pytest.mark.parametrize(
     "second_response",
     [
         pytest.param(FakeResponse(None), id="no-location"),
+        pytest.param(FakeResponse("https://wrong.test/", status=200), id="not-a-redirect"),
         pytest.param(FakeResponse("/relative/path"), id="relative-location"),
         pytest.param(FakeResponse("javascript:alert(1)"), id="javascript-location"),
     ],
 )
-async def test_resolve_google_result_urls_drops_link_and_continues_when_retry_lacks_http_location(
+async def test_resolve_google_result_urls_stops_requesting_opaque_links_after_failed_retry(
     second_response: FakeResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
@@ -676,15 +693,14 @@ async def test_resolve_google_result_urls_drops_link_and_continues_when_retry_la
     )
 
     resolution = await resolve_google_result_urls(
-        FakeContext(request), [_result(1, OPAQUE_A), _result(2, OPAQUE_B)]
+        FakeContext(request), [_result(1, OPAQUE_A), _result(2, OPAQUE_B), _result(3, DIRECT)]
     )
 
-    assert [item.url for item in resolution.results] == ["https://target.test/b"]
+    assert [item.url for item in resolution.results] == [DIRECT]
     assert resolution.warning is None
     assert request.calls == [
         {"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
         {"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
-        {"url": OPAQUE_B, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
     ]
 
 

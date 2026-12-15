@@ -117,6 +117,8 @@ class FakePage:
 
 
 class FakeResponse:
+    status = 302
+
     def __init__(self, location: str | None) -> None:
         self.headers = {"location": location} if location is not None else {}
 
@@ -1247,7 +1249,7 @@ async def test_execute_search_resolves_google_opaque_links_through_context_reque
     assert events == ["get", "get", "close"]
 
 
-async def test_execute_search_drops_opaque_link_that_stays_unavailable_and_resolves_the_rest(
+async def test_execute_search_keeps_direct_results_after_google_resolution_stops(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
@@ -1257,25 +1259,23 @@ async def test_execute_search_drops_opaque_link_that_stays_unavailable_and_resol
             OPAQUE_B: [FakeResponse("https://target.test/b")],
         }
     )
-    context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=request)
+    html = GOOGLE_OPAQUE_RESULT_HTML + GOOGLE_RESULT_HTML
+    context = FakeContext(FakePage(html=html), request=request)
 
     response = await execute_search(FakeSession(context), QUERY, engine="google")
 
-    assert [(item.rank, item.url) for item in response.results] == [(1, "https://target.test/b")]
-    assert "display_url" not in format_search_json(response)["results"][0]
-    assert request.calls == [OPAQUE_A, OPAQUE_A, OPAQUE_B]
+    assert [(item.rank, item.url) for item in response.results] == [
+        (1, "https://example.test/google")
+    ]
+    assert format_search_json(response)["results"][0]["display_url"] == "example.test › google"
+    assert request.calls == [OPAQUE_A, OPAQUE_A]
 
 
-async def test_execute_search_falls_back_to_next_engine_when_every_opaque_link_stays_unavailable(
+async def test_execute_search_falls_back_when_google_resolution_stops_without_results(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
-    request = FakeRequest(
-        {
-            OPAQUE_A: [FakeResponse(None), FakeResponse(None)],
-            OPAQUE_B: [FakeResponse(None), FakeResponse(None)],
-        }
-    )
+    request = FakeRequest({OPAQUE_A: [FakeResponse(None), FakeResponse(None)]})
     google_context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=request)
     duck_context = FakeContext(FakePage(html=DUCK_RESULT_HTML))
 
@@ -1283,7 +1283,7 @@ async def test_execute_search_falls_back_to_next_engine_when_every_opaque_link_s
 
     assert response.engine == "duckduckgo"
     assert response.fallbacks == [SearchFallback(engine="google", reason="no results")]
-    assert request.calls == [OPAQUE_A, OPAQUE_A, OPAQUE_B, OPAQUE_B]
+    assert request.calls == [OPAQUE_A, OPAQUE_A]
 
 
 async def test_execute_search_deduplicates_results_resolved_to_the_same_url() -> None:

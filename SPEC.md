@@ -174,7 +174,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | 出力する件数 | 上位 10件 |
 | `rank` | 出力順に 1 から振る |
 | 重複 | URL が同じ結果は、最初の 1件だけを出力する。Google は opaque なリンクの解決後に判定する |
-| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求し、`Location` header の `http:` または `https:` の URL を取り出す。`Location` にその URL が無いとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。繰り返しても取り出せなければ、そのリンクを結果から除いて次の opaque なリンクへ進む |
+| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求する。HTTP 3xx の応答で、`Location` header に `http:` または `https:` の絶対 URL がある場合だけ、その URL を採用する。それ以外の応答を受けたとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。再要求でも URL を取得できなければ、その検索結果内の残りの opaque なリンクは要求せず、未解決のリンクとして扱う |
 | Bing の URL | `ck/a` へのリダイレクトなら、`u` パラメータの先頭 `a1` を除いた部分を base64（URL-safe・padding なし）でデコードした URL にする |
 | DuckDuckGo の URL | `duckduckgo.com/l/?uddg=<url>` のリダイレクトなら、URL デコードした `<url>` にする |
 | 結果のフィールド | `rank`、`title`、`url`、`display_url`、`type`、`snippet`。`snippet` は openserp の `description` に当たる |
