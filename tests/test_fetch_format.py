@@ -1,3 +1,5 @@
+import pytest
+
 from stealthserp.fetch.format import (
     extract_title_from_markdown,
     format_camoufox_markdown,
@@ -54,6 +56,48 @@ def test_format_camoufox_markdown_omits_h1_when_title_is_missing_or_blank() -> N
     expected = "- URL: https://example.com/guide\n\nBody text"
     assert without_title == expected
     assert with_blank_title == expected
+
+
+def test_format_camoufox_markdown_drops_leading_h1_that_repeats_the_title() -> None:
+    formatted = format_camoufox_markdown(
+        "https://example.com/guide",
+        "# Field Guide\n\nParagraph one.\n\n## Section\n\nParagraph two.",
+        "Field Guide",
+    )
+    assert formatted == (
+        "# Field Guide\n\n- URL: https://example.com/guide\n\n"
+        "Paragraph one.\n\n## Section\n\nParagraph two."
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "# Other Title\n\nParagraph one.",
+        "# Field Guide: Part 2\n\nParagraph one.",
+    ],
+)
+def test_format_camoufox_markdown_keeps_leading_h1_whose_text_differs_from_the_title(
+    body: str,
+) -> None:
+    formatted = format_camoufox_markdown("https://example.com/guide", body, "Field Guide")
+    assert formatted == f"# Field Guide\n\n- URL: https://example.com/guide\n\n{body}"
+
+
+def test_format_camoufox_markdown_keeps_leading_h1_when_title_is_missing() -> None:
+    formatted = format_camoufox_markdown(
+        "https://example.com/guide", "# Field Guide\n\nParagraph one.", None
+    )
+    assert formatted == "- URL: https://example.com/guide\n\n# Field Guide\n\nParagraph one."
+
+
+def test_format_camoufox_markdown_ends_with_url_line_when_only_the_title_heading_is_dropped() -> (
+    None
+):
+    formatted = format_camoufox_markdown(
+        "https://example.com/guide", "# Field Guide", "Field Guide"
+    )
+    assert formatted == "# Field Guide\n\n- URL: https://example.com/guide"
 
 
 def test_format_fetch_json_includes_title_and_fallbacks() -> None:

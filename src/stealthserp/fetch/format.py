@@ -19,8 +19,9 @@ def format_camoufox_markdown(url: str, body: str, title: str | None) -> str:
     clean_body = body.strip()
     clean_title = _single_line(title).strip() if title is not None else ""
     if clean_title:
-        return f"# {clean_title}\n\n- URL: {url}\n\n{clean_body}"
-    return f"- URL: {url}\n\n{clean_body}"
+        clean_body = _drop_leading_title_heading(clean_body, clean_title)
+    blocks = [f"# {clean_title}" if clean_title else "", f"- URL: {url}", clean_body]
+    return "\n\n".join(block for block in blocks if block)
 
 
 def format_fetch_json(response: FetchResponse) -> dict[str, Any]:
@@ -48,3 +49,10 @@ def _first_non_empty_match(pattern: re.Pattern[str], text: str) -> str | None:
 
 def _single_line(text: str) -> str:
     return _LINE_BREAK_RE.sub(" ", text)
+
+
+def _drop_leading_title_heading(body: str, title: str) -> str:
+    first_line, _, rest = body.partition("\n")
+    if first_line == f"# {title}":
+        return rest.lstrip("\n")
+    return body

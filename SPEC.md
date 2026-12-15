@@ -365,7 +365,7 @@ Camoufox 経路へは、`github` の試行が失敗したあと、`rss` の試�
   - ヘッダー行は `# <feed title>`、`- URL:`、`- Entries: <n> retrieved`
   - `## Entries (<n> retrieved)` に、エントリごとに `### <番号>. <title>`、`- Author:`（あれば）、`- Published:`（あれば）、`- Link:`、本文（summary / content）を置く
 
-Camoufox 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>` を置き、空行を 1つ挟んで trafilatura が返した本文を置く。`<title>` は trafilatura が返す metadata の title とする。`title` が無いときは `# <title>` 行とその次の空行を出力せず、1行目を `- URL: <url>` にする。
+Camoufox 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>` を置き、空行を 1つ挟んで trafilatura が返した本文を置く。`<title>` は trafilatura が返す metadata の title とする。`title` が無いときは `# <title>` 行とその次の空行を出力せず、1行目を `- URL: <url>` にする。trafilatura が返した本文の 1行目が `# <title>` であるときは、その行とその次の空行を本文から除く。除いたあとに本文が無くなったときは、`- URL: <url>` の行で終わる。
 
 ```text
 # <title>

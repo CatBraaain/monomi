@@ -29,6 +29,13 @@ CHALLENGE_HTML = (
     '<body><form id="challenge-form"></form></body></html>'
 )
 EMPTY_HTML = "<html><head></head><body></body></html>"
+ARTICLE_WITH_MATCHING_H1_HTML = (
+    "<html><head><title>Example Field Guide</title></head><body><article>"
+    "<h1>Example Field Guide</h1>"
+    "<p>The northern visitors arrive in early spring. They fly across the bay and stop where "
+    "the river meets the coast. Anyone with binoculars can spot them from the marked path.</p>"
+    "</article></body></html>"
+)
 
 
 @dataclass(frozen=True)
@@ -166,6 +173,24 @@ def test_extract_html_markdown_extracts_article_fixture() -> None:
 
 def test_extract_html_markdown_returns_none_for_empty_html() -> None:
     assert extract_html_markdown(EMPTY_HTML, "https://example.com/empty") == (None, None)
+
+
+def test_extract_html_markdown_returns_body_that_starts_with_the_h1_matching_the_title() -> None:
+    title, body = extract_html_markdown(ARTICLE_WITH_MATCHING_H1_HTML, "https://example.com/guide")
+    assert title == "Example Field Guide"
+    assert body is not None
+    assert body.startswith("# Example Field Guide\n\n")
+
+
+async def test_fetch_via_camoufox_outputs_the_title_once_when_body_starts_with_same_h1() -> None:
+    page = FakePage(html=ARTICLE_WITH_MATCHING_H1_HTML, url="https://example.com/guide")
+    session = FakeSession(FakeContext(page))
+
+    outcome = await fetch_via_camoufox(session, "https://example.com/guide")
+
+    assert outcome.body.startswith("# Example Field Guide\n\n- URL: https://example.com/guide\n\n")
+    assert outcome.body.count("# Example Field Guide") == 1
+    assert "northern visitors arrive in early spring" in outcome.body
 
 
 async def test_fetch_via_camoufox_returns_markdown_and_final_redirected_url() -> None:
