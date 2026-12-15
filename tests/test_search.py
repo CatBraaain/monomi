@@ -1301,6 +1301,33 @@ async def test_execute_search_deduplicates_results_resolved_to_the_same_url() ->
     assert response.results[0].display_url == "example.org › preview"
 
 
+async def test_execute_search_resolves_first_ten_google_candidates_before_deduplication() -> None:
+    target = "https://target.test/same"
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse(target), FakeResponse(target)],
+            OPAQUE_B: [FakeResponse(target)],
+        }
+    )
+    html = (
+        GOOGLE_OPAQUE_RESULT_HTML
+        + (f'<div class="tF2Cxc"><a href="{OPAQUE_A}"><h3>Repeated A</h3></a></div>')
+        + "".join(
+            f'<div class="tF2Cxc"><a href="https://target.test/{i}"><h3>Row {i}</h3></a></div>'
+            for i in range(4, 12)
+        )
+    )
+    context = FakeContext(FakePage(html=html), request=request)
+
+    response = await execute_search(FakeSession(context), QUERY, engine="google")
+
+    assert request.calls == [OPAQUE_A, OPAQUE_B, OPAQUE_A]
+    assert [(item.rank, item.title) for item in response.results] == [
+        (1, "Opaque A"),
+        *[(i - 2, f"Row {i}") for i in range(4, 11)],
+    ]
+
+
 async def test_took_ms_includes_result_url_resolution(clock: PollClock) -> None:
     def slow_get() -> None:
         clock.now += 0.5

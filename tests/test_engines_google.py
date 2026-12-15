@@ -428,7 +428,7 @@ def test_parse_google_html_returns_empty_for_document_without_rows() -> None:
     assert parse_google_html("<html><body></body></html>", PAGE_URL) == []
 
 
-def test_parse_google_html_deduplicates_urls_and_limits_to_ten() -> None:
+def test_parse_google_html_keeps_duplicates_within_the_first_ten_candidates() -> None:
     rows = [
         '<div class="tF2Cxc"><a href="https://dup.test/0"><h3>First</h3></a></div>',
         '<div class="tF2Cxc"><a href="https://dup.test/0"><h3>Duplicate</h3></a></div>',
@@ -443,8 +443,8 @@ def test_parse_google_html_deduplicates_urls_and_limits_to_ten() -> None:
 
     assert len(results) == 10
     assert [item.rank for item in results] == list(range(1, 11))
-    assert results[0].title == "First"
-    assert results[9].url == "https://dup.test/9"
+    assert [item.title for item in results[:2]] == ["First", "Duplicate"]
+    assert results[9].url == "https://dup.test/8"
 
 
 def test_build_google_url_uses_openserp_defaults_and_encodes_query() -> None:

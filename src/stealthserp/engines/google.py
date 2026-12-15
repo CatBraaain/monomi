@@ -13,11 +13,11 @@ from bs4 import BeautifulSoup, Tag
 from playwright.async_api import Error as PlaywrightError
 
 from stealthserp.engines.common import (
+    DEFAULT_RESULT_LIMIT,
     GOOGLE_REDIRECT_PARAMS,
     ResultUrlResolution,
     SearchResult,
     decode_url_path,
-    deduplicate_and_limit,
     first_query_param,
     get_tag_attr,
     has_valid_hostname,
@@ -134,7 +134,10 @@ def parse_google_html(html: str, search_url: str) -> list[SearchResult]:
             )
         )
 
-    return deduplicate_and_limit(results)
+        if len(results) == DEFAULT_RESULT_LIMIT:
+            break
+
+    return results
 
 
 def is_opaque_google_redirect(url: str) -> bool:

@@ -19,7 +19,12 @@ from stealthserp.browser.session import (
     is_browser_disconnect_error,
 )
 from stealthserp.detect import is_search_challenge
-from stealthserp.engines.common import EngineName, SearchResult, deduplicate_and_limit
+from stealthserp.engines.common import (
+    DEFAULT_RESULT_LIMIT,
+    EngineName,
+    SearchResult,
+    deduplicate_and_limit,
+)
 from stealthserp.engines.registry import ENGINE_ORDER, EngineSpec, ResolveUrls, get_engine
 from stealthserp.signals import check_deadline
 
@@ -324,9 +329,14 @@ def _parse_snapshot(
     started_at: float,
 ) -> _AttemptOutcome:
     try:
-        parsed = deduplicate_and_limit(_call_engine(engine.parse_html, html, page_url))
+        parsed = _call_engine(engine.parse_html, html, page_url)
     except _EngineError as exc:
         return _AttemptFailure(kind="failure", reason=str(exc), retryable=False)
+
+    if engine.resolve_urls is None:
+        parsed = deduplicate_and_limit(parsed)
+    else:
+        parsed = parsed[:DEFAULT_RESULT_LIMIT]
 
     if not parsed:
         return _AttemptFailure(kind="failure", reason="no results", retryable=False)
