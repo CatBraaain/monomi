@@ -256,12 +256,7 @@ async def _wait_for_results(
             latest = snapshot
             if isinstance(snapshot, Exception):
                 if is_browser_disconnect_error(snapshot):
-                    return _AttemptFailure(
-                        kind="failure",
-                        reason=_error_reason(snapshot),
-                        retryable=False,
-                        disconnected=True,
-                    )
+                    return _open_failure(snapshot)
                 continue
 
             url, html = snapshot

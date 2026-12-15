@@ -523,32 +523,17 @@ async def test_execute_search_restarts_session_after_browser_disconnect(stage: s
     assert response.fallbacks[0].reason.startswith("error: ")
 
 
-async def test_content_disconnect_does_not_retry_same_engine() -> None:
-    disconnect_error = TargetClosedError("Target page, context or browser has been closed")
-    disconnected_page = FakePage(content_impl=lambda _page: (_ for _ in ()).throw(disconnect_error))
-    session = FakeSession(FakeContext(disconnected_page))
-
-    with pytest.raises(SearchFailedError) as exc_info:
-        await execute_search(session, QUERY, engine="google")
-
-    assert session.new_context_calls == 1
-    assert session.restart_calls == 0
-    assert str(exc_info.value) == (
-        "Search failed: google: error: Target page, context or browser has been closed"
-    )
-
-
-async def test_content_disconnect_falls_back_to_next_engine_without_retrying_same_engine() -> None:
+async def test_content_disconnect_restarts_session_and_retries_same_engine() -> None:
     disconnect_error = TargetClosedError("Target page, context or browser has been closed")
     disconnected_page = FakePage(content_impl=lambda _page: (_ for _ in ()).throw(disconnect_error))
     session = FakeSession(
         FakeContext(disconnected_page),
-        FakeContext(FakePage(html=DUCK_RESULT_HTML)),
+        FakeContext(FakePage(html=GOOGLE_RESULT_HTML)),
     )
 
-    response = await execute_search(session, QUERY)
+    response = await execute_search(session, QUERY, engine="google")
 
-    assert response.engine == "duckduckgo"
+    assert response.engine == "google"
     assert session.new_context_calls == 2
     assert session.restart_calls == 1
     assert response.fallbacks == [
@@ -556,6 +541,32 @@ async def test_content_disconnect_falls_back_to_next_engine_without_retrying_sam
             engine="google",
             reason="error: Target page, context or browser has been closed",
         )
+    ]
+
+
+async def test_content_disconnect_falls_back_to_next_engine_after_a_failed_retry() -> None:
+    disconnect_error = TargetClosedError("Target page, context or browser has been closed")
+    disconnected_page = FakePage(content_impl=lambda _page: (_ for _ in ()).throw(disconnect_error))
+    session = FakeSession(
+        FakeContext(disconnected_page),
+        FakeContext(disconnected_page),
+        FakeContext(FakePage(html=DUCK_RESULT_HTML)),
+    )
+
+    response = await execute_search(session, QUERY)
+
+    assert response.engine == "duckduckgo"
+    assert session.new_context_calls == 3
+    assert session.restart_calls == 2
+    assert response.fallbacks == [
+        SearchFallback(
+            engine="google",
+            reason="error: Target page, context or browser has been closed",
+        ),
+        SearchFallback(
+            engine="google",
+            reason="error: Target page, context or browser has been closed",
+        ),
     ]
 
 

@@ -218,11 +218,13 @@ class _FakePage:
         html: str = GOOGLE_RESULT_HTML,
         hang: bool = False,
         goto_error: Exception | None = None,
+        content_error: Exception | None = None,
         on_goto: Callable[[], None] | None = None,
     ) -> None:
         self.html = html
         self.hang = hang
         self.goto_error = goto_error
+        self.content_error = content_error
         self.on_goto = on_goto
         self.goto_entered = asyncio.Event()
 
@@ -240,6 +242,8 @@ class _FakePage:
             raise self.goto_error
 
     async def content(self) -> str:
+        if self.content_error is not None:
+            raise self.content_error
         return self.html
 
 
@@ -944,6 +948,29 @@ async def test_search_through_shared_code_returns_results_and_closes_its_context
 async def test_search_through_shared_code_restarts_browser_after_a_disconnect() -> None:
     session = _FakeBrowserSession(
         _FakePage(goto_error=TargetClosedError("Target page, context or browser has been closed")),
+        _FakePage(),
+    )
+
+    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+        response = await client.call_tool("search", {"query": "weather tokyo", "engine": "google"})
+
+    result = _assert_success(response)
+    assert result["structuredContent"]["fallbacks"] == [
+        {"engine": "google", "reason": "error: Target page, context or browser has been closed"}
+    ]
+    assert result["structuredContent"]["results"][0]["url"] == "https://example.test/google"
+    assert session.ensure_started_calls == 1
+    assert session.restart_calls == 1
+    assert [context.closed.is_set() for context in session.contexts] == [True, True]
+
+
+async def test_search_through_shared_code_restarts_browser_after_a_disconnect_in_result_wait() -> (
+    None
+):
+    session = _FakeBrowserSession(
+        _FakePage(
+            content_error=TargetClosedError("Target page, context or browser has been closed")
+        ),
         _FakePage(),
     )
 
