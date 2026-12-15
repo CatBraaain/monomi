@@ -292,7 +292,7 @@ Camoufox を使わない backend の取得方法を定める。各 HTTP 要求�
 | `youtube` | `yt-dlp` でメタデータと字幕 URL を取得する。字幕は手動字幕を優先し、無ければ自動字幕にする。言語は `ja` → `en` の順で、利用可能なものを使う。字幕の VTT を plain text に変換する。字幕を取得できないときは失敗にせず、字幕なしで出力する |
 | `fxtwitter` | `api.fxtwitter.com/status/<tweetId>` で本文・統計・メディア・引用ツイートを取得する |
 | `twifork` | `login twitter` が保存した Cookie で認証する。ツイートでは本文とリプライ、ユーザーページではツイート一覧、検索では検索結果を取得する。Cookie が無いときは `No Twitter cookies found. Run: stealthserp login twitter` を理由に失敗する |
-| `github` | REST API でリポジトリのメタデータと README、Issue・PR の本文とコメント（PR は review comments も含む）を取得する。Discussion は GraphQL で本文とコメントを取得し、token が必須である。token が無いときは `GitHub discussions require a GITHUB_TOKEN (or GH_TOKEN)` を理由に失敗する |
+| `github` | REST API でリポジトリのメタデータと README、Issue・PR の本文とコメントを取得する。Issue・PR の通常コメントと PR のレビューコメントは、それぞれ API が返す順に先頭 500件まで取得する。Discussion は GraphQL で本文とコメントを取得し、token が必須である。token が無いときは `GitHub discussions require a GITHUB_TOKEN (or GH_TOKEN)` を理由に失敗する |
 | `hackernews` | Algolia API（`hn.algolia.com/api/v1/items/<itemId>`）でタイトル・ポイント・コメントツリーを取得する |
 | `wikipedia` | MediaWiki action API で plain text の本文を取得する |
 | `arxiv` | arXiv API でタイトル・著者・カテゴリ・abstract を取得する |

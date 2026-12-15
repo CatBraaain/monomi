@@ -31,6 +31,7 @@ _GITHUB_API_BASE = "https://api.github.com"
 _GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 _GITHUB_ACCEPT_HEADER = "application/vnd.github+json"
 _GITHUB_PAGE_SIZE = 100
+_MAX_COMMENTS_PER_TYPE = 500
 _NOT_FOUND_ERROR = "http 404"
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
 
@@ -402,6 +403,8 @@ async def _fetch_paginated_comments(
                     body=(_optional_str(raw_comment.get("body")) or "").strip(),
                 )
             )
+            if len(comments) == _MAX_COMMENTS_PER_TYPE:
+                return comments
         if "link" in response.headers:
             links = httpx.Response(response.status_code, headers=response.headers).links
             if "next" not in links:

@@ -176,11 +176,14 @@ async def test_fetch_github_repo_propagates_non_404_readme_error(
     assert exc_info.value.error == "http 503"
 
 
+@pytest.mark.parametrize(("available", "retrieved"), [(499, 499), (500, 500), (501, 500)])
 async def test_fetch_github_issue_renders_labels_body_and_paginated_comments(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, available: int, retrieved: int
 ) -> None:
     _clear_github_tokens(monkeypatch)
-    comments = [{"user": {"login": f"user{i}"}, "body": f"Comment {i}"} for i in range(1, 502)]
+    comments = [
+        {"user": {"login": f"user{i}"}, "body": f"Comment {i}"} for i in range(1, available + 1)
+    ]
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/repos/octocat/hello/issues/42":
@@ -196,7 +199,7 @@ async def test_fetch_github_issue_renders_labels_body_and_paginated_comments(
             )
         if request.url.path == "/repos/octocat/hello/issues/42/comments":
             page = int(request.url.params["page"])
-            assert page <= 6
+            assert page <= 5
             return httpx.Response(200, json=comments[(page - 1) * 100 : page * 100])
         return httpx.Response(404)
 
@@ -211,9 +214,9 @@ async def test_fetch_github_issue_renders_labels_body_and_paginated_comments(
     assert "- State: open\n" in outcome.body
     assert "- Labels: bug, priority\n" in outcome.body
     assert "## Body\n\nSteps to reproduce." in outcome.body
-    assert "## Comments (501 retrieved)\n" in outcome.body
+    assert f"## Comments ({retrieved} retrieved)\n" in outcome.body
     assert "### 1. user1\n\nComment 1" in outcome.body
-    assert "### 501. user501\n\nComment 501" in outcome.body
+    assert outcome.body.endswith(f"### {retrieved}. user{retrieved}\n\nComment {retrieved}")
 
 
 async def test_fetch_github_omits_missing_issue_and_comment_fields(
@@ -351,6 +354,33 @@ async def test_fetch_github_pull_resolves_state_and_orders_issue_then_review_com
         "Inline review note"
     )
     assert outcome.body == expected_body
+
+
+async def test_fetch_github_pull_limits_issue_and_review_comments_separately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_github_tokens(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/comments"):
+            return httpx.Response(200, json={"title": "Pull request"})
+        kind = "General" if "/issues/" in request.url.path else "Review"
+        page = int(request.url.params["page"])
+        assert page <= 5
+        start = (page - 1) * 100 + 1
+        return httpx.Response(
+            200,
+            json=[{"body": f"{kind} {i}"} for i in range(start, start + 100)],
+            headers={"Link": '<https://api.github.com/next>; rel="next"'},
+        )
+
+    route = route_url("https://github.com/octocat/hello/pull/10")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        outcome = await fetch_github(route, client=client)
+
+    assert "## Comments (1000 retrieved)\n" in outcome.body
+    assert "General 500\n\nReview 1\n" in outcome.body
+    assert outcome.body.endswith("Review 500")
 
 
 async def test_fetch_github_discussion_fails_without_token_and_sends_no_request(
