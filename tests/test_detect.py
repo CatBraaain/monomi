@@ -83,12 +83,21 @@ def test_cloudflare_challenge_ignores_non_matching_html(html: str) -> None:
     assert not is_fetch_challenge(html)
 
 
-@pytest.mark.parametrize("fixture_name", ["google-captcha", "google-soft-block"])
-def test_google_fixtures_are_detected(fixture_name: str) -> None:
-    html = _load_fixture(fixture_name)
+def test_google_captcha_fixture_is_detected() -> None:
+    html = _load_fixture("google-captcha")
 
-    assert is_google_challenge_html(html), f"fixture={fixture_name}"
-    assert is_google_challenge(NEUTRAL_URL, html), f"fixture={fixture_name}"
+    assert is_google_challenge_html(html)
+    assert is_google_challenge(NEUTRAL_URL, html)
+
+
+def test_google_bootstrap_shell_is_not_detected() -> None:
+    html = _load_fixture("google-bootstrap")
+    url = "https://www.google.com/search?q=weather+tokyo"
+
+    assert not is_google_challenge_html(html)
+    assert not is_google_challenge(url, html)
+    assert not is_search_challenge("google", url, html)
+    assert not is_fetch_challenge(html)
 
 
 @pytest.mark.parametrize(
@@ -124,8 +133,6 @@ def test_google_challenge_ignores_non_prefix_sorry_urls(url: str) -> None:
         '<FORM ACTION="https://www.google.com/SORRY/index" METHOD="POST"></FORM>',
         "<body onload=\"document.getElementById('captcha').focus()\"></body>",
         '<BODY ONLOAD="solveCAPTCHA()"></BODY>',
-        '<noscript><iframe src="/httpservice/retry/enablejs?sei=abc"></iframe></noscript>',
-        '<IFRAME SRC="/HTTPSERVICE/RETRY/ENABLEJS"></IFRAME>',
     ],
 )
 def test_google_challenge_html_detects_all_markers(html: str) -> None:
@@ -157,9 +164,8 @@ def test_google_challenge_html_detects_all_markers(html: str) -> None:
         '<body onload ="captcha()"></body>',
         '<body onload="start()" class="captcha"></body>',
         "<script>const tag = '<body onload=\"captcha()\">';</script>",
-        '<div class="tF2Cxc"></div><iframe src="/httpservice/retry/enablejs">',
-        '<div data-hveid="1"></div><iframe src="/httpservice/retry/enablejs">',
-        '<DIV DATA-HVEID="1"></DIV><iframe src="/httpservice/retry/enablejs">',
+        '<noscript><iframe src="/httpservice/retry/enablejs?sei=abc"></iframe></noscript>',
+        '<IFRAME SRC="/HTTPSERVICE/RETRY/ENABLEJS"></IFRAME>',
     ],
 )
 def test_google_challenge_html_rejects_false_positives(html: str) -> None:
@@ -275,7 +281,6 @@ def test_search_challenge_always_applies_cloudflare_rule(engine: EngineName) -> 
 @pytest.mark.parametrize(
     ("target_engine", "url", "html"),
     [
-        ("google", NEUTRAL_URL, '<iframe src="/httpservice/retry/enablejs">'),
         ("google", "https://www.google.com/sorry/index", ""),
         ("duck", NEUTRAL_URL, '<input name="challenge">'),
         ("duck", "https://duckduckgo.com/anomaly.js", ""),
@@ -296,7 +301,7 @@ def test_search_challenge_isolates_engine_specific_rules(
         )
 
 
-@pytest.mark.parametrize("fixture_name", ["cloudflare", "google-captcha", "google-soft-block"])
+@pytest.mark.parametrize("fixture_name", ["cloudflare", "google-captcha"])
 def test_fetch_challenge_detects_cloudflare_and_google_html(fixture_name: str) -> None:
     html = _load_fixture(fixture_name)
 

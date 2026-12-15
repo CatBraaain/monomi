@@ -17,10 +17,10 @@ def _load_fixture(name: str) -> str:
     return (FIXTURES_DIR / name).read_text(encoding="utf-8")
 
 
-def test_google_ready_selectors_include_primary_and_broad_containers() -> None:
+def test_google_ready_selectors_target_primary_rows_and_linked_titles_in_broad_rows() -> None:
     assert GOOGLE_READY_SELECTORS == (
         "div.tF2Cxc:not(:has(div.tF2Cxc))",
-        "div[data-hveid][data-ved]",
+        "div[data-hveid][data-ved] a h3",
     )
 
 

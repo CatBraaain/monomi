@@ -119,7 +119,6 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
   - `form#captcha-form` の要素
   - `<form action="` で始まり `/sorry/` を含む form 要素
   - `<body onload="` の属性値に `captcha` を含む body 要素
-  - `httpservice/retry/enablejs`（HTML に `tF2Cxc` または `data-hveid=` があるときは除く）
 - DuckDuckGo: 次のいずれかの要素がある。または URL の path に `anomaly`、`captcha`、`challenge` のいずれかを含む。または HTML のテキストに `bots use duckduckgo` を含む
   - `form[action*="anomaly"]`
   - `input[name="challenge"]`
@@ -160,7 +159,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | 検索 URL の組立に失敗した | 検索実行 | 再試行せず、失敗理由を `error: <メッセージ>` として次の engine へ進む。`fallbacks` には失敗した試行として含める |
 | 試行する engine が無くなった | 実行 | `Search failed: <engine>: <失敗理由>; <engine>: <失敗理由>` の形の 1行を stderr へ出力し、終了コード 1 で終わる。失敗理由は engine ごとに最後の試行のものを、試行順に並べる |
 
-1回の試行は、検索 URL を開き（`DOMContentLoaded` まで）、結果のコンテナ要素（openserp の各 engine の parser が結果として採用する要素）または challenge / captcha ページが出るまで待つ。待ちが終わった時点で challenge / captcha の判定を先に行い、一致すれば parser に渡さずに challenge / captcha として扱う。一致しなければ、その時点の HTML を parser に渡す。
+1回の試行は、検索 URL を開き（`DOMContentLoaded` まで）、結果のコンテナ要素（openserp の各 engine の parser が結果として採用する要素、またはその要素に含まれる link 内の title の要素）または challenge / captcha ページが出るまで待つ。待ちが終わった時点で challenge / captcha の判定を先に行い、一致すれば parser に渡さずに challenge / captcha として扱う。一致しなければ、その時点の HTML を parser に渡す。
 
 ### 検索ページと結果の取り出し
 

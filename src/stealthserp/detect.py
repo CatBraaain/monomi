@@ -15,8 +15,6 @@ _CLOUDFLARE_HTML_MARKERS = (
 _GOOGLE_SORRY_PATH_PREFIX = "/sorry/"
 _GOOGLE_CAPTCHA_FORM_ID = "captcha-form"
 _GOOGLE_ONLOAD_MARKER = "captcha"
-_GOOGLE_ENABLEJS_MARKER = "httpservice/retry/enablejs"
-_GOOGLE_RESULTS_MARKERS = ("tf2cxc", "data-hveid=")
 
 _DUCK_PATH_WORDS = ("anomaly", "captcha", "challenge")
 _DUCK_ANOMALY_WORD = "anomaly"
@@ -33,9 +31,6 @@ def is_cloudflare_challenge(html: str) -> bool:
 
 
 def is_google_challenge_html(html: str) -> bool:
-    lowercased_html = html.lower()
-    if _has_google_enablejs_retry(lowercased_html):
-        return True
     soup = _parse_html(html)
     return _has_google_challenge_element(soup, html)
 
@@ -67,8 +62,6 @@ def is_search_challenge(engine: EngineName, url: str, html: str) -> bool:
     lowercased_html = html.lower()
     if _has_cloudflare_html_marker(lowercased_html):
         return True
-    if engine == "google" and _has_google_enablejs_retry(lowercased_html):
-        return True
 
     soup = _parse_html(html)
     match engine:
@@ -81,8 +74,7 @@ def is_search_challenge(engine: EngineName, url: str, html: str) -> bool:
 
 
 def is_fetch_challenge(html: str) -> bool:
-    lowercased_html = html.lower()
-    if _has_cloudflare_html_marker(lowercased_html) or _has_google_enablejs_retry(lowercased_html):
+    if _has_cloudflare_html_marker(html.lower()):
         return True
     soup = _parse_html(html)
     return _has_google_challenge_element(soup, html)
@@ -112,12 +104,6 @@ def _has_cloudflare_html_marker(lowercased_html: str) -> bool:
 
 def _has_google_challenge_url(url: str) -> bool:
     return _extract_lowercased_path(url).startswith(_GOOGLE_SORRY_PATH_PREFIX)
-
-
-def _has_google_enablejs_retry(lowercased_html: str) -> bool:
-    if _GOOGLE_ENABLEJS_MARKER not in lowercased_html:
-        return False
-    return not any(marker in lowercased_html for marker in _GOOGLE_RESULTS_MARKERS)
 
 
 def _has_google_challenge_element(soup: BeautifulSoup, html: str) -> bool:

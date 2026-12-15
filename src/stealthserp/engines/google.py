@@ -22,6 +22,7 @@ from stealthserp.engines.common import (
 
 _PRIMARY_RESULTS_SELECTOR = "div.tF2Cxc:not(:has(div.tF2Cxc))"
 _BROAD_RESULTS_SELECTOR = "div[data-hveid][data-ved]"
+_BROAD_ROW_LINKED_TITLE_SELECTOR = "div[data-hveid][data-ved] a h3"
 _AD_SELECTOR = "div[data-text-ad], [data-text-ad]"
 _TITLE_SELECTOR = "h3"
 _DESC_PRIMARY_SELECTOR = "div[data-sncf='1'] div"
@@ -31,7 +32,7 @@ _RESULT_STATS_SELECTOR = "div#result-stats"
 
 GOOGLE_READY_SELECTORS: tuple[str, ...] = (
     _PRIMARY_RESULTS_SELECTOR,
-    _BROAD_RESULTS_SELECTOR,
+    _BROAD_ROW_LINKED_TITLE_SELECTOR,
 )
 
 _GOOGLE_GL_BY_LANG: dict[str, str] = {

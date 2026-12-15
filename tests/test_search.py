@@ -39,6 +39,12 @@ GOOGLE_RESULT_HTML = (
 GOOGLE_INCOMPLETE_HTML = (
     '<div class="tF2Cxc" data-hveid="1" data-ved="2"><a><h3>Partial</h3></a></div>'
 )
+GOOGLE_RESULTS_PAGE_HEADER_HTML = (
+    '<div data-hveid="1" data-ved="2" aria-label="共有" role="button"></div>'
+    '<div role="navigation"><div data-hveid="3" data-ved="4" role="listitem">すべて</div>'
+    '<div data-hveid="5" data-ved="6" role="listitem">動画</div></div>'
+    '<div data-hveid="7" data-ved="8"><h3>AI モードの回答:</h3></div>'
+)
 DUCK_RESULT_HTML = (
     '<article data-testid="result">'
     '<h2><a data-testid="result-title-a" href="https://example.test/duck">Duck Result</a></h2>'
@@ -58,6 +64,9 @@ CHALLENGE_HTML = '<html><body><form id="challenge-form"></form></body></html>'
 EMPTY_HTML = "<html><head></head><body></body></html>"
 DUCK_CAPTCHA_HTML = (
     Path(__file__).resolve().parent / "fixtures" / "duck" / "captcha.html"
+).read_text(encoding="utf-8")
+GOOGLE_BOOTSTRAP_HTML = (
+    Path(__file__).resolve().parent / "fixtures" / "detect" / "google-bootstrap.html"
 ).read_text(encoding="utf-8")
 
 
@@ -1056,6 +1065,41 @@ async def test_execute_search_detects_delayed_challenge_without_calling_parser(
     assert response.engine == "google"
     assert response.fallbacks == [SearchFallback(engine="google", reason="captcha")]
     assert parse_inputs == [GOOGLE_RESULT_HTML]
+
+
+async def test_execute_search_waits_for_results_after_google_bootstrap_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fast_polling(monkeypatch)
+
+    def read(page: FakePage) -> str:
+        return GOOGLE_BOOTSTRAP_HTML if page.content_calls == 1 else GOOGLE_RESULT_HTML
+
+    session = FakeSession(FakeContext(FakePage(content_impl=read)))
+    response = await execute_search(session, QUERY, engine="google")
+
+    assert response.engine == "google"
+    assert response.fallbacks == []
+    assert response.results[0].title == "Google Result"
+    assert session.new_context_calls == 1
+
+
+async def test_execute_search_waits_past_google_header_without_linked_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fast_polling(monkeypatch)
+
+    def read(page: FakePage) -> str:
+        if page.content_calls == 1:
+            return GOOGLE_RESULTS_PAGE_HEADER_HTML
+        return GOOGLE_RESULT_HTML
+
+    session = FakeSession(FakeContext(FakePage(content_impl=read)))
+    response = await execute_search(session, QUERY, engine="google")
+
+    assert response.engine == "google"
+    assert response.results[0].title == "Google Result"
+    assert session.new_context_calls == 1
 
 
 async def test_execute_search_reports_parser_error_after_wait_deadline_without_retry(
