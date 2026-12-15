@@ -1,6 +1,9 @@
+import multiprocessing
 import os
 import subprocess
 import warnings
+from collections.abc import Callable
+from multiprocessing.synchronize import Event
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,6 +24,13 @@ from stealthserp.browser.camoufox import (
 )
 from stealthserp.browser.session import BrowserSession
 from stealthserp.browser.xvfb import XvfbProcess
+
+
+@pytest.fixture(autouse=True)
+def isolated_install_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    install_dir = tmp_path / "camoufox"
+    monkeypatch.setattr(pkgman, "INSTALL_DIR", install_dir)
+    return install_dir
 
 
 def test_timeout_constants_match_spec() -> None:
@@ -206,6 +216,78 @@ def test_ensure_camoufox_installed_skips_download_when_already_installed(
 
     assert result == os.path.realpath(regular_binary)
     assert observed_flags == [False, False]
+
+
+def _check_in_second_process(
+    install_dir: Path, check: Callable[[], object], ready: Event, probed: Event
+) -> None:
+    binary = install_dir / "camoufox-bin"
+
+    def probe(*, download_if_missing: bool) -> Path:
+        probed.set()
+        assert not download_if_missing, "The second process must reuse the installation"
+        return install_dir
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pkgman, "INSTALL_DIR", install_dir)
+        patch.setattr(pkgman, "camoufox_path", probe)
+        patch.setattr(pkgman, "launch_path", lambda active: str(binary))
+        ready.set()
+        result = check()
+        if check is is_camoufox_installed:
+            assert result is True
+        else:
+            assert result == os.path.realpath(binary)
+
+
+@pytest.mark.parametrize(
+    ("check", "via_symlink"),
+    [
+        (ensure_camoufox_installed, False),
+        (is_camoufox_installed, False),
+        (resolve_executable_path, False),
+        (is_camoufox_installed, True),
+    ],
+)
+def test_second_process_waits_for_camoufox_installation(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_install_dir: Path,
+    check: Callable[[], object],
+    via_symlink: bool,
+) -> None:
+    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
+    install_dir = isolated_install_dir
+    second_dir = install_dir
+    if via_symlink:
+        second_dir = install_dir.with_name("alias")
+        second_dir.symlink_to(install_dir, target_is_directory=True)
+    binary = install_dir / "camoufox-bin"
+    ctx = multiprocessing.get_context("spawn")
+    ready, probed = ctx.Event(), ctx.Event()
+    second = ctx.Process(target=_check_in_second_process, args=(second_dir, check, ready, probed))
+
+    def install(*, download_if_missing: bool) -> Path:
+        if download_if_missing:
+            install_dir.mkdir()
+            second.start()
+            assert ready.wait(15)
+            assert not probed.wait(0.3), "The second process probed a partial installation"
+            binary.touch()
+        elif binary.exists():
+            assert not probed.wait(0.3), "The second process probed during the final check"
+        return install_dir
+
+    monkeypatch.setattr(pkgman, "camoufox_path", install)
+    monkeypatch.setattr(pkgman, "launch_path", lambda active: str(binary))
+    try:
+        assert ensure_camoufox_installed() == os.path.realpath(binary)
+        second.join(15)
+        assert second.exitcode == 0
+        assert probed.is_set()
+    finally:
+        if second.is_alive():
+            second.kill()
+            second.join()
 
 
 def test_ensure_camoufox_installed_downloads_and_redirects_stdout_to_stderr(

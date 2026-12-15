@@ -41,6 +41,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 ## 前提と依存
 
 - Camoufox 本体は、公式 launcher の install 先（Linux では `~/.cache/camoufox`）へ置く。ブラウザ本体が無いときは、ブラウザを起動する最初のコマンド（`search`、Camoufox 経路の `fetch`、`login twitter`、`serve`・`serve start`・`serve restart`、`mcp` の最初のブラウザ起動）で公式 launcher がダウンロードする（約 1.2 GB）。この導入には、公式 launcher による download・検証・展開を含む
+- 同じ導入先を使う複数の `stealthserp` プロセスは、Camoufox 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
 - Linux では、Camoufox の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。Linux の `login twitter` は PATH に `Xvfb` と `x11vnc` を要る。macOS・Windows の `login twitter` はこれらを要しない。VNC クライアントは利用者が用意する
 - `serve` は Node.js の `playwright-core` を要する。`--playwright-core` で指定しないときは、PATH 上の `playwright-cli` と、そのインストール先の `playwright-core` を要する

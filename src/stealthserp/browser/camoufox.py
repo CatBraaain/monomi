@@ -42,10 +42,7 @@ def resolve_executable_path() -> str | None:
             )
         return str(configured_path)
 
-    launch_binary = _installed_binary()
-    if launch_binary is None:
-        return None
-    return os.path.realpath(launch_binary)
+    return _resolve_managed_executable(install_if_missing=False)
 
 
 def is_camoufox_installed() -> bool:
@@ -53,7 +50,7 @@ def is_camoufox_installed() -> bool:
     if configured_path is not None:
         return configured_path.is_file()
 
-    return _installed_binary() is not None
+    return _resolve_managed_executable(install_if_missing=False) is not None
 
 
 def ensure_camoufox_installed() -> str | None:
@@ -61,9 +58,49 @@ def ensure_camoufox_installed() -> str | None:
     if configured_path is not None:
         return resolve_executable_path()
 
-    if is_camoufox_installed():
-        return resolve_executable_path()
+    return _resolve_managed_executable(install_if_missing=True)
 
+
+def _resolve_managed_executable(*, install_if_missing: bool) -> str | None:
+    with _installation_lock():
+        if install_if_missing and _installed_binary() is None:
+            _install_camoufox()
+        binary = _installed_binary()
+        return os.path.realpath(binary) if binary is not None else None
+
+
+@contextlib.contextmanager
+def _installation_lock() -> Generator[None]:
+    # Even a probe can remove the install directory. Keep the lock outside it.
+    install_dir = pkgman.INSTALL_DIR.resolve()
+    lock_path = install_dir.with_name(f"{install_dir.name}.lock")
+    with contextlib.ExitStack() as stack:
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_file = stack.enter_context(lock_path.open("a+b"))
+            if sys.platform == "win32":
+                import msvcrt
+
+                import pywintypes
+                import win32con
+                import win32file
+
+                handle = msvcrt.get_osfhandle(lock_file.fileno())
+                win32file.LockFileEx(
+                    handle, win32con.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, pywintypes.OVERLAPPED()
+                )
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
+        except Exception as exc:
+            raise CamoufoxError(
+                f"Failed to lock Camoufox installation at {lock_path}: {exc}"
+            ) from exc
+        yield
+
+
+def _install_camoufox() -> None:
     with _redirect_stdout_to_stderr():
         try:
             active_dir = pkgman.camoufox_path(download_if_missing=True)
@@ -74,8 +111,6 @@ def ensure_camoufox_installed() -> str | None:
             raise
         except Exception as exc:
             raise CamoufoxError(f"Failed to install Camoufox: {exc}") from exc
-
-    return resolve_executable_path()
 
 
 def resolve_display_mode(*, force_headed: bool = False) -> tuple[bool, bool]:
