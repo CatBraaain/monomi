@@ -134,8 +134,48 @@ def test_parse_google_html_selects_only_innermost_tf2cxc_containers() -> None:
     ]
 
 
-def test_parse_google_html_unwraps_wrapped_links_fixture() -> None:
-    results = parse_google_html(_load_fixture("wrapped-links.html"), PAGE_URL)
+@pytest.mark.parametrize(
+    ("attribution", "expected"),
+    [
+        ('<cite> </cite><cite>example.org</cite><span class="VuuXrf">Reddit</span>', "reddit.com"),
+        ('<span class="VuuXrf"> </span><span class="VuuXrf">Reddit</span>', ""),
+    ],
+)
+def test_google_uses_only_the_first_cite_and_source_name(attribution: str, expected: str) -> None:
+    html = f"""<div class="tF2Cxc">
+      <a href="/goto?url=opaque"><h3>Title</h3></a>{attribution}
+    </div>"""
+    (result,) = parse_google_html(html, PAGE_URL)
+    assert result.display_url == expected
+
+
+def test_google_display_url_uses_first_usable_target_without_changing_output_url() -> None:
+    html = """<div class="tF2Cxc">
+      <a href="/url?url=https://www.bing.com/ck/a&amp;q=https://example.org/docs">
+        <h3>Title</h3>
+      </a><cite>other.org</cite>
+    </div>"""
+    (result,) = parse_google_html(html, PAGE_URL)
+    assert result.url == "https://www.bing.com/ck/a"
+    assert result.display_url == "example.org › docs"
+
+
+@pytest.mark.parametrize(
+    ("attribution", "expected_display"),
+    [
+        ("", ""),
+        ('<span class="VuuXrf">Reddit</span>', ""),
+        ("<cite>https://www.example.org › guides</cite>", "example.org › guides"),
+    ],
+)
+def test_parse_google_html_unwraps_wrapped_links_fixture(
+    attribution: str,
+    expected_display: str,
+) -> None:
+    html = _load_fixture("wrapped-links.html").replace(
+        "<h3>Plain relative link</h3>", f"<h3>Plain relative link</h3>{attribution}"
+    )
+    results = parse_google_html(html, PAGE_URL)
 
     assert [item.url for item in results] == [
         "https://target.test/unwrapped",
@@ -143,6 +183,7 @@ def test_parse_google_html_unwraps_wrapped_links_fixture() -> None:
         "https://www.google.com/goto?url=CAESabc",
         "https://www.google.com/relative/path?from=serp",
     ]
+    assert results[-1].display_url == expected_display
 
 
 @pytest.mark.parametrize(
@@ -201,14 +242,6 @@ def test_parse_google_html_unwraps_wrapped_links_fixture() -> None:
         ),
         ("https://google.de/goto?url=https%3A%2F%2Ftarget.test%2Fde", "https://target.test/de"),
         (
-            "https://m.google.com/url?q=https%3A%2F%2Ftarget.test%2Fmobile",
-            "https://target.test/mobile",
-        ),
-        (
-            "https://maps.google.co.jp/goto?url=https%3A%2F%2Ftarget.test%2Fmaps",
-            "https://target.test/maps",
-        ),
-        (
             "https://WWW.GOOGLE.COM./URL/?url=https%3A%2F%2Ftarget.test%2Fupper",
             "https://target.test/upper",
         ),
@@ -228,6 +261,58 @@ def test_parse_google_html_unwraps_google_redirect_links(href: str, expected: st
     assert parse_google_html(html, PAGE_URL) == [
         SearchResult(rank=1, url=expected, title="Wrapped title", snippet="")
     ], f"href={href!r}"
+
+
+@pytest.mark.parametrize(
+    ("href", "expected_url", "expected_display"),
+    [
+        (
+            "https://m.google.com/url?q=https%3A%2F%2Ftarget.test%2Fmobile",
+            "https://target.test/mobile",
+            "m.google.com › url",
+        ),
+        (
+            "https://maps.google.co.jp/goto?url=https%3A%2F%2Ftarget.test%2Fmaps",
+            "https://target.test/maps",
+            "maps.google.co.jp › goto",
+        ),
+        (
+            "//external.test/url?q=https%3A%2F%2Ftarget.test%2Fignored",
+            "https://external.test/url?q=https%3A%2F%2Ftarget.test%2Fignored",
+            "",
+        ),
+        (
+            "https://google.zz/url?q=https://example.org/docs",
+            "https://example.org/docs",
+            "google.zz › url",
+        ),
+        (
+            "https://google.google.com/url?q=https://example.org/docs",
+            "https://example.org/docs",
+            "google.google.com › url",
+        ),
+        (
+            "https://google.co.jp/url?q=https://example.org/docs",
+            "https://example.org/docs",
+            "example.org › docs",
+        ),
+        (
+            "https://www.google.com.au/url?q=https://example.org/docs",
+            "https://example.org/docs",
+            "example.org › docs",
+        ),
+    ],
+)
+def test_google_display_url_uses_original_href_before_output_url_normalization(
+    href: str, expected_url: str, expected_display: str
+) -> None:
+    html = f'<div class="tF2Cxc"><a href="{href}"><h3>Title</h3></a></div>'
+
+    assert parse_google_html(html, PAGE_URL) == [
+        SearchResult(
+            rank=1, url=expected_url, title="Title", snippet="", display_url=expected_display
+        )
+    ]
 
 
 def test_parse_google_html_unwraps_relative_redirects_against_non_google_page_url() -> None:
@@ -264,10 +349,6 @@ def test_parse_google_html_unwraps_relative_redirects_against_non_google_page_ur
         (
             "https://google.invalid/goto?url=https%3A%2F%2Ftarget.test%2Fignored",
             "https://google.invalid/goto?url=https%3A%2F%2Ftarget.test%2Fignored",
-        ),
-        (
-            "//external.test/url?q=https%3A%2F%2Ftarget.test%2Fignored",
-            "https://external.test/url?q=https%3A%2F%2Ftarget.test%2Fignored",
         ),
         (
             "https://www.google.com/search?q=https%3A%2F%2Ftarget.test%2Fignored",
@@ -426,6 +507,12 @@ def test_parse_google_html_adopts_video_rows_between_web_rows_in_page_order() ->
         (2, "Python asyncio: Complete Guide to Asynchronous ..."),
         (3, "𝗔𝘀𝘆𝗻𝗰𝗶𝗼, 𝗔𝘄𝗮𝗶𝘁, 𝗘𝘃𝗲𝗻𝘁 𝗟𝗼𝗼𝗽"),
         (4, "https://docs.python.org/3.7/library/asyncio.html"),
+    ]
+    assert [(item.type, item.display_url) for item in results] == [
+        ("organic", "medium.com"),
+        ("organic", "docs.kanaries.net › topics › p..."),
+        ("video", "youtube.com"),
+        ("organic", "docs.python.org › library › a..."),
     ]
     assert results[2].snippet == (
         "Comments ; Python Tutorial: AsyncIO - Complete Guide to Asynchronous Programming "

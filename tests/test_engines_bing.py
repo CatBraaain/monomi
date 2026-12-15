@@ -59,6 +59,19 @@ def test_parse_bing_html_extracts_organic_rows_and_snippet_fallbacks() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "href", ["/ck/a?u=opaque", "https://www.bing.com/videos/riverview/relatedvideo?mid=1"]
+)
+def test_bing_wrappers_use_the_visible_cite(href: str) -> None:
+    html = f"""<ol id="b_results">
+      <li class="b_algo"><h2><a href="{href}">Title</a></h2>
+      <cite>https://www.example.org › Videos › Clip</cite></li>
+    </ol>"""
+    (result,) = parse_bing_html(html)
+    assert result.display_url == "example.org › Videos › Clip"
+    assert result.type == "organic"
+
+
 def test_parse_bing_html_excludes_ad_and_nested_carousel_rows() -> None:
     results = parse_bing_html(_load_fixture("ads.html"))
 

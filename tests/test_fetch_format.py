@@ -5,7 +5,7 @@ from stealthserp.fetch.format import (
     format_camoufox_markdown,
     format_fetch_json,
 )
-from stealthserp.fetch.types import FetchFallback, FetchResponse
+from stealthserp.fetch.types import BackendName, FetchFallback, FetchResponse
 
 
 def test_extract_title_from_markdown_returns_first_h1_trimmed() -> None:
@@ -100,6 +100,38 @@ def test_format_camoufox_markdown_ends_with_url_line_when_only_the_title_heading
     assert formatted == "# Field Guide\n\n- URL: https://example.com/guide"
 
 
+@pytest.mark.parametrize(
+    ("backend", "display_name"),
+    [
+        ("reddit", "Reddit"),
+        ("stackoverflow", "StackOverflow"),
+        ("youtube", "YouTube"),
+        ("fxtwitter", "Twitter"),
+        ("twifork", "Twitter"),
+        ("github", "GitHub"),
+        ("hackernews", "HackerNews"),
+        ("wikipedia", "Wikipedia"),
+        ("arxiv", "arXiv"),
+        ("rss", "RSS"),
+        ("camoufox", "camoufox+trafilatura"),
+    ],
+)
+def test_format_fetch_json_uses_display_names_for_success_and_fallbacks(
+    backend: BackendName, display_name: str
+) -> None:
+    response = FetchResponse(
+        url="https://example.com/",
+        backend=backend,
+        title=None,
+        body="Article",
+        took_ms=10,
+        fallbacks=[FetchFallback(backend=backend, error="timeout")],
+    )
+    payload = format_fetch_json(response)
+    assert payload["backend"] == display_name
+    assert payload["fallbacks"] == [{"backend": display_name, "error": "timeout"}]
+
+
 def test_format_fetch_json_includes_title_and_fallbacks() -> None:
     response = FetchResponse(
         url="https://example.com/final",
@@ -114,18 +146,18 @@ def test_format_fetch_json_includes_title_and_fallbacks() -> None:
     )
     assert format_fetch_json(response) == {
         "url": "https://example.com/final",
-        "backend": "camoufox",
+        "backend": "camoufox+trafilatura",
         "title": "Example Field Guide",
         "body": "# Example Field Guide\n\n- URL: https://example.com/final\n\nBody",
         "tookMs": 345,
         "fallbacks": [
-            {"backend": "rss", "error": "http 500"},
-            {"backend": "camoufox", "error": "captcha"},
+            {"backend": "RSS", "error": "http 500"},
+            {"backend": "camoufox+trafilatura", "error": "captcha"},
         ],
     }
 
 
-def test_format_fetch_json_omits_title_when_none_and_keeps_empty_fallbacks() -> None:
+def test_format_fetch_json_omits_missing_title_and_empty_fallbacks() -> None:
     response = FetchResponse(
         url="https://example.com/plain",
         backend="camoufox",
@@ -138,8 +170,7 @@ def test_format_fetch_json_omits_title_when_none_and_keeps_empty_fallbacks() -> 
     assert "title" not in payload
     assert payload == {
         "url": "https://example.com/plain",
-        "backend": "camoufox",
+        "backend": "camoufox+trafilatura",
         "body": "- URL: https://example.com/plain\n\nBody",
         "tookMs": 12,
-        "fallbacks": [],
     }

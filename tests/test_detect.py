@@ -282,8 +282,8 @@ def test_search_challenge_always_applies_cloudflare_rule(engine: EngineName) -> 
     ("target_engine", "url", "html"),
     [
         ("google", "https://www.google.com/sorry/index", ""),
-        ("duck", NEUTRAL_URL, '<input name="challenge">'),
-        ("duck", "https://duckduckgo.com/anomaly.js", ""),
+        ("duckduckgo", NEUTRAL_URL, '<input name="challenge">'),
+        ("duckduckgo", "https://duckduckgo.com/anomaly.js", ""),
         ("bing", "https://www.bing.com/turing", ""),
     ],
 )

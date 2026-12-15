@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup, Tag
 from playwright.async_api import Error as PlaywrightError
 
 from stealthserp.engines.common import (
+    GOOGLE_REDIRECT_PARAMS,
     ResultUrlResolution,
     SearchResult,
     decode_url_path,
@@ -20,6 +21,7 @@ from stealthserp.engines.common import (
     first_query_param,
     get_tag_attr,
     has_valid_hostname,
+    is_google_host,
     is_http_scheme,
     normalize_lang,
     parse_url,
@@ -57,13 +59,9 @@ _ZERO_RESULTS_RE = re.compile(r"\b0 results\b")
 _NO_RESULTS_MARKER = "did not match any documents"
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _HTTP_ABSOLUTE_URL_RE = re.compile(r"^https?://[^/?#\\]", re.IGNORECASE)
-_GOOGLE_HOST_RE = re.compile(
-    r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*google\.(?:com|cat|[a-z]{2}|(?:co|com)\.[a-z]{2})$"
-)
 _GOOGLE_AD_HOSTS = frozenset({"googleadservices.com", "www.googleadservices.com"})
 _GOOGLE_AD_PATHS = frozenset({"/aclk", "/pagead/aclk"})
 _GOOGLE_REDIRECT_PATHS = frozenset({"/url", "/goto"})
-_GOOGLE_REDIRECT_PARAMS = ("url", "q", "adurl")
 
 
 def build_google_url(query: str, lang: str | None = None) -> str:
@@ -129,6 +127,10 @@ def parse_google_html(html: str, search_url: str) -> list[SearchResult]:
                 title=raw_title if raw_title.strip() else "",
                 url=_resolve_result_url(href, search_url),
                 snippet=raw_snippet if raw_snippet.strip() else "",
+                type="video" if soupsieve.match(_VIDEO_ROW_SELECTOR, row) else "organic",
+                original_href=href,
+                cite=_first_text(row, "cite"),
+                source_name=_first_text(row, "span.VuuXrf"),
             )
         )
 
@@ -182,6 +184,11 @@ def _is_no_results_document(soup: BeautifulSoup) -> bool:
     return _NO_RESULTS_MARKER in text or _ZERO_RESULTS_RE.search(text) is not None
 
 
+def _first_text(row: Tag, selector: str) -> str:
+    tag = row.select_one(selector)
+    return tag.get_text().strip() if tag is not None else ""
+
+
 def _extract_description(row: Tag, title_tag: Tag) -> str:
     primary = row.select_one(_DESC_PRIMARY_SELECTOR)
     if primary is not None:
@@ -222,7 +229,7 @@ def _is_google_ad_redirect(href: str, search_url: str) -> bool:
     if hostname in _GOOGLE_AD_HOSTS and pathname == "/pagead/aclk":
         return True
 
-    is_google_target = _is_hostless_relative_href(href) or _is_google_host(hostname)
+    is_google_target = _is_hostless_relative_href(href) or is_google_host(hostname)
     return is_google_target and pathname in _GOOGLE_AD_PATHS
 
 
@@ -247,13 +254,13 @@ def _is_google_result_redirect(href: str, parsed: SplitResult) -> bool:
     pathname = _normalize_path(parsed.path)
     if pathname is None or pathname not in _GOOGLE_REDIRECT_PATHS:
         return False
-    return _is_hostless_relative_href(href) or _is_google_host(
+    return _is_hostless_relative_href(href) or is_google_host(
         _normalize_hostname(parsed.hostname or "")
     )
 
 
 def _unwrap_google_redirect_target(parsed: SplitResult) -> str | None:
-    for param_name in _GOOGLE_REDIRECT_PARAMS:
+    for param_name in GOOGLE_REDIRECT_PARAMS:
         raw_value = first_query_param(parsed.query, param_name)
         candidate = raw_value.strip() if raw_value is not None else ""
         if _is_http_absolute_url(candidate):
@@ -281,10 +288,6 @@ def _is_http_absolute_url(candidate: str) -> bool:
 
 def _is_hostless_relative_href(href: str) -> bool:
     return _URL_SCHEME_RE.match(href) is None and not href.startswith("//")
-
-
-def _is_google_host(hostname: str) -> bool:
-    return _GOOGLE_HOST_RE.match(hostname) is not None
 
 
 def _normalize_hostname(hostname: str) -> str:

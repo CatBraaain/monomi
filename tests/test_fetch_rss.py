@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from stealthserp.fetch.format import extract_title_from_markdown
+from stealthserp.fetch.format import extract_title_from_markdown, format_fetch_json
 from stealthserp.fetch.router import route_url
 from stealthserp.fetch.rss import fetch_rss
 from stealthserp.fetch.runner import execute_fetch
@@ -240,17 +240,26 @@ async def test_fetch_rss_propagates_http_timeout_and_connection_errors_as_backen
     assert connect_exc.value.error == "error: connection refused"
 
 
-async def test_execute_fetch_distinguishes_rss_not_feed_from_rss_http_failure() -> None:
-    async def html_rss_handler(route: RouteMatch, _session: object) -> BackendOutcome:
-        def handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, text="<html><body>Not a feed</body></html>")
+NOT_A_FEED = "response is not a feed (no RSS/Atom entries)"
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await fetch_rss(route, client=client)
 
-    async def failing_rss_handler(route: RouteMatch, _session: object) -> BackendOutcome:
+@pytest.mark.parametrize(
+    ("status", "body", "expected_error"),
+    [
+        (200, "<html><body>Not a feed</body></html>", NOT_A_FEED),
+        (200, "<rss><channel/></rss>", NOT_A_FEED),
+        (200, "<feed>", NOT_A_FEED),
+        (500, "server error", "http 500"),
+    ],
+)
+async def test_execute_fetch_distinguishes_rss_not_feed_from_rss_http_failure(
+    status: int,
+    body: str,
+    expected_error: str,
+) -> None:
+    async def rss_handler(route: RouteMatch, _session: object) -> BackendOutcome:
         def handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(500, text="server error")
+            return httpx.Response(status, text=body)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await fetch_rss(route, client=client)
@@ -261,16 +270,10 @@ async def test_execute_fetch_distinguishes_rss_not_feed_from_rss_http_failure() 
             url=route.input_url,
         )
 
-    html_response = await execute_fetch(
+    response = await execute_fetch(
         "https://example.com/page",
-        backend_overrides={"rss": html_rss_handler, "camoufox": fake_camoufox},
+        backend_overrides={"rss": rss_handler, "camoufox": fake_camoufox},
     )
-    assert html_response.backend == "camoufox"
-    assert html_response.fallbacks == []
-
-    error_response = await execute_fetch(
-        "https://example.com/down",
-        backend_overrides={"rss": failing_rss_handler, "camoufox": fake_camoufox},
-    )
-    assert error_response.backend == "camoufox"
-    assert error_response.fallbacks == [FetchFallback(backend="rss", error="http 500")]
+    assert response.backend == "camoufox"
+    assert response.fallbacks == [FetchFallback(backend="rss", error=expected_error)]
+    assert format_fetch_json(response)["fallbacks"] == [{"backend": "RSS", "error": expected_error}]

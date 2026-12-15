@@ -113,7 +113,7 @@ def _stub_execute_fetch(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[s
 def _search_response() -> SearchResponse:
     return SearchResponse(
         query="query",
-        engine="duck",
+        engine="duckduckgo",
         took_ms=12,
         results=[SearchResult(rank=1, title="Title", url="https://example.com", snippet="Snippet")],
         fallbacks=[],
@@ -181,11 +181,13 @@ def test_search_prints_markdown_and_passes_options(
     calls = _stub_execute_search(monkeypatch, _search_response())
 
     with _captured_output() as (stdout, stderr):
-        exit_code = cli.main(["search", "query", "--lang", "JA", "--engine", "duck"])
+        exit_code = cli.main(["search", "query", "--lang", "JA", "--engine", "duckduckgo"])
 
     assert exit_code == 0
-    assert stdout.getvalue() == ("# query (duck)\n\n1. [Title](https://example.com)\n   Snippet\n")
-    assert calls == ["query|JA|duck"]
+    assert stdout.getvalue() == (
+        "# query (duckduckgo)\n\n1. [Title](https://example.com)\n   Snippet\n"
+    )
+    assert calls == ["query|JA|duckduckgo"]
     assert stderr.getvalue() == ""
     assert [session.is_closed for session in fake_sessions] == [True]
 
@@ -201,17 +203,18 @@ def test_search_prints_single_line_json(
     assert exit_code == 0
     assert json.loads(stdout.getvalue()) == {
         "query": "query",
-        "engine": "duck",
+        "engine": "duckduckgo",
         "tookMs": 12,
         "results": [
             {
                 "rank": 1,
                 "title": "Title",
                 "url": "https://example.com",
+                "display_url": "example.com",
+                "type": "organic",
                 "snippet": "Snippet",
             }
         ],
-        "fallbacks": [],
     }
     assert stdout.getvalue().endswith("\n")
     assert stdout.getvalue().count("\n") == 1
@@ -224,7 +227,7 @@ def test_search_failure_prints_one_line_to_stderr(
     failure = SearchFailedError(
         [
             SearchFallback(engine="google", reason="captcha"),
-            SearchFallback(engine="duck", reason="no results"),
+            SearchFallback(engine="duckduckgo", reason="no results"),
         ]
     )
     _stub_execute_search(monkeypatch, failure)
@@ -234,7 +237,7 @@ def test_search_failure_prints_one_line_to_stderr(
 
     assert exit_code == 1
     assert stdout.getvalue() == ""
-    assert stderr.getvalue() == "Search failed: google: captcha; duck: no results\n"
+    assert stderr.getvalue() == "Search failed: google: captcha; duckduckgo: no results\n"
     assert [session.is_closed for session in fake_sessions] == [True]
 
 
@@ -275,7 +278,7 @@ def test_close_warning_goes_to_stderr_without_changing_exit_code(
         exit_code = cli.main(["search", "query"])
 
     assert exit_code == 0
-    assert stdout.getvalue().startswith("# query (duck)\n")
+    assert stdout.getvalue().startswith("# query (duckduckgo)\n")
     assert stderr.getvalue() == "Warning: could not confirm Xvfb stopped\n"
 
 
@@ -366,11 +369,11 @@ def test_fetch_prints_json(
     assert exit_code == 0
     assert json.loads(stdout.getvalue()) == {
         "url": "https://example.com",
-        "backend": "camoufox",
+        "backend": "camoufox+trafilatura",
         "title": "Title",
         "body": "# Title\n\n- URL: https://example.com\n\nBody",
         "tookMs": 20,
-        "fallbacks": [{"backend": "rss", "error": "http 403"}],
+        "fallbacks": [{"backend": "RSS", "error": "http 403"}],
     }
     assert stdout.getvalue().count("\n") == 1
     assert stderr.getvalue() == ""
@@ -554,10 +557,11 @@ def test_search_json_reconfigures_cp932_stdout_to_utf8(
                 "rank": 1,
                 "title": "Tokyo · Café 🚀",
                 "url": "https://example.com",
+                "display_url": "example.com",
+                "type": "organic",
                 "snippet": "Temp 20°C · émoji 🚀",
             }
         ],
-        "fallbacks": [],
     }
     assert stderr_buffer.getvalue() == b""
 

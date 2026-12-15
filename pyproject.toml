@@ -22,6 +22,7 @@ dependencies = [
     "soupsieve",
     "lxml",
     "httpx",
+    "idna",
     "pywin32; sys_platform == 'win32'",
 ]
 

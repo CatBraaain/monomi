@@ -68,6 +68,12 @@ async def execute_fetch(
             except (BrowserLaunchError, InvalidFetchUrlError, DeadlineExceededError):
                 raise
             except RssNotFeedError:
+                fallbacks.append(
+                    FetchFallback(
+                        backend=backend,
+                        error="response is not a feed (no RSS/Atom entries)",
+                    )
+                )
                 continue
             except BackendFailedError as exc:
                 for stage_error in exc.stage_failures:

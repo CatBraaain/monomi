@@ -103,15 +103,17 @@ def format_search_markdown(response: SearchResponse) -> str:
 
 
 def format_search_json(response: SearchResponse) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "query": response.query,
         "engine": response.engine,
         "tookMs": response.took_ms,
         "results": [_serialize_result(item) for item in response.results],
-        "fallbacks": [
-            {"engine": item.engine, "reason": item.reason} for item in response.fallbacks
-        ],
     }
+    if response.fallbacks:
+        payload["fallbacks"] = [
+            {"engine": item.engine, "reason": item.reason} for item in response.fallbacks
+        ]
+    return payload
 
 
 async def execute_search(
@@ -379,6 +381,10 @@ def _serialize_result(result: SearchResult) -> dict[str, Any]:
         entry["title"] = result.title
     if result.url:
         entry["url"] = result.url
+    if display_url := result.display_url:
+        entry["display_url"] = display_url
+    if result.type:
+        entry["type"] = result.type
     if result.snippet:
         entry["snippet"] = result.snippet
     return entry

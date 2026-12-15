@@ -1,7 +1,21 @@
 import re
 from typing import Any
 
-from stealthserp.fetch.types import FetchResponse
+from stealthserp.fetch.types import BackendName, FetchResponse
+
+BACKEND_DISPLAY_NAMES: dict[BackendName, str] = {
+    "reddit": "Reddit",
+    "stackoverflow": "StackOverflow",
+    "youtube": "YouTube",
+    "fxtwitter": "Twitter",
+    "twifork": "Twitter",
+    "github": "GitHub",
+    "hackernews": "HackerNews",
+    "wikipedia": "Wikipedia",
+    "arxiv": "arXiv",
+    "rss": "RSS",
+    "camoufox": "camoufox+trafilatura",
+}
 
 _H1_HEADING_RE = re.compile(r"^# (.+)$", re.MULTILINE)
 _NUMBERED_SUBHEADING_RE = re.compile(r"^#{2,3} \d+\. (.+)$", re.MULTILINE)
@@ -27,15 +41,17 @@ def format_camoufox_markdown(url: str, body: str, title: str | None) -> str:
 def format_fetch_json(response: FetchResponse) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "url": response.url,
-        "backend": response.backend,
+        "backend": BACKEND_DISPLAY_NAMES[response.backend],
     }
     if response.title is not None:
         payload["title"] = response.title
     payload["body"] = response.body
     payload["tookMs"] = response.took_ms
-    payload["fallbacks"] = [
-        {"backend": item.backend, "error": item.error} for item in response.fallbacks
-    ]
+    if response.fallbacks:
+        payload["fallbacks"] = [
+            {"backend": BACKEND_DISPLAY_NAMES[item.backend], "error": item.error}
+            for item in response.fallbacks
+        ]
     return payload
 
 

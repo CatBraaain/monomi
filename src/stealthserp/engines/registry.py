@@ -12,7 +12,7 @@ from stealthserp.engines.google import (
     resolve_google_result_urls,
 )
 
-ENGINE_ORDER: tuple[EngineName, ...] = ("google", "duck", "bing")
+ENGINE_ORDER: tuple[EngineName, ...] = ("google", "duckduckgo", "bing")
 
 ResolveUrls = Callable[[Any, list[SearchResult]], Awaitable[ResultUrlResolution]]
 
@@ -34,8 +34,8 @@ _ENGINES: dict[EngineName, EngineSpec] = {
         parse_html=parse_google_html,
         resolve_urls=resolve_google_result_urls,
     ),
-    "duck": EngineSpec(
-        name="duck",
+    "duckduckgo": EngineSpec(
+        name="duckduckgo",
         ready_selectors=DUCK_READY_SELECTORS,
         build_url=build_duck_url,
         parse_html=parse_duck_html,

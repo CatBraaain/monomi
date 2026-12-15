@@ -44,22 +44,22 @@ See the [CLI specification](SPEC.md) for full details.
 
 ```sh
 stealthserp search "weather tokyo"
-stealthserp search "weather tokyo" --lang ja --engine duck
+stealthserp search "weather tokyo" --lang ja --engine duckduckgo
 stealthserp search "weather tokyo" --json
 ```
 
-`search` tries Google (`google`), DuckDuckGo (`duck`), and Bing (`bing`) in that order. It outputs up to 10 organic results from the first search engine that succeeds. Ads are excluded. If a CAPTCHA or challenge page still appears after a retry, or if the results are empty, `search` moves to the next search engine. Pass `--engine <name>` to try only one search engine. Pass `--lang <code>` to set `hl` and `gl` (Google), `kl` (DuckDuckGo), and `mkt` (Bing).
+`search` tries Google (`google`), DuckDuckGo (`duckduckgo`), and Bing (`bing`) in that order. It outputs up to 10 organic results from the first search engine that succeeds. Ads are excluded. If a CAPTCHA or challenge page still appears after a retry, or if the results are empty, `search` moves to the next search engine. Pass `--engine <name>` to try only one search engine. Pass `--lang <code>` to set `hl` and `gl` (Google), `kl` (DuckDuckGo), and `mkt` (Bing).
 
 The default output format is Markdown. Example output from DuckDuckGo (first result only):
 
 ```markdown
-# weather tokyo (duck)
+# weather tokyo (duckduckgo)
 
 1. [Tokyo, Tokyo, Japan Weather Forecast | AccuWeather](https://www.accuweather.com/en/jp/tokyo/226396/weather-forecast/226396)
    Tokyo, Tokyo, Japan Weather Forecast, with current conditions, wind, air quality, and what to expect for the next 3 days.
 ```
 
-`--json` outputs a single JSON object. `tookMs` is the duration of the successful attempt in milliseconds. `fallbacks` lists the failed attempts before success in attempt order. The same search engine can appear more than once. `fallbacks` is an empty array when no attempt failed.
+`--json` outputs a single JSON object. Each result includes `display_url` (a URL shown as `host › path › ...`) and `type` (usually `organic`) when available. `tookMs` is the duration of the successful attempt in milliseconds. `fallbacks` lists the failed attempts before success in attempt order. The same search engine can appear more than once. `fallbacks` appears only if an attempt failed.
 
 ### Fetch a page: `fetch`
 
@@ -89,7 +89,7 @@ Example output from the Camoufox path (`- URL:` is the first line when no title 
 HTTP is a protocol for fetching resources such as HTML documents.
 ```
 
-`--json` outputs a single JSON object with `url`, `backend`, `title`, `body`, `tookMs`, and `fallbacks`. On the Camoufox path, `url` is the final URL after redirects.
+`--json` outputs a single JSON object with `url`, `backend`, `body`, `tookMs`, and `title` when available. `backend` uses a display name such as `GitHub`, `arXiv`, `camoufox+trafilatura`, or `Twitter`. On the Camoufox path, `url` is the final URL after redirects. `fallbacks` appears only if an attempt failed. It also lists the RSS attempt if stealthserp could not parse the response as a feed.
 
 ### Log in to X: `login twitter`
 

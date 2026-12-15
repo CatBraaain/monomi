@@ -114,7 +114,9 @@ async def test_execute_fetch_lazily_creates_and_closes_browser_session_for_camou
     assert response.backend == "camoufox"
     assert response.url == "https://example.com/final"
     assert response.title == "Final Page"
-    assert response.fallbacks == []
+    assert response.fallbacks == [
+        FetchFallback(backend="rss", error="response is not a feed (no RSS/Atom entries)")
+    ]
     assert "Warning: xvfb did not exit cleanly" in capsys.readouterr().err
 
 
@@ -441,7 +443,11 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
     assert response.backend == "camoufox"
     assert response.url == "https://example.com/redirected-guide"
     assert response.title == "Example Field Guide"
-    expected_failures = [FetchFallback(backend="camoufox", error="timeout")] if retry else []
+    expected_failures = [
+        FetchFallback(backend="rss", error="response is not a feed (no RSS/Atom entries)")
+    ]
+    if retry:
+        expected_failures.append(FetchFallback(backend="camoufox", error="timeout"))
     assert response.fallbacks == expected_failures
     assert response.took_ms == 25
     assert len(session.contexts) == (2 if retry else 1)

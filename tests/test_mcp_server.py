@@ -59,7 +59,7 @@ EXPECTED_SEARCH_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "query": {"type": "string"},
         "lang": {"type": "string"},
-        "engine": {"type": "string", "enum": ["google", "duck", "bing"]},
+        "engine": {"type": "string", "enum": ["google", "duckduckgo", "bing"]},
     },
     "required": ["query"],
     "additionalProperties": False,
@@ -69,7 +69,7 @@ EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "query": {"type": "string"},
-        "engine": {"type": "string", "enum": ["google", "duck", "bing"]},
+        "engine": {"type": "string", "enum": ["google", "duckduckgo", "bing"]},
         "tookMs": {"type": "integer"},
         "results": {
             "type": "array",
@@ -79,6 +79,8 @@ EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
                     "rank": {"type": "integer"},
                     "title": {"type": "string"},
                     "url": {"type": "string"},
+                    "display_url": {"type": "string"},
+                    "type": {"type": "string", "enum": ["organic", "video"]},
                     "snippet": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -89,7 +91,7 @@ EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "engine": {"type": "string", "enum": ["google", "duck", "bing"]},
+                    "engine": {"type": "string", "enum": ["google", "duckduckgo", "bing"]},
                     "reason": {"type": "string"},
                 },
                 "required": ["engine", "reason"],
@@ -97,7 +99,7 @@ EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["query", "engine", "tookMs", "results", "fallbacks"],
+    "required": ["query", "engine", "tookMs", "results"],
     "additionalProperties": False,
 }
 
@@ -108,25 +110,26 @@ EXPECTED_FETCH_INPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+EXPECTED_BACKENDS = [
+    "Reddit",
+    "StackOverflow",
+    "YouTube",
+    "Twitter",
+    "GitHub",
+    "HackerNews",
+    "Wikipedia",
+    "arXiv",
+    "RSS",
+    "camoufox+trafilatura",
+]
+
 EXPECTED_FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "url": {"type": "string"},
         "backend": {
             "type": "string",
-            "enum": [
-                "reddit",
-                "stackoverflow",
-                "youtube",
-                "fxtwitter",
-                "twifork",
-                "github",
-                "hackernews",
-                "wikipedia",
-                "arxiv",
-                "rss",
-                "camoufox",
-            ],
+            "enum": EXPECTED_BACKENDS,
         },
         "title": {"type": "string"},
         "body": {"type": "string"},
@@ -138,19 +141,7 @@ EXPECTED_FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "backend": {
                         "type": "string",
-                        "enum": [
-                            "reddit",
-                            "stackoverflow",
-                            "youtube",
-                            "fxtwitter",
-                            "twifork",
-                            "github",
-                            "hackernews",
-                            "wikipedia",
-                            "arxiv",
-                            "rss",
-                            "camoufox",
-                        ],
+                        "enum": EXPECTED_BACKENDS,
                     },
                     "error": {"type": "string"},
                 },
@@ -159,13 +150,13 @@ EXPECTED_FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["url", "backend", "body", "tookMs", "fallbacks"],
+    "required": ["url", "backend", "body", "tookMs"],
     "additionalProperties": False,
 }
 
 SEARCH_RESPONSE = SearchResponse(
     query="weather tokyo",
-    engine="duck",
+    engine="duckduckgo",
     took_ms=42,
     results=[
         SearchResult(
@@ -575,7 +566,7 @@ async def test_search_returns_cli_json_as_structured_content_and_cli_markdown_as
     async with _McpTestClient(McpToolRuntime(session=session)) as client:
         response = await client.call_tool(
             "search",
-            {"query": "weather tokyo", "lang": "JA", "engine": "duck"},
+            {"query": "weather tokyo", "lang": "JA", "engine": "duckduckgo"},
         )
 
     result = _assert_success(response)
@@ -583,10 +574,12 @@ async def test_search_returns_cli_json_as_structured_content_and_cli_markdown_as
     assert result["structuredContent"]["results"][1] == {
         "rank": 2,
         "url": "https://example.test/second",
+        "display_url": "example.test › second",
+        "type": "organic",
     }
     assert _single_text_block(result) == format_search_markdown(SEARCH_RESPONSE)
     assert fake_search.calls == [
-        _SearchCall(session=session, query="weather tokyo", lang="JA", engine="duck")
+        _SearchCall(session=session, query="weather tokyo", lang="JA", engine="duckduckgo")
     ]
     assert session.ensure_started_calls == 1
 
@@ -603,6 +596,8 @@ async def test_fetch_returns_cli_json_as_structured_content_and_markdown_body_as
 
     result = _assert_success(response)
     assert result["structuredContent"] == format_fetch_json(FETCH_RESPONSE)
+    assert result["structuredContent"]["backend"] == "RSS"
+    assert "fallbacks" not in result["structuredContent"]
     assert _single_text_block(result) == FETCH_RESPONSE.body
     assert fake_fetch.urls == ["https://example.test/article"]
 
@@ -707,6 +702,7 @@ async def test_unparseable_line_is_answered_with_jsonrpc_error_and_session_conti
         pytest.param({"query": "   "}, "query", id="query-blank"),
         pytest.param({"query": 5}, "query", id="query-not-string"),
         pytest.param({"query": "x", "lang": 2}, "lang", id="lang-not-string"),
+        pytest.param({"query": "x", "engine": "duck"}, "engine", id="engine-short-name"),
         pytest.param({"query": "x", "engine": "Yahoo"}, "engine", id="engine-unknown"),
         pytest.param({"query": "x", "engine": None}, "engine", id="engine-null"),
     ],
@@ -783,7 +779,7 @@ async def test_session_stays_usable_after_a_tool_error(monkeypatch: pytest.Monke
 
     _tool_error_text(error_response)
     result = _assert_success(ok_response)
-    assert result["structuredContent"]["engine"] == "duck"
+    assert result["structuredContent"]["engine"] == "duckduckgo"
     assert len(fake_search.calls) == 1
 
 
@@ -795,7 +791,7 @@ async def test_session_stays_usable_after_a_tool_error(monkeypatch: pytest.Monke
             SearchFailedError(
                 [
                     SearchFallback(engine="google", reason="timeout"),
-                    SearchFallback(engine="duck", reason="captcha"),
+                    SearchFallback(engine="duckduckgo", reason="captcha"),
                 ]
             ),
             id="search-failed",
@@ -926,11 +922,14 @@ async def test_search_through_shared_code_returns_results_and_closes_its_context
 
     result = _assert_success(response)
     assert result["structuredContent"]["engine"] == "google"
+    assert "fallbacks" not in result["structuredContent"]
     assert result["structuredContent"]["results"] == [
         {
             "rank": 1,
             "title": "Google Result",
             "url": "https://example.test/google",
+            "display_url": "example.test › google",
+            "type": "organic",
             "snippet": "Google snippet",
         }
     ]

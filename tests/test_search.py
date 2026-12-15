@@ -222,7 +222,7 @@ def _fast_polling(monkeypatch: pytest.MonkeyPatch, timeout_sec: float = 0.05) ->
 def test_format_search_markdown_escapes_text_wraps_urls_and_omits_empty_snippets() -> None:
     response = SearchResponse(
         query="weather\ntokyo",
-        engine="duck",
+        engine="duckduckgo",
         took_ms=42,
         results=[
             SearchResult(
@@ -250,7 +250,7 @@ def test_format_search_markdown_escapes_text_wraps_urls_and_omits_empty_snippets
     markdown = format_search_markdown(response)
 
     assert markdown == (
-        "# weather tokyo (duck)\n"
+        "# weather tokyo (duckduckgo)\n"
         "\n"
         "1. [\\[\\*title\\*\\] \\_b\\_](<https://example.com/(a)>)\n"
         "   \\`code\\` \\[line\\]\n"
@@ -266,11 +266,12 @@ def test_format_search_json_omits_empty_result_fields_and_preserves_fallbacks() 
         took_ms=123,
         results=[
             SearchResult(rank=1, title="Title", url="https://a.test", snippet="Snippet"),
-            SearchResult(rank=2, title="", url="https://b.test", snippet=""),
+            SearchResult(rank=2, title="", url="https://b.test", snippet="", type="video"),
+            SearchResult(rank=3, title="", url="", type=None),
         ],
         fallbacks=[
             SearchFallback(engine="google", reason="captcha"),
-            SearchFallback(engine="duck", reason="no results"),
+            SearchFallback(engine="duckduckgo", reason="no results"),
         ],
     )
 
@@ -281,17 +282,25 @@ def test_format_search_json_omits_empty_result_fields_and_preserves_fallbacks() 
         "engine": "bing",
         "tookMs": 123,
         "results": [
-            {"rank": 1, "title": "Title", "url": "https://a.test", "snippet": "Snippet"},
-            {"rank": 2, "url": "https://b.test"},
+            {
+                "rank": 1,
+                "title": "Title",
+                "url": "https://a.test",
+                "display_url": "a.test",
+                "type": "organic",
+                "snippet": "Snippet",
+            },
+            {"rank": 2, "url": "https://b.test", "display_url": "b.test", "type": "video"},
+            {"rank": 3},
         ],
         "fallbacks": [
             {"engine": "google", "reason": "captcha"},
-            {"engine": "duck", "reason": "no results"},
+            {"engine": "duckduckgo", "reason": "no results"},
         ],
     }
 
 
-def test_format_search_json_returns_empty_fallbacks_list_when_none_failed() -> None:
+def test_format_search_json_omits_fallbacks_when_none_failed() -> None:
     response = SearchResponse(
         query=QUERY,
         engine="google",
@@ -300,21 +309,21 @@ def test_format_search_json_returns_empty_fallbacks_list_when_none_failed() -> N
         fallbacks=[],
     )
 
-    assert format_search_json(response)["fallbacks"] == []
+    assert "fallbacks" not in format_search_json(response)
 
 
 def test_search_failed_error_formats_engine_reasons_in_order() -> None:
     error = SearchFailedError(
         [
             SearchFallback(engine="google", reason="timeout"),
-            SearchFallback(engine="duck", reason="no results"),
+            SearchFallback(engine="duckduckgo", reason="no results"),
             SearchFallback(engine="bing", reason="error: parser crashed"),
         ]
     )
 
     assert (
         str(error)
-        == "Search failed: google: timeout; duck: no results; bing: error: parser crashed"
+        == "Search failed: google: timeout; duckduckgo: no results; bing: error: parser crashed"
     )
     assert len(error.failures) == 3
 
@@ -407,7 +416,7 @@ async def test_execute_search_retries_duck_captcha_fixture_without_calling_parse
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parse_calls = 0
-    real_duck = get_engine("duck")
+    real_duck = get_engine("duckduckgo")
 
     def spy_parse(html: str, url: str) -> list[SearchResult]:
         nonlocal parse_calls
@@ -431,9 +440,9 @@ async def test_execute_search_retries_duck_captcha_fixture_without_calling_parse
     )
 
     with pytest.raises(SearchFailedError) as exc_info:
-        await execute_search(session, QUERY, engine="duck")
+        await execute_search(session, QUERY, engine="duckduckgo")
 
-    assert str(exc_info.value) == "Search failed: duck: captcha"
+    assert str(exc_info.value) == "Search failed: duckduckgo: captcha"
     assert parse_calls == 0
     assert session.new_context_calls == 2
 
@@ -537,7 +546,7 @@ async def test_content_disconnect_falls_back_to_next_engine_without_retrying_sam
 
     response = await execute_search(session, QUERY)
 
-    assert response.engine == "duck"
+    assert response.engine == "duckduckgo"
     assert session.new_context_calls == 2
     assert session.restart_calls == 1
     assert response.fallbacks == [
@@ -588,8 +597,8 @@ async def test_execute_search_falls_back_through_google_duck_bing_recording_all_
     assert response.fallbacks == [
         SearchFallback(engine="google", reason="captcha"),
         SearchFallback(engine="google", reason="captcha"),
-        SearchFallback(engine="duck", reason="timeout"),
-        SearchFallback(engine="duck", reason="no results"),
+        SearchFallback(engine="duckduckgo", reason="timeout"),
+        SearchFallback(engine="duckduckgo", reason="no results"),
     ]
     assert response.results[0].url == "https://example.test/bing"
 
@@ -629,12 +638,12 @@ async def test_execute_search_reports_only_last_failure_per_engine_without_retry
     assert session.new_context_calls == 4
     assert exc_info.value.failures == [
         SearchFallback(engine="google", reason="timeout"),
-        SearchFallback(engine="duck", reason="no results"),
+        SearchFallback(engine="duckduckgo", reason="no results"),
         SearchFallback(engine="bing", reason="error: could not parse"),
     ]
     assert (
         str(exc_info.value)
-        == "Search failed: google: timeout; duck: no results; bing: error: could not parse"
+        == "Search failed: google: timeout; duckduckgo: no results; bing: error: could not parse"
     )
 
 
@@ -664,7 +673,7 @@ async def test_execute_search_records_url_build_error_without_opening_context_an
 
     response = await execute_search(session, QUERY)
 
-    assert response.engine == "duck"
+    assert response.engine == "duckduckgo"
     assert response.fallbacks == [
         SearchFallback(engine="google", reason="error: invalid search url")
     ]
@@ -691,7 +700,7 @@ async def test_execute_search_does_not_open_context_when_bing_date_url_build_fai
 
 @pytest.mark.parametrize(
     ("engine_name", "html"),
-    [("google", GOOGLE_INCOMPLETE_HTML), ("duck", DUCK_AD_HTML)],
+    [("google", GOOGLE_INCOMPLETE_HTML), ("duckduckgo", DUCK_AD_HTML)],
 )
 async def test_empty_container_ends_attempt_after_one_parse(
     monkeypatch: pytest.MonkeyPatch, engine_name: EngineName, html: str
@@ -1004,7 +1013,7 @@ async def test_dom_read_error_falls_back_without_reopening(clock: PollClock) -> 
     )
     response = await execute_search(session, QUERY)
 
-    assert response.engine == "duck"
+    assert response.engine == "duckduckgo"
     assert response.fallbacks == [SearchFallback("google", "error: DOM unavailable")]
     assert session.new_context_calls == 2
 
@@ -1204,7 +1213,7 @@ async def test_execute_search_deduplicates_and_limits_results_from_custom_parser
 GOOGLE_OPAQUE_RESULT_HTML = (
     '<div class="tF2Cxc" data-hveid="1" data-ved="2">'
     '<a href="/goto?url=CAESa&gsessionid=g"><h3>Opaque A</h3></a>'
-    '<div class="VwiC3b">Snippet A</div></div>'
+    '<cite>example.org › preview</cite><div class="VwiC3b">Snippet A</div></div>'
     '<div class="tF2Cxc" data-hveid="3" data-ved="4">'
     '<a href="/goto?url=CAESb&gsessionid=g"><h3>Opaque B</h3></a>'
     '<div class="VwiC3b">Snippet B</div></div>'
@@ -1232,6 +1241,9 @@ async def test_execute_search_resolves_google_opaque_links_through_context_reque
         (1, "https://target.test/a"),
         (2, "https://target.test/b"),
     ]
+    results = format_search_json(response)["results"]
+    assert results[0]["display_url"] == "example.org › preview"
+    assert "display_url" not in results[1]
     assert events == ["get", "get", "close"]
 
 
@@ -1250,6 +1262,7 @@ async def test_execute_search_drops_opaque_link_that_stays_unavailable_and_resol
     response = await execute_search(FakeSession(context), QUERY, engine="google")
 
     assert [(item.rank, item.url) for item in response.results] == [(1, "https://target.test/b")]
+    assert "display_url" not in format_search_json(response)["results"][0]
     assert request.calls == [OPAQUE_A, OPAQUE_A, OPAQUE_B]
 
 
@@ -1268,7 +1281,7 @@ async def test_execute_search_falls_back_to_next_engine_when_every_opaque_link_s
 
     response = await execute_search(FakeSession(google_context, duck_context), QUERY)
 
-    assert response.engine == "duck"
+    assert response.engine == "duckduckgo"
     assert response.fallbacks == [SearchFallback(engine="google", reason="no results")]
     assert request.calls == [OPAQUE_A, OPAQUE_A, OPAQUE_B, OPAQUE_B]
 
@@ -1285,6 +1298,7 @@ async def test_execute_search_deduplicates_results_resolved_to_the_same_url() ->
     response = await execute_search(FakeSession(context), QUERY, engine="google")
 
     assert [(item.rank, item.url) for item in response.results] == [(1, "https://target.test/same")]
+    assert response.results[0].display_url == "example.org › preview"
 
 
 async def test_took_ms_includes_result_url_resolution(clock: PollClock) -> None:
@@ -1326,7 +1340,7 @@ async def test_execute_search_does_not_use_context_request_for_engines_without_r
     request = FakeRequest({})
     context = FakeContext(FakePage(html=DUCK_RESULT_HTML), request=request)
 
-    response = await execute_search(FakeSession(context), QUERY, engine="duck")
+    response = await execute_search(FakeSession(context), QUERY, engine="duckduckgo")
 
     assert [item.url for item in response.results] == ["https://example.test/duck"]
     assert request.calls == []

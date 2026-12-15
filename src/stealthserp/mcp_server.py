@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from types import TracebackType
-from typing import Any, Protocol, Self, TextIO, get_args
+from typing import Any, Protocol, Self, TextIO
 
 import anyio
 from mcp import types
@@ -19,10 +19,10 @@ from mcp.shared.message import SessionMessage
 
 from stealthserp.browser.session import BrowserLaunchError, BrowserSession
 from stealthserp.engines.registry import ENGINE_ORDER
-from stealthserp.fetch.format import format_fetch_json
+from stealthserp.fetch.format import BACKEND_DISPLAY_NAMES, format_fetch_json
 from stealthserp.fetch.router import validate_fetch_url
 from stealthserp.fetch.runner import execute_fetch
-from stealthserp.fetch.types import BackendName, FetchFailedError, InvalidFetchUrlError
+from stealthserp.fetch.types import FetchFailedError, InvalidFetchUrlError
 from stealthserp.search import (
     SearchFailedError,
     execute_search,
@@ -43,7 +43,10 @@ SEARCH_TOOL_NAME = "search"
 FETCH_TOOL_NAME = "fetch"
 
 _ENGINE_NAME_SCHEMA: dict[str, Any] = {"type": "string", "enum": list(ENGINE_ORDER)}
-_BACKEND_NAME_SCHEMA: dict[str, Any] = {"type": "string", "enum": list(get_args(BackendName))}
+_BACKEND_NAME_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "enum": list(dict.fromkeys(BACKEND_DISPLAY_NAMES.values())),
+}
 
 SEARCH_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -70,6 +73,8 @@ SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
                     "rank": {"type": "integer"},
                     "title": {"type": "string"},
                     "url": {"type": "string"},
+                    "display_url": {"type": "string"},
+                    "type": {"type": "string", "enum": ["organic", "video"]},
                     "snippet": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -85,7 +90,7 @@ SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["query", "engine", "tookMs", "results", "fallbacks"],
+    "required": ["query", "engine", "tookMs", "results"],
     "additionalProperties": False,
 }
 
@@ -114,7 +119,7 @@ FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["url", "backend", "body", "tookMs", "fallbacks"],
+    "required": ["url", "backend", "body", "tookMs"],
     "additionalProperties": False,
 }
 

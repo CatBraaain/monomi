@@ -123,8 +123,53 @@ def test_parse_url_returns_none_for_invalid_urls(bad_url: str) -> None:
     assert parse_url(bad_url) is None, f"bad_url={bad_url!r}"
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://WWW.Example.com:8080/?q=x#top", "example.com"),
+        ("https://www.example.com//docs/%E2%9C%93%2Fpage//?q=1", "example.com › docs › ✓ › page"),
+        ("https://example.com/goto?url=x", "example.com › goto"),
+        ("https://example.com/" + "a" * 44, "example.com › " + "a" * 44),
+        ("https://example.com/" + "a" * 45, "example.com › " + "a" * 43 + "…"),
+        ("https://example.com/" + "✓" * 15, "example.com › " + "✓" * 14 + "…"),
+        ("/relative", ""),
+    ],
+)
+def test_display_url_uses_decoded_path_and_truncates_on_utf8_boundaries(
+    url: str, expected: str
+) -> None:
+    result = SearchResult(rank=1, title="Title", url=url)
+    assert result.display_url == expected
+
+
+@pytest.mark.parametrize(
+    ("cite", "source", "expected"),
+    [
+        ("https://www.Acme.org ›  docs › › install", "Reddit", "acme.org › docs › install"),
+        ("//www.acme.org/docs/install", "", "acme.org › docs › install"),
+        ("bücher.de › docs", "", "xn--bcher-kva.de › docs"),
+        ("161.1K views", "YouTube · Channel", "youtube.com"),
+        ("", "www.acme.org:443", "acme.org"),
+        ("https://acme.org@other.org › docs", "", ""),
+        ("unknown.invalid", "Unknown brand", ""),
+        ("bad_name.org", "", ""),
+    ],
+)
+def test_display_url_uses_valid_attribution_for_wrappers(
+    cite: str, source: str, expected: str
+) -> None:
+    result = SearchResult(
+        rank=1,
+        title="Title",
+        url="https://www.google.com/goto?url=opaque",
+        cite=cite,
+        source_name=source,
+    )
+    assert result.display_url == expected
+
+
 def test_registry_exposes_engines_in_spec_order() -> None:
-    assert ENGINE_ORDER == ("google", "duck", "bing")
+    assert ENGINE_ORDER == ("google", "duckduckgo", "bing")
 
     for name in ENGINE_ORDER:
         spec = get_engine(name)

@@ -67,7 +67,7 @@ def is_search_challenge(engine: EngineName, url: str, html: str) -> bool:
     match engine:
         case "google":
             return _has_google_challenge_element(soup, html)
-        case "duck":
+        case "duckduckgo":
             return _has_duck_challenge_html(soup)
         case "bing":
             return _has_bing_challenge_element(soup)
@@ -92,7 +92,7 @@ def _has_engine_challenge_url(engine: EngineName, url: str) -> bool:
     match engine:
         case "google":
             return _has_google_challenge_url(url)
-        case "duck":
+        case "duckduckgo":
             return _has_duck_challenge_url(url)
         case "bing":
             return _has_bing_challenge_url(url)

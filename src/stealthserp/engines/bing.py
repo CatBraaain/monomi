@@ -10,12 +10,15 @@ from urllib.parse import SplitResult, parse_qs, urlencode, urlsplit
 from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 
 from stealthserp.engines.common import (
+    BING_CLICK_PATH,
+    BING_PLAYER_PATH,
     SearchResult,
     decode_url_path,
     deduplicate_and_limit,
     first_query_param,
     get_tag_attr,
     has_valid_hostname,
+    is_bing_host,
     is_http_scheme,
     normalize_lang,
     normalize_whitespace,
@@ -52,8 +55,6 @@ _LEADING_ASCII_WHITESPACE_RE = re.compile(r"^[ \t\n\r\f\v]")
 _TRAILING_ASCII_WHITESPACE_RE = re.compile(r"[ \t\n\r\f\v]$")
 _INVISIBLE_FORMAT_CHARS_RE = re.compile(r"[\u00ad\u200b\u2060\ufeff]")
 
-_BING_PLAYER_PATH = "/videos/riverview/relatedvideo"
-_BING_CLICK_PATH = "/ck/a"
 _BING_CLICK_TOKEN_PREFIX = "a1"
 _RAW_BASE64URL_RE = re.compile(r"^[A-Za-z0-9_-]*$")
 _DATE_OPERATOR_RE = re.compile(r"\b(after|before):(\d{4}-\d{2}-\d{2})\b", re.IGNORECASE | re.ASCII)
@@ -116,12 +117,14 @@ def parse_bing_html(html: str, search_url: str = _DEFAULT_BING_URL) -> list[Sear
             continue
 
         snippet = _extract_bing_snippet(row, title)
+        cite = row.select_one("cite")
         results.append(
             SearchResult(
                 rank=len(results) + 1,
                 title=title,
                 url=_unwrap_bing_result_url(href, search_url),
                 snippet=snippet,
+                cite=normalize_whitespace(cite.get_text()) if cite else "",
             )
         )
 
@@ -228,8 +231,8 @@ def _unwrap_bing_result_url(href: str, search_url: str) -> str:
     except ValueError:
         return href
 
-    if decode_url_path(target.path) == _BING_PLAYER_PATH and (
-        not target.netloc or _is_bing_host(target.hostname or "")
+    if decode_url_path(target.path) == BING_PLAYER_PATH and (
+        not target.netloc or is_bing_host(target.hostname or "")
     ):
         return _bing_player_url(target, urlsplit(href).hostname or "www.bing.com") or href
     if not is_http_scheme(target.scheme) or not has_valid_hostname(target):
@@ -238,13 +241,13 @@ def _unwrap_bing_result_url(href: str, search_url: str) -> str:
 
 
 def _bing_player_url(target: SplitResult, fallback_host: str = "") -> str | None:
-    if decode_url_path(target.path) != _BING_PLAYER_PATH or target.username is not None:
+    if decode_url_path(target.path) != BING_PLAYER_PATH or target.username is not None:
         return None
     if target.scheme and not is_http_scheme(target.scheme):
         return None
     if not target.scheme and not target.netloc:
         target = target._replace(netloc=fallback_host)
-    if not _is_bing_host(target.hostname or ""):
+    if not is_bing_host(target.hostname or ""):
         return None
 
     query = parse_qs(target.query, keep_blank_values=True)
@@ -257,15 +260,10 @@ def _bing_player_url(target: SplitResult, fallback_host: str = "") -> str | None
 
 def _is_bing_click_url(parsed: SplitResult) -> bool:
     decoded_path = decode_url_path(parsed.path)
-    if decoded_path != _BING_CLICK_PATH:
+    if decoded_path != BING_CLICK_PATH:
         return False
     hostname = parsed.hostname
-    return not hostname or _is_bing_host(hostname)
-
-
-def _is_bing_host(hostname: str) -> bool:
-    host = hostname.lower().removesuffix(".")
-    return host == "bing.com" or host.endswith(".bing.com")
+    return not hostname or is_bing_host(hostname)
 
 
 def _normalize_bing_query_text(query: str) -> tuple[str, str]:

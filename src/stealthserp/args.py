@@ -4,8 +4,8 @@ from typing import Literal
 
 from stealthserp import usage
 
-EngineName = Literal["google", "duck", "bing"]
-VALID_ENGINES: tuple[EngineName, ...] = ("google", "duck", "bing")
+EngineName = Literal["google", "duckduckgo", "bing"]
+VALID_ENGINES: tuple[EngineName, ...] = ("google", "duckduckgo", "bing")
 DEFAULT_SERVE_PORT = 9379
 
 _MIN_PORT = 1

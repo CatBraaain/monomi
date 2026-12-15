@@ -52,7 +52,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 ## 用語
 
-- engine: 検索ページの種類。`google`（Google）、`duck`（DuckDuckGo）、`bing`（Bing）の 3つ
+- engine: 検索ページの種類。`google`（Google）、`duckduckgo`（DuckDuckGo）、`bing`（Bing）の 3つ
 - backend: `fetch` の取得方法の種別。`reddit`、`stackoverflow`、`youtube`、`fxtwitter`、`twifork`、`github`、`hackernews`、`wikipedia`、`arxiv`、`rss`、`camoufox` の 11つ
 - 段: 1つの backend の中で順に試す取得方法の各段階（例: `reddit` の RSS・embed・oEmbed）。1つの backend が 1つの取得方法だけのとき、段は 1つである
 - 経路: `fetch` で、URL のパターンに対応して試行する backend の列。「経路の選択」で定める
@@ -137,7 +137,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 | 失敗 | エラーの内容を 1行の stderr へ出力し、stdout には何も出さず、終了コード 1 で終わる |
 | 進捗や警告（Camoufox 本体のダウンロード、ブラウザの起動ログ、`login twitter` のログイン待ちの案内など） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
-| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--engine` の値が `google`・`duck`・`bing` のいずれでもない、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である、`serve stop` に `--playwright-core` を渡した | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
+| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--engine` の値が `google`・`duckduckgo`・`bing` のいずれでもない、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である、`serve stop` に `--playwright-core` を渡した | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
 | `search`・`fetch`・`login twitter`・`mcp` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、ブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
@@ -148,7 +148,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| `<query>` がある | 検索実行 | engine を google → duck → bing の順で試行し、最初に成功した試行の結果上位 10件を出力する |
+| `<query>` がある | 検索実行 | engine を google → duckduckgo → bing の順で試行し、最初に成功した試行の結果上位 10件を出力する |
 | `--lang <code>` がある | 検索実行 | `<code>` を小文字へ正規化し、「`--lang` の対応表」に従って各 engine の検索 URL に locale の parameter を付ける |
 | `--engine <name>` がある | 検索実行 | `<name>` の engine だけを試行する。`<name>` は大文字小文字を区別し、`--lang` と異なり小文字化しない |
 | `--json` がある | 出力 | 単一の JSON を stdout へ出力する |
@@ -177,7 +177,12 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求し、`Location` header の `http:` または `https:` の URL を取り出す。`Location` にその URL が無いとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。繰り返しても取り出せなければ、そのリンクを結果から除いて次の opaque なリンクへ進む |
 | Bing の URL | `ck/a` へのリダイレクトなら、`u` パラメータの先頭 `a1` を除いた部分を base64（URL-safe・padding なし）でデコードした URL にする |
 | DuckDuckGo の URL | `duckduckgo.com/l/?uddg=<url>` のリダイレクトなら、URL デコードした `<url>` にする |
-| 結果のフィールド | `rank`、`title`、`url`、`snippet`。`snippet` は openserp の `description` に当たる |
+| 結果のフィールド | `rank`、`title`、`url`、`display_url`、`type`、`snippet`。`snippet` は openserp の `description` に当たる |
+| `type` | Google の `div.PmEWq` の行は `video`、それ以外は `organic` |
+| `display_url` の確定時点 | HTML の解析時に確定する。Google では絶対 URL に補完する前の `href` を使う。リダイレクトでない相対参照で最初の `cite` が無いか空のときは、`display_url` を省略する。Google の opaque なリンクを解決して `url` を置き換えたあとも、重複を除いて `rank` を振り直したあとも、採用した行の `display_url` を維持する。解析時に省略した欄はそのまま省略する |
+| `display_url` 用の URL | 全 engine で、Google の平文リダイレクト（`/url`・`/goto`・`/aclk`・`/pagead/aclk`）なら、`url`・`q`・`adurl` の順で、最初に移動先として使える HTTP / HTTPS の絶対 URL を選ぶ。`google.<suffix>` と `www.google.<suffix>` の `<suffix>` が単一ラベルのときは、ICANN が管理するものだけを Google のドメインとみなす。複数ラベルのときは `co.` または `com.` に英字 2文字が続く場合だけを対象とする。この処理は出力する `url` を変えない |
+| `display_url` の形式 | 移動先の HTTP / HTTPS の絶対 URL があるときは、その URL から作る。ホスト名を小文字にし、先頭の `www.` を除く。デコードしたパスの空でない各部分を `›` でつなぎ、ホスト名に続ける（例: `example.com › docs › index`）。パスを含む表示が UTF-8 で 60バイトを超えるときは、59バイト以内の最後の文字境界で切り、`…` を付ける |
+| 移動先の URL が使えないときの `display_url` | `cite` のある通常の相対参照、検索エンジンのリダイレクト、Bing の動画プレーヤーなどでは、結果行の最初の `cite`（Google・Bing）からドメインを取り、取れなければ Google の最初の `span.VuuXrf` のサイト名から求める。どちらも先頭の要素が空でも後続の同種の要素は使わない。ドメインが無ければ省略する。`cite` に `›` があれば、ドメインと後続の空でない項目を `›` でつなぐ。区切りが無ければ `cite` の URL を上記と同じ形式にし、URL が無ければドメインだけを使う |
 
 ### `--lang` の対応表
 
@@ -213,7 +218,7 @@ Google は `hl` に常に `<code>` を設定し、`gl` は対応表にある lan
   "engine": "<成功した engine>",
   "tookMs": <成功した試行の所要時間（ミリ秒）>,
   "results": [
-    { "rank": 1, "title": "<title>", "url": "<url>", "snippet": "<snippet>" }
+    { "rank": 1, "title": "<title>", "url": "<url>", "display_url": "<display_url>", "type": "organic", "snippet": "<snippet>" }
   ],
   "fallbacks": [
     { "engine": "<engine>", "reason": "<失敗理由>" }
@@ -221,7 +226,7 @@ Google は `hl` に常に `<code>` を設定し、`gl` は対応表にある lan
 }
 ```
 
-`results` の各要素で、欠けたフィールドは省略する。`fallbacks` は、成功した試行より前に失敗した試行ごとに（同じ engine の再試行を含む）試行順に並べる。失敗した試行が無いときは空配列にする。
+`results` の各要素で、欠けたフィールドは省略する。`fallbacks` は、成功した試行より前に失敗した試行ごとに（同じ engine の再試行を含む）試行順に並べる。失敗した試行が無いときは `fallbacks` を省略する。
 
 ### Markdown の出力
 
@@ -248,7 +253,7 @@ Google は `hl` に常に `<code>` を設定し、`gl` は対応表にある lan
 | `<url>` が `http:`・`https:` の絶対 URL でない | 実行 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 | `--json` がある | 出力 | 単一の JSON を stdout へ出力する |
 | `--json` が無い | 出力 | Markdown を stdout へ出力する |
-| 試行が失敗し、経路に次の backend がある | 取得 | 失敗した試行を `fallbacks` に記録し、次の backend を試行する（`rss` の試行で HTTP 要求は成功したが解析できなかったときは、「経路の選択」の規定により失敗した試行に数えない） |
+| 試行が失敗し、経路に次の backend がある | 取得 | 失敗した試行を `fallbacks` に記録し、次の backend を試行する |
 | 経路の最後の backend の試行が失敗した | 実行 | `Fetch failed: <backend>: <失敗理由>; <backend>: <失敗理由>` の形の 1行を stderr へ出力し、終了コード 1 で終わる。失敗理由は backend ごとに最後に失敗した段のものを、試行順に並べる |
 
 ### 経路の選択
@@ -270,16 +275,13 @@ URL のパターンは上から順に照合し、最初に一致した経路を�
 | arXiv の abs。host が `arxiv.org` で、path が `/abs/<arxivId>` | `arxiv` |
 | 上記以外 | `rss` → `camoufox` |
 
-`rss` から `camoufox` へ進む条件は 2つあり、`fallbacks` の扱いが異なる。
-
-- HTTP 要求が失敗したとき（HTTP エラー・タイムアウト・接続失敗）は、失敗した試行として `fallbacks` に含め、次の backend へ進む
-- HTTP 要求が成功しても、応答を RSS / Atom / RDF のいずれとしても解析できなかったとき（エントリが 0件のときを含む）は、失敗した試行に数えず、`fallbacks` に含めずに次の backend へ進む
+`rss` の HTTP 要求が失敗したときは、HTTP 要求の失敗理由を記録して `camoufox` へ進む。HTTP 要求が成功しても、応答を RSS / Atom / RDF のいずれとしても解析できない、またはエントリが 0件のときは、`fallbacks` に `{"backend":"RSS","error":"response is not a feed (no RSS/Atom entries)"}` を記録して `camoufox` へ進む。この解析失敗は、全経路が失敗したときの `Fetch failed:` の行には含めない。
 
 X の機能ページの名前は、`home`、`explore`、`notifications`、`messages`、`settings`、`search`、`i`、`compose`、`intent`、`hashtag`、`about`、`privacy`、`tos`、`login`、`signup`、`logout` とする。
 
 ### サイト別の取得方法
 
-Camoufox を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoufox 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。固定の失敗理由を持つのは `twifork` の Cookie の欠缺と `github` の Discussion の token の欠缺だけで、そこでは表の理由を優先する。複数の段を持つ backend（`reddit`・`stackoverflow`）では、途中の段が失敗して後の段で成功した試行でも、失敗した段を `{backend, error}` として `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい（`search` が同じ engine の再試行を `fallbacks` に並べるのと同じ規則）。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoufox を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoufox 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`）では、途中の段が失敗して後の段で成功した試行でも、失敗した段を `{backend, error}` として `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい（`search` が同じ engine の再試行を `fallbacks` に並べるのと同じ規則）。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
@@ -390,7 +392,25 @@ Camoufox 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 }
 ```
 
-`url` は「`url` の正規化」の値、`body` は「Markdown の出力」の Markdown とする。`title` は `body` から抽出する。最初の `# <text>` 見出し、なければ最初の `## <数字>. <text>` / `### <数字>. <text>` 見出しのテキスト（前後の空白を除く）を使い、該当する見出しが無ければ `title` を省略する。`fallbacks` は、成功した試行より前に失敗した試行ごとに（同じ backend の再試行を含む）試行順に並べる。複数の段を持つ backend では、成功した試行の中で失敗した段も含める（「サイト別の取得方法」）。失敗した先行試行も失敗した段も無いときは空配列にする。`rss` の試行で HTTP 要求は成功したが解析できなかったものは、失敗した試行に含めない（「経路の選択」）。
+`url` は「`url` の正規化」の値、`body` は「Markdown の出力」の Markdown とする。`title` は `body` から抽出する。最初の `# <text>` 見出し、なければ最初の `## <数字>. <text>` / `### <数字>. <text>` 見出しのテキスト（前後の空白を除く）を使い、該当する見出しが無ければ `title` を省略する。`fallbacks` は、成功した試行より前に失敗した試行ごとに（同じ backend の再試行を含む）試行順に並べる。複数の段を持つ backend では、成功した試行の中で失敗した段も含める（「サイト別の取得方法」）。失敗した先行試行も失敗した段も無いときは `fallbacks` を省略する。
+
+#### JSON の `backend` の値
+
+`backend` と `fallbacks[].backend` には次の表示名を使う。`Fetch failed:` の行には経路の名前を使う。
+
+| 経路の名前 | 表示名 |
+| --- | --- |
+| `reddit` | `Reddit` |
+| `stackoverflow` | `StackOverflow` |
+| `youtube` | `YouTube` |
+| `fxtwitter` | `Twitter` |
+| `twifork` | `Twitter` |
+| `github` | `GitHub` |
+| `hackernews` | `HackerNews` |
+| `wikipedia` | `Wikipedia` |
+| `arxiv` | `arXiv` |
+| `rss` | `RSS` |
+| `camoufox` | `camoufox+trafilatura` |
 
 ## `stealthserp login twitter`
 
@@ -510,7 +530,7 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 | ツール | `inputSchema` | ブラウザを起動する前に行う検証 |
 | --- | --- | --- |
-| `search` | `query`（必須、文字列）、`lang`（任意、文字列）、`engine`（任意、`google`・`duck`・`bing` のいずれか） | `query` が空白だけではない |
+| `search` | `query`（必須、文字列）、`lang`（任意、文字列）、`engine`（任意、`google`・`duckduckgo`・`bing` のいずれか） | `query` が空白だけではない |
 | `fetch` | `url`（必須、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL |
 
 `inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` と `engine` は、CLI の `--lang` と `--engine` と同じ意味とする。
@@ -521,8 +541,8 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 | ツール | `structuredContent` と `outputSchema` | `content` |
 | --- | --- | --- |
-| `search` | CLI の `--json` と同じオブジェクト。`query`・`engine`・`tookMs`・`results`・`fallbacks` は必須とし、`results` の要素の `rank`・`title`・`url`・`snippet` は欠けたフィールドを省略する。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
-| `fetch` | CLI の `fetch --json` と同じオブジェクト。`url`・`backend`・`body`・`tookMs`・`fallbacks` は必須とし、`title` は取得できたときだけ含める。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
+| `search` | CLI の `--json` と同じオブジェクト。`query`・`engine`・`tookMs`・`results` は必須とし、`fallbacks` と各結果のフィールドは任意とする。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
+| `fetch` | CLI の `fetch --json` と同じオブジェクト。`url`・`backend`・`body`・`tookMs` は必須とし、`title` と `fallbacks` は任意とする。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
 
 ### エラーとタイムアウト
 

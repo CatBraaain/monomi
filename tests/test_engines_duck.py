@@ -27,6 +27,8 @@ def test_duck_ready_selectors_cover_modern_and_legacy_organic_containers() -> No
 
 def test_parse_duck_html_extracts_organic_rows_and_omits_missing_snippet() -> None:
     results = parse_duck_html(_load_fixture("results.html"))
+    assert results[0].display_url == "example.test › one"
+    assert results[0].type == "organic"
 
     assert results == [
         SearchResult(
@@ -52,6 +54,7 @@ def test_parse_duck_html_extracts_organic_rows_and_omits_missing_snippet() -> No
 
 def test_parse_duck_html_skips_invalid_rows_and_keeps_plain_relative_href() -> None:
     results = parse_duck_html(_load_fixture("skipped-rows.html"))
+    assert results[0].display_url == ""
 
     assert results == [
         SearchResult(
@@ -98,6 +101,35 @@ def test_parse_duck_html_unwraps_uddg_redirects_and_keeps_direct_links() -> None
         "https://example.test/relative-target",
         "https://example.test/direct",
     ]
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "https://www.google.com/url?q=https%3A%2F%2Fexample.org%2Fdocs",
+        "https://www.google.com/goto?url=https%3A%2F%2Fexample.org%2Fdocs&q=https://other.org/",
+        "https://google.com/aclk?url=opaque&q=https://www.bing.com/ck/a&adurl=https://example.org/docs",
+        "https://www.googleadservices.com/pagead/aclk?adurl=https://example.org/docs",
+        "/url?q=https://example.org/docs",
+    ],
+)
+def test_duck_google_redirect_changes_only_the_display_url(href: str) -> None:
+    html = f"""<article data-testid="result">
+      <h2><a href="{href}">Wrapped result</a></h2>
+    </article>"""
+    (result,) = parse_duck_html(html)
+    assert result.url == href
+    assert result.display_url == "example.org › docs"
+
+
+def test_duck_does_not_expand_google_links_on_unknown_two_letter_tlds() -> None:
+    href = "https://google.zz/url?q=https://example.org/docs"
+    html = f"""<article data-testid="result">
+      <h2><a href="{href}">Direct result</a></h2>
+    </article>"""
+    (result,) = parse_duck_html(html)
+    assert result.url == href
+    assert result.display_url == "google.zz › url"
 
 
 def test_parse_duck_html_unwraps_percent_encoded_redirect_path() -> None:
