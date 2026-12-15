@@ -401,6 +401,20 @@ def test_start_xvfb_kills_process_and_raises_on_startup_timeout(
     assert hung_process.terminated is True
 
 
+def test_xvfb_interrupt_during_readiness_stops_process_and_reports_failed_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    listen_x11: Callable[[int, bool], None],
+) -> None:
+    stop = threading.Event()
+    process = FakePopen(exit_on_terminate=False, exit_on_kill=False, on_poll=lambda _: stop.set())
+    monkeypatch.setattr(xvfb_module.subprocess, "Popen", lambda *args, **kwargs: process)
+    err = io.StringIO()
+    with pytest.raises(XvfbError, match="interrupt"):
+        start_xvfb(startup_timeout_sec=1, stop_event=stop, stderr=err)
+    assert process.killed
+    assert "Warning: Failed to stop Xvfb" in err.getvalue()
+
+
 def test_xvfb_startup_failure_reports_failed_cleanup(
     monkeypatch: pytest.MonkeyPatch,
     listen_x11: Callable[[int, bool], None],

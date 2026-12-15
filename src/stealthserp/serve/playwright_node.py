@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import IO, Any, Literal, cast
+from typing import IO, Any, Literal, TextIO, cast
 
 from stealthserp.browser.camoufox import CamoufoxError
 from stealthserp.browser.xvfb import XvfbError
@@ -25,6 +25,8 @@ DEFAULT_KILL_TIMEOUT_SEC = 2.0
 _PROTO_PREFIX = "__STEALTHSERP_SERVE__:"
 _POLL_INTERVAL_SEC = 0.05
 _CLOSE_GRACE_BUFFER_SEC = 1.0
+_RESOURCE_CLEANUP_TIMEOUT_SEC = 8.0
+_ConfigPhase = Literal["pending", "sending", "sent"]
 _MIN_LAUNCH_TIMEOUT_MS = 1
 _MS_PER_SEC = 1000.0
 _PWDEBUG_ENV_KEYS_LOWER = frozenset({"pwdebug", "npm_config_pwdebug", "npm_package_config_pwdebug"})
@@ -449,6 +451,8 @@ def run_launch_step[T](
     deadline: float,
     stop_event: threading.Event | None,
     discard: Callable[[T], object] | None = None,
+    *,
+    on_unconfirmed: Callable[[], None] | None = None,
 ) -> T:
     lock = threading.Lock()
     finished = threading.Event()
@@ -457,11 +461,13 @@ def run_launch_step[T](
     outcome_value: T | None = None
     outcome_error: BaseException | None = None
 
-    def discard_safely(value: T) -> None:
+    def discard_safely(value: T) -> bool:
         if discard is None:
-            return
-        with suppress(*_LAUNCH_STEP_ERRORS, PlaywrightNodeError):
-            discard(value)
+            return True
+        try:
+            return discard(value) is not False
+        except (*_LAUNCH_STEP_ERRORS, PlaywrightNodeError):
+            return False
 
     def execute() -> None:
         nonlocal has_value, outcome_value, outcome_error
@@ -492,15 +498,20 @@ def run_launch_step[T](
             finished.wait(timeout=min(remaining, _POLL_INTERVAL_SEC))
         _remaining_launch_time(deadline, stop_event)
     except BaseException:
+        if on_unconfirmed is not None:
+            finished.wait(_RESOURCE_CLEANUP_TIMEOUT_SEC)
         completed_value: tuple[T] | None = None
         with lock:
             aborted = True
+            confirmed = finished.is_set()
             if has_value:
                 completed_value = (cast("T", outcome_value),)
                 outcome_value = None
                 has_value = False
         if completed_value is not None:
-            discard_safely(completed_value[0])
+            confirmed = discard_safely(completed_value[0])
+        if not confirmed and on_unconfirmed is not None:
+            on_unconfirmed()
         raise
 
     with lock:
@@ -529,6 +540,7 @@ def launch_playwright_server(
     timeout_sec: float,
     log_file: Path | None = None,
     stop_event: threading.Event | None = None,
+    stderr: TextIO | None = None,
 ) -> PlaywrightServerHandle:
     deadline = time.monotonic() + timeout_sec
     _remaining_launch_time(deadline, stop_event)
@@ -545,9 +557,18 @@ def launch_playwright_server(
             env=_build_node_env(),
         )
 
+    err_stream = stderr if stderr is not None else sys.stderr
+
+    def warn_node_exit() -> None:
+        print("Warning: Could not confirm Playwright server exit.", file=err_stream)
+
     try:
         process = run_launch_step(
-            spawn_node, deadline, stop_event, lambda proc: _abort_launch_process(proc, None)
+            spawn_node,
+            deadline,
+            stop_event,
+            lambda proc: _abort_launch_process(proc, None),
+            on_unconfirmed=warn_node_exit,
         )
     except OSError as exc:
         if log_handle is not None:
@@ -562,20 +583,25 @@ def launch_playwright_server(
 
     events: queue.Queue[dict[str, Any] | None] = queue.Queue()
     closed_event = threading.Event()
-    _start_stdout_reader(process, events, closed_event)
+    config_phase: _ConfigPhase = "pending"
 
-    try:
-        run_launch_step(
-            lambda: _write_startup_config(
-                process=process,
-                playwright_core_entry=playwright_core_entry,
-                port=port,
-                launch_options=launch_options,
-                timeout_sec=_remaining_launch_time(deadline, stop_event),
-            ),
-            deadline,
-            stop_event,
+    def send_config() -> None:
+        nonlocal config_phase
+        remaining = _remaining_launch_time(deadline, stop_event)
+        config_phase = "sending"
+        _write_startup_config(
+            process=process,
+            playwright_core_entry=playwright_core_entry,
+            port=port,
+            launch_options=launch_options,
+            timeout_sec=remaining,
         )
+        config_phase = "sent"
+
+    ready_event = None
+    try:
+        _start_stdout_reader(process, events, closed_event)
+        run_launch_step(send_config, deadline, stop_event)
         ready_event = _await_ready_event(
             process=process,
             events=events,
@@ -583,24 +609,31 @@ def launch_playwright_server(
             deadline=deadline,
             stop_event=stop_event,
         )
-    except BaseException:
-        _abort_launch_process(process, log_handle)
+        endpoint = ready_event.get("wsEndpoint")
+        expected_endpoint = build_ws_endpoint(port)
+        if not isinstance(endpoint, str) or endpoint != expected_endpoint:
+            raise PlaywrightNodeError(f"Unexpected WebSocket endpoint: {endpoint}")
+
+        raw_browser_pid = ready_event.get("browserPid")
+        if (
+            type(raw_browser_pid) is not int
+            or not 1 < raw_browser_pid <= 0x7FFFFFFF
+            or raw_browser_pid in (os.getpid(), process.pid)
+        ):
+            raise PlaywrightNodeError("Could not determine the Camoufox process ID.")
+    except BaseException as exc:
+        if not _abort_launch_process(process, log_handle, config_phase):
+            warn_node_exit()
+        interrupted = isinstance(
+            exc, (PlaywrightLaunchInterruptedError, PlaywrightLaunchTimeoutError)
+        )
+        if (
+            config_phase != "pending"
+            and (interrupted or ready_event is not None)
+            and not _browser_close_confirmed(events, closed_event)
+        ):
+            print("Warning: Could not confirm browser exit.", file=err_stream)
         raise
-
-    endpoint = ready_event.get("wsEndpoint")
-    expected_endpoint = build_ws_endpoint(port)
-    if not isinstance(endpoint, str) or endpoint != expected_endpoint:
-        _abort_launch_process(process, log_handle)
-        raise PlaywrightNodeError(f"Unexpected WebSocket endpoint: {endpoint}")
-
-    raw_browser_pid = ready_event.get("browserPid")
-    if (
-        type(raw_browser_pid) is not int
-        or not 1 < raw_browser_pid <= 0x7FFFFFFF
-        or raw_browser_pid in (os.getpid(), process.pid)
-    ):
-        _abort_launch_process(process, log_handle)
-        raise PlaywrightNodeError("Could not determine the Camoufox process ID.")
 
     return PlaywrightServerHandle(
         process=process,
@@ -822,16 +855,36 @@ def _build_error_from_event(event: Mapping[str, Any], port: int) -> PlaywrightNo
     return PlaywrightNodeError(message)
 
 
+def _browser_close_confirmed(
+    events: queue.Queue[dict[str, Any] | None], closed_event: threading.Event
+) -> bool:
+    if not closed_event.wait(timeout=_CLOSE_GRACE_BUFFER_SEC):
+        return False
+    while True:
+        try:
+            event = events.get_nowait()
+        except queue.Empty:
+            return False
+        if event is None:
+            return False
+        if event.get("type") == "closed":
+            return event.get("closed") is True
+
+
 def _abort_launch_process(
     process: subprocess.Popen[bytes],
     log_handle: IO[bytes] | None,
-) -> None:
+    config_phase: _ConfigPhase = "pending",
+) -> bool:
     try:
-        if process.poll() is None and not _terminate_process(process, DEFAULT_KILL_TIMEOUT_SEC):
-            _kill_process(process, DEFAULT_KILL_TIMEOUT_SEC)
-        if process.stdin is not None:
+        if config_phase != "sending" and process.stdin is not None:
             with suppress(OSError):
                 process.stdin.close()
+        if config_phase == "sent" and _wait_process_exit(process, DEFAULT_CLOSE_TIMEOUT_SEC):
+            return True
+        if process.poll() is not None or _terminate_process(process, DEFAULT_KILL_TIMEOUT_SEC):
+            return True
+        return _kill_process(process, DEFAULT_KILL_TIMEOUT_SEC)
     finally:
         if log_handle is not None:
             with suppress(OSError):

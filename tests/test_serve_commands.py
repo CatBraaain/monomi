@@ -17,6 +17,7 @@ import pytest
 from stealthserp.args import ServeCommand
 from stealthserp.browser.xvfb import XvfbProcess
 from stealthserp.serve import commands as commands_module
+from stealthserp.serve import playwright_node as node_module
 from stealthserp.serve import server as server_module
 from stealthserp.serve import state as state_module
 from stealthserp.serve.commands import (
@@ -272,6 +273,48 @@ def test_run_serve_foreground_starts_with_xvfb_prints_endpoint_and_cleans_up_on_
     assert running_state.browser_pid == 3003
     assert running_state.xvfb_pid == 4004
     assert running_state.ws_endpoint == "ws://127.0.0.1:9379/camoufox"
+
+
+@pytest.mark.parametrize("resource", ["Xvfb", "Playwright server"])
+def test_serve_waits_for_interrupted_spawn_and_warns_if_stop_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, resource: str
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    _, xvfb = _patch_foreground_happy_deps(monkeypatch, use_xvfb=resource == "Xvfb")
+    node = FakeBackgroundPopen(exit_on_terminate=False, exit_on_kill=False)
+    stopped = threading.Event()
+    release = threading.Event()
+    timer = threading.Timer(0.3, release.set)
+
+    def spawn(*args, **kwargs):
+        signal.raise_signal(signal.SIGTERM)
+        timer.start()
+        assert release.wait(2)
+        return xvfb if resource == "Xvfb" else node
+
+    def stop_display(display):
+        assert display is xvfb
+        stopped.set()
+        return False
+
+    monkeypatch.setattr(server_module, "start_xvfb", spawn)
+    monkeypatch.setattr(server_module, "stop_xvfb", stop_display)
+    monkeypatch.setattr(
+        server_module, "launch_playwright_server", node_module.launch_playwright_server
+    )
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(node, "stdin", None, raising=False)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        assert run_serve(stdout=out, stderr=err) == 0
+        assert stopped.is_set() if resource == "Xvfb" else node.killed
+        assert out.getvalue() == ""
+        assert "Warning:" in err.getvalue()
+        assert resource in err.getvalue()
+        assert "browser" not in err.getvalue()
+    finally:
+        release.set()
+        timer.cancel()
 
 
 def test_run_serve_reports_a_keyboard_interrupt_before_launch_as_one_error_line(
@@ -788,6 +831,66 @@ def test_run_serve_start_stops_child_and_returns_signal_exit_code_when_interrupt
     assert exit_code == expected_code
     assert fake_child.terminated is True
     assert out_stream.getvalue() == ""
+    assert err_stream.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_warning"),
+    [
+        ("inspection", "state unavailable"),
+        ("corrupt", "state file"),
+        ("launcher", "pid 9300"),
+        ("forced", "Playwright server, browser and Xvfb"),
+        ("browser", "browser (pid 9302)"),
+    ],
+)
+def test_interrupted_start_warns_when_cleanup_is_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str, expected_warning: str
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    child = FakeBackgroundPopen(
+        pid=9300,
+        exit_on_terminate=failure not in ("launcher", "forced"),
+        exit_on_kill=failure == "forced",
+    )
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+
+    def fail_inspection(*args: Any) -> None:
+        raise ServeStateError("state unavailable")
+
+    def spawn(**kwargs: Any) -> FakeBackgroundPopen:
+        if failure == "inspection":
+            monkeypatch.setattr(commands_module, "inspect_serve_state", fail_inspection)
+        elif failure == "corrupt":
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text("{", encoding="utf-8")
+        elif failure == "browser":
+            write_serve_state(
+                ServeState(
+                    pid=child.pid,
+                    ws_endpoint="ws://127.0.0.1:9379/camoufox",
+                    playwright_server_pid=9301,
+                    browser_pid=9302,
+                    launch_id=kwargs["launch_id"],
+                ),
+                9379,
+                state_path,
+            )
+            monkeypatch.setattr(
+                commands_module, "cleanup_recorded_processes", lambda _: ["browser (pid 9302)"]
+            )
+        signal.raise_signal(signal.SIGTERM)
+        return child
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    out, err = io.StringIO(), io.StringIO()
+    assert run_serve_start(stdout=out, stderr=err) == 143
+    assert child.terminated
+    assert out.getvalue() == ""
+    assert err.getvalue().startswith("Warning:")
+    assert expected_warning in err.getvalue()
+    if failure in ("browser", "corrupt"):
+        assert state_path.exists()
 
 
 def test_run_serve_stop_returns_zero_silently_when_state_file_missing(
@@ -2100,9 +2203,11 @@ def test_run_serve_start_timeout_preserves_state_when_body_fails_to_stop(
 
     monkeypatch.setattr(commands_module, "_spawn_background_server", fake_spawn)
 
-    assert run_serve_start(port=9379, stdout=io.StringIO(), stderr=io.StringIO()) == 1
+    err = io.StringIO()
+    assert run_serve_start(port=9379, stdout=io.StringIO(), stderr=err) == 1
     assert launcher.terminated is True
     assert state_path.exists() is True
+    assert "Warning: Could not confirm process exit: serve (pid 8500)." in err.getvalue()
 
 
 def test_run_serve_start_exit_failure_cleans_body_children_and_removes_state_when_pids_differ(

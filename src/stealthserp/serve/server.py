@@ -114,6 +114,7 @@ def run_serve(
                     stop_event=stop_event,
                     resources=resources,
                     out_stream=out_stream,
+                    err_stream=err_stream,
                 )
         except PlaywrightLaunchInterruptedError:
             return 0
@@ -148,6 +149,7 @@ def _execute_serve_lifecycle(
     stop_event: threading.Event,
     resources: _ServeResources,
     out_stream: TextIO,
+    err_stream: TextIO,
 ) -> int:
     try:
         return _run_serve_lifecycle(
@@ -159,6 +161,7 @@ def _execute_serve_lifecycle(
             stop_event=stop_event,
             resources=resources,
             out_stream=out_stream,
+            err_stream=err_stream,
         )
     except (
         PlaywrightLaunchInterruptedError,
@@ -188,6 +191,7 @@ def _run_serve_lifecycle(
     stop_event: threading.Event,
     resources: _ServeResources,
     out_stream: TextIO,
+    err_stream: TextIO,
 ) -> int:
     playwright_core_entry = resolve_playwright_core(playwright_core)
     if stop_event.is_set():
@@ -220,10 +224,13 @@ def _run_serve_lifecycle(
                 log_file=log_file,
                 stderr_to_devnull=False,
                 startup_timeout_sec=remaining_for_xvfb,
+                stop_event=stop_event,
+                stderr=err_stream,
             ),
             launch_deadline,
             stop_event,
             stop_xvfb,
+            on_unconfirmed=lambda: _write_warning(err_stream, "Could not confirm Xvfb exit."),
         )
         resources.xvfb = xvfb
         resources.xvfb_started_at = process_start_time(xvfb.pid)
@@ -259,6 +266,7 @@ def _run_serve_lifecycle(
         timeout_sec=remaining_launch_sec,
         log_file=log_file,
         stop_event=stop_event,
+        stderr=err_stream,
     )
     resources.server_handle = server_handle
     if time.monotonic() >= launch_deadline:

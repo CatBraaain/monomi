@@ -8,10 +8,11 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO
+from typing import IO, TextIO
 
 _TMP_DIR = Path("/tmp")
 _X11_SOCKET_DIR = Path("/tmp/.X11-unix")
@@ -85,6 +86,8 @@ def start_xvfb(
     log_file: Path | None = None,
     stderr_to_devnull: bool = True,
     startup_timeout_sec: float = 10.0,
+    stop_event: threading.Event | None = None,
+    stderr: TextIO | None = None,
 ) -> XvfbProcess:
     if sys.platform != "linux":
         raise XvfbError(f"Xvfb is only supported on Linux (current platform: {sys.platform})")
@@ -110,6 +113,8 @@ def start_xvfb(
                 continue
             display = f":{display_number}"
 
+            if stop_event is not None and stop_event.is_set():
+                raise XvfbError("Xvfb startup interrupted.")
             log_handle = _open_log_file(log_file) if log_file is not None else None
             process = _spawn_xvfb_process(
                 xvfb_executable=xvfb_executable,
@@ -127,7 +132,9 @@ def start_xvfb(
             )
 
             try:
-                readiness, return_code = _wait_for_xvfb_ready(process, display_number, deadline)
+                readiness, return_code = _wait_for_xvfb_ready(
+                    process, display_number, deadline, stop_event
+                )
                 if readiness == "ready":
                     return xvfb
                 if readiness == "timeout":
@@ -135,7 +142,7 @@ def start_xvfb(
                         f"Xvfb on display {display} did not become ready within {startup_timeout_sec:g}s"
                     )
             except BaseException:
-                _stop_failed_xvfb(xvfb)
+                _stop_failed_xvfb(xvfb, stderr)
                 raise
 
         _close_log_handle(xvfb)
@@ -158,7 +165,7 @@ def _reserve_display(reservation: socket.socket, tried_displays: set[int]) -> in
         return number
 
 
-def _stop_failed_xvfb(xvfb: XvfbProcess) -> None:
+def _stop_failed_xvfb(xvfb: XvfbProcess, stderr: TextIO | None) -> None:
     try:
         if stop_xvfb(xvfb):
             return
@@ -167,7 +174,7 @@ def _stop_failed_xvfb(xvfb: XvfbProcess) -> None:
         reason = " ".join(str(exc).split())
     print(
         f"Warning: Failed to stop Xvfb on {xvfb.display} (pid {xvfb.pid}): {reason}",
-        file=sys.stderr,
+        file=stderr if stderr is not None else sys.stderr,
     )
 
 
@@ -364,8 +371,11 @@ def _wait_for_xvfb_ready(
     process: subprocess.Popen[bytes],
     display_number: int,
     deadline: float,
+    stop_event: threading.Event | None,
 ) -> tuple[str, int | None]:
     while True:
+        if stop_event is not None and stop_event.is_set():
+            raise XvfbError("Xvfb startup interrupted.")
         return_code = process.poll()
         if return_code is not None:
             return "exited", return_code

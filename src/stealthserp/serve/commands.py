@@ -154,21 +154,15 @@ def run_serve_start(
                 return 0
 
             if outcome.kind == "interrupted":
-                _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
-                should_stop_child = False
                 return exit_code_for_signal(interrupted_signums[0])
 
             if outcome.kind == "timeout":
-                _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
-                should_stop_child = False
                 _write_error(
                     err_stream,
                     f"Timed out waiting for background server after {ready_timeout_sec:g}s.",
                 )
                 return 1
 
-            _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
-            should_stop_child = False
             error_message = _read_background_startup_error(startup_error_path)
             _write_error(err_stream, error_message)
             return 1
@@ -177,7 +171,9 @@ def run_serve_start(
             return 1
         finally:
             if should_stop_child:
-                _stop_background_child(child, port=port, state_path=state_path, launch_id=launch_id)
+                _stop_background_child(
+                    child, port=port, state_path=state_path, launch_id=launch_id, stderr=err_stream
+                )
             with suppress(OSError):
                 startup_error_path.unlink(missing_ok=True)
 
@@ -421,51 +417,78 @@ def _stop_background_child(
     port: int,
     state_path: Path,
     launch_id: str | None = None,
+    stderr: TextIO | None = None,
 ) -> None:
-    _terminate_background_child(child)
+    err_stream = stderr if stderr is not None else sys.stderr
+    termination = _terminate_background_child(child)
+    launcher_stopped = child.poll() is not None
+    if not launcher_stopped:
+        _write_error(err_stream, f"Warning: Could not confirm launcher exit (pid {child.pid}).")
 
     try:
         inspection = inspect_serve_state(port, state_path)
-    except ServeStateError:
+    except ServeStateError as exc:
+        _write_error(err_stream, f"Warning: Could not confirm background process exit: {exc}")
         return
 
-    if not isinstance(inspection, ValidState) or not _state_matches_background_child(
+    if isinstance(inspection, CorruptState):
+        _write_error(
+            err_stream,
+            f"Warning: Could not confirm background process exit: invalid state file {state_path}.",
+        )
+        return
+    if isinstance(inspection, MissingState) or not _state_matches_background_child(
         inspection.state, child, launch_id
     ):
+        if termination == "forced":
+            _write_error(
+                err_stream,
+                "Warning: Could not confirm exit of Playwright server, browser and Xvfb "
+                "after forced shutdown without a matching state file.",
+            )
         return
 
     state = inspection.state
-    body_stopped = _ensure_background_body_stopped(
+    unstopped: list[str] = []
+    if not _ensure_background_body_stopped(
         state=state,
         launcher_pid=child.pid,
         port=port,
         state_path=state_path,
-    )
-    unstopped = cleanup_recorded_processes(state)
-    if body_stopped and not unstopped and child.poll() is not None:
+    ):
+        unstopped.append(f"serve (pid {state.pid})")
+    unstopped.extend(cleanup_recorded_processes(state))
+    if unstopped:
+        _write_error(
+            err_stream, f"Warning: Could not confirm process exit: {', '.join(unstopped)}."
+        )
+    elif launcher_stopped:
         with suppress(OSError):
             remove_serve_state(port, state_path, expected_contents=inspection.raw_contents)
 
 
-def _terminate_background_child(child: subprocess.Popen[bytes]) -> None:
+def _terminate_background_child(child: subprocess.Popen[bytes]) -> Literal["exited", "forced"]:
     if child.poll() is not None:
-        return
+        return "exited"
 
-    if sys.platform == "win32" and isinstance(child, subprocess.Popen):
+    force_tree = sys.platform == "win32" and isinstance(child, subprocess.Popen)
+    if force_tree:
         _kill_windows_process_tree(child.pid)
         with suppress(subprocess.TimeoutExpired):
             child.wait(timeout=SERVE_STOP_FORCE_TIMEOUT_SEC)
         if child.poll() is not None:
-            return
+            return "forced"
 
     with suppress(OSError):
         child.terminate()
     try:
         child.wait(timeout=SERVE_STOP_GRACEFUL_TIMEOUT_SEC)
+        return "forced" if force_tree else "exited"
     except subprocess.TimeoutExpired:
         _force_kill_background_child(child)
         with suppress(subprocess.TimeoutExpired):
             child.wait(timeout=SERVE_STOP_FORCE_TIMEOUT_SEC)
+        return "forced"
 
 
 def _kill_windows_process_tree(pid: int) -> None:

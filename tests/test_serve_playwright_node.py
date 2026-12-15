@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import shutil
@@ -342,17 +343,20 @@ module.exports = {
 
 
 @_REQUIRES_NODE
-def test_launch_playwright_server_rejects_unexpected_ws_endpoint(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fail_close", [False, True])
+def test_launch_playwright_server_rejects_unexpected_ws_endpoint(
+    tmp_path: Path, fail_close: bool
+) -> None:
     stub_js = """
 const EventEmitter = require("node:events");
 module.exports = {
   firefox: {
-    async launchServer() {
+    async launchServer({ failClose }) {
       const emitter = new EventEmitter();
       return Object.assign(emitter, {
         wsEndpoint: () => "ws://127.0.0.1:9999/wrong",
         process: () => ({ pid: 12345, exitCode: null, signalCode: null }),
-        close: async () => {},
+        close: async () => { if (failClose) process.exit(0); },
         kill: async () => {},
       });
     },
@@ -361,14 +365,20 @@ module.exports = {
 """
     core_entry = _create_fake_playwright_core(tmp_path / "wrong-ws-pw", index_js=stub_js)
 
+    err = io.StringIO()
     with pytest.raises(PlaywrightNodeError, match="Unexpected WebSocket endpoint"):
         launch_playwright_server(
             node_executable=resolve_node_executable(),
             playwright_core_entry=core_entry,
             port=19404,
-            launch_options={},
+            launch_options={"failClose": fail_close},
             timeout_sec=10.0,
+            stderr=err,
         )
+    if fail_close:
+        assert "Warning: Could not confirm browser exit." in err.getvalue()
+    else:
+        assert err.getvalue() == ""
 
 
 @_REQUIRES_NODE
@@ -404,6 +414,58 @@ module.exports = {
         assert outcome == "closed"
     finally:
         handle.close()
+
+
+@_REQUIRES_NODE
+@pytest.mark.parametrize("close_result", ["success", "failure", "no acknowledgement"])
+def test_interrupted_browser_launch_waits_for_close_and_warns_only_if_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_result: str
+) -> None:
+    marker = tmp_path / "closed"
+    stub = f"""
+const fs = require("node:fs");
+exports.firefox = {{
+  launchServer() {{
+    process.stdout.write('__STEALTHSERP_SERVE__:{{"type":"launching"}}\\n');
+    return new Promise(resolve => process.stdin.once("end", () => resolve({{
+      async close() {{
+        fs.writeFileSync({json.dumps(str(marker))}, "closed");
+        const result = {json.dumps(close_result)};
+        if (result === "no acknowledgement") process.exit(0);
+        if (result === "failure") throw new Error("close failed");
+      }},
+      async kill() {{ throw new Error("kill failed"); }}
+    }})));
+  }}
+}};
+"""
+    entry = _create_fake_playwright_core(tmp_path / "pw", index_js=stub)
+    stop = threading.Event()
+    await_ready = node_module._await_ready_event
+
+    def interrupt_launch(**kwargs):
+        assert kwargs["events"].get(timeout=3) == {"type": "launching"}
+        stop.set()
+        return await_ready(**kwargs)
+
+    monkeypatch.setattr(node_module, "_await_ready_event", interrupt_launch)
+    err = io.StringIO()
+    with pytest.raises(PlaywrightLaunchInterruptedError):
+        launch_playwright_server(
+            node_executable=resolve_node_executable(),
+            playwright_core_entry=entry,
+            port=9379,
+            launch_options={},
+            timeout_sec=5,
+            stop_event=stop,
+            stderr=err,
+        )
+    assert marker.exists()
+    if close_result == "success":
+        assert err.getvalue() == ""
+    else:
+        assert "Warning:" in err.getvalue()
+        assert "browser" in err.getvalue()
 
 
 @_REQUIRES_NODE
@@ -566,6 +628,36 @@ def test_startup_deadline_covers_blocked_node_steps(
                 launch_options={},
                 timeout_sec=0.1,
             )
+    finally:
+        release.set()
+    assert cleaned.wait(1)
+
+
+def test_interrupted_spawn_warns_when_cleanup_wait_expires_and_discards_late_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(node_module, "_RESOURCE_CLEANUP_TIMEOUT_SEC", 0.05)
+    stop = threading.Event()
+    release = threading.Event()
+    cleaned = threading.Event()
+    warned = threading.Event()
+
+    def spawn() -> object:
+        stop.set()
+        assert release.wait(2)
+        return object()
+
+    try:
+        with pytest.raises(PlaywrightLaunchInterruptedError):
+            run_launch_step(
+                spawn,
+                deadline=node_module.time.monotonic() + 5,
+                stop_event=stop,
+                discard=lambda _: cleaned.set(),
+                on_unconfirmed=warned.set,
+            )
+        assert warned.is_set()
+        assert not cleaned.is_set()
     finally:
         release.set()
     assert cleaned.wait(1)
