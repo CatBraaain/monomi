@@ -147,7 +147,7 @@ class BrowserSession:
         return await self._browser.new_context()
 
     async def close(self) -> list[str]:
-        warnings, cancelled = await _finish_before_cancelling(self._close_resources())
+        warnings, cancelled = await finish_before_cancelling(self._close_resources())
         if cancelled is not None:
             _warn_cleanup(warnings)
             raise cancelled
@@ -207,7 +207,7 @@ class BrowserSession:
                 stderr_to_devnull=self._xvfb_log_file is None,
                 startup_timeout_sec=xvfb_timeout_sec,
             )
-            self._xvfb, cancelled = await _finish_before_cancelling(starting)
+            self._xvfb, cancelled = await finish_before_cancelling(starting)
             if cancelled is not None:
                 raise cancelled
             virtual_display = self._xvfb.display
@@ -235,7 +235,7 @@ class BrowserSession:
         attach_context_defaults(self._browser, spoofs_window_dimensions(launch_opts))
 
 
-async def _finish_before_cancelling[T](
+async def finish_before_cancelling[T](
     work: Coroutine[Any, Any, T],
 ) -> tuple[T, asyncio.CancelledError | None]:
     task = asyncio.create_task(work)

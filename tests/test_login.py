@@ -954,6 +954,37 @@ async def test_run_login_twitter_linux_preserves_state_and_warns_when_cleanup_in
     assert "Failed to stop Xvfb" in err_output
 
 
+async def test_cancelling_after_xvfb_start_stops_display_before_login_exits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure_temp_paths(monkeypatch, tmp_path)
+    xvfb = _make_xvfb()
+    recorded = _install_linux_fakes(
+        monkeypatch,
+        xvfb=xvfb,
+        x11vnc_process=FakePopen(pid=8001),
+        browser=FakeBrowser(FakeContext()),
+    )
+    to_thread = asyncio.to_thread
+
+    async def interrupt_after_worker(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        result = await to_thread(func, *args, **kwargs)
+        if result is xvfb:
+            # Deliver cancellation after the worker returns but before login gets the display.
+            login_task.cancel()
+            await asyncio.sleep(0)
+        return result
+
+    monkeypatch.setattr(asyncio, "to_thread", interrupt_after_worker)
+    login_task = asyncio.create_task(run_login_twitter(platform="linux"))
+    with pytest.raises(asyncio.CancelledError):
+        await login_task
+
+    assert recorded["xvfb_stop_calls"] == [xvfb]
+    assert recorded["x11vnc_popen_calls"] == []
+
+
 @pytest.mark.parametrize(
     ("sig", "expected_exit_code"),
     [

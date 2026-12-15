@@ -30,7 +30,7 @@ from stealthserp.browser.camoufox import (
     build_launch_options,
     ensure_camoufox_installed,
 )
-from stealthserp.browser.session import is_browser_disconnect_error
+from stealthserp.browser.session import finish_before_cancelling, is_browser_disconnect_error
 from stealthserp.browser.xvfb import (
     XvfbError,
     XvfbProcess,
@@ -238,8 +238,11 @@ async def _run_linux_login(resources: _LoginResources, err_stream: TextIO) -> Pa
 
     browser_started_at = time.monotonic()
     xvfb_timeout_sec = min(_XVFB_STARTUP_TIMEOUT_SEC, BROWSER_LAUNCH_TIMEOUT_SEC)
-    xvfb = await _start_xvfb_async(log_path, xvfb_timeout_sec)
+    starting = _start_xvfb_async(log_path, xvfb_timeout_sec)
+    xvfb, cancelled = await finish_before_cancelling(starting)
     resources.xvfb = xvfb
+    if cancelled is not None:
+        raise cancelled
 
     xvfb_elapsed_sec = time.monotonic() - browser_started_at
     x11vnc = await _start_x11vnc_async(
@@ -438,41 +441,15 @@ async def _install_camoufox() -> str | None:
 
 
 async def _start_xvfb_async(log_path: Path, startup_timeout_sec: float) -> XvfbProcess:
-    aborted = threading.Event()
     try:
         return await asyncio.to_thread(
-            _start_xvfb_guarded,
-            aborted,
-            log_path,
-            startup_timeout_sec,
+            start_xvfb,
+            log_file=log_path,
+            stderr_to_devnull=False,
+            startup_timeout_sec=startup_timeout_sec,
         )
-    except asyncio.CancelledError:
-        aborted.set()
-        raise
-    except XvfbError as exc:
-        aborted.set()
-        raise LoginTwitterError(f"Failed to start Xvfb: {exc}") from exc
     except Exception as exc:
-        aborted.set()
         raise LoginTwitterError(f"Failed to start Xvfb: {exc}") from exc
-
-
-def _start_xvfb_guarded(
-    aborted: threading.Event,
-    log_path: Path,
-    startup_timeout_sec: float,
-) -> XvfbProcess:
-    if aborted.is_set():
-        raise XvfbError("Xvfb startup aborted")
-    xvfb = start_xvfb(
-        log_file=log_path,
-        stderr_to_devnull=False,
-        startup_timeout_sec=startup_timeout_sec,
-    )
-    if aborted.is_set():
-        stop_xvfb(xvfb)
-        raise XvfbError("Xvfb startup aborted")
-    return xvfb
 
 
 async def _start_x11vnc_async(
