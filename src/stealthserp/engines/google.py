@@ -2,11 +2,15 @@
 # (https://github.com/karust/openserp) at commit 0f9eefd2691b47e5e77a8251aa8256b36ce869b2.
 # openserp is Copyright (c) 2023 Rustem Kamalov and is distributed under the MIT License.
 
+import asyncio
 import re
+from dataclasses import replace
+from typing import Any
 from urllib.parse import SplitResult, urlencode, urlunsplit
 
 import soupsieve
 from bs4 import BeautifulSoup, Tag
+from playwright.async_api import Error as PlaywrightError
 
 from stealthserp.engines.common import (
     SearchResult,
@@ -20,20 +24,25 @@ from stealthserp.engines.common import (
     parse_url,
 )
 
-_PRIMARY_RESULTS_SELECTOR = "div.tF2Cxc:not(:has(div.tF2Cxc))"
+_WEB_ROW_SELECTOR = "div.tF2Cxc:not(:has(div.tF2Cxc))"
+_VIDEO_ROW_SELECTOR = "div.PmEWq"
+_ORGANIC_ROW_SELECTOR = f"{_WEB_ROW_SELECTOR}, {_VIDEO_ROW_SELECTOR}"
 _BROAD_RESULTS_SELECTOR = "div[data-hveid][data-ved]"
 _BROAD_ROW_LINKED_TITLE_SELECTOR = "div[data-hveid][data-ved] a h3"
 _AD_SELECTOR = "div[data-text-ad], [data-text-ad]"
 _TITLE_SELECTOR = "h3"
 _DESC_PRIMARY_SELECTOR = "div[data-sncf='1'] div"
-_DESC_FALLBACK_SELECTOR = "div.VwiC3b"
+_DESC_FALLBACK_SELECTORS = ("div.ITZIwc", "div.VwiC3b")
 _NO_RESULTS_SELECTOR = "#botstuff, #topstuff, .mnr-c"
 _RESULT_STATS_SELECTOR = "div#result-stats"
 
 GOOGLE_READY_SELECTORS: tuple[str, ...] = (
-    _PRIMARY_RESULTS_SELECTOR,
+    _WEB_ROW_SELECTOR,
     _BROAD_ROW_LINKED_TITLE_SELECTOR,
 )
+
+OPAQUE_LINK_REQUEST_TIMEOUT_MS = 15_000
+OPAQUE_LINK_RETRY_DELAY_SEC = 6.0
 
 _GOOGLE_GL_BY_LANG: dict[str, str] = {
     "en": "us",
@@ -85,8 +94,11 @@ def parse_google_html(html: str, search_url: str) -> list[SearchResult]:
     if _is_no_results_document(soup):
         return []
 
-    primary_rows = soup.select(_PRIMARY_RESULTS_SELECTOR)
-    rows = primary_rows if primary_rows else soup.select(_BROAD_RESULTS_SELECTOR)
+    web_rows = soup.select(_WEB_ROW_SELECTOR)
+    if web_rows:
+        rows = soup.select(_ORGANIC_ROW_SELECTOR)
+    else:
+        rows = soup.select(_BROAD_RESULTS_SELECTOR)
 
     results: list[SearchResult] = []
     for row in rows:
@@ -122,6 +134,40 @@ def parse_google_html(html: str, search_url: str) -> list[SearchResult]:
     return deduplicate_and_limit(results)
 
 
+def is_opaque_google_redirect(url: str) -> bool:
+    parsed = parse_url(url)
+    if parsed is None or not _is_google_result_redirect(url, parsed):
+        return False
+    return _unwrap_google_redirect_target(parsed) is None
+
+
+async def resolve_google_result_urls(
+    context: Any, results: list[SearchResult]
+) -> list[SearchResult]:
+    resolved_urls: dict[int, str] = {}
+    opaque_links = [
+        (index, result.url)
+        for index, result in enumerate(results)
+        if is_opaque_google_redirect(result.url)
+    ]
+
+    for index, url in opaque_links:
+        location = await _fetch_redirect_location(context, url)
+        if location is None:
+            await asyncio.sleep(OPAQUE_LINK_RETRY_DELAY_SEC)
+            location = await _fetch_redirect_location(context, url)
+            if location is None:
+                break
+        resolved_urls[index] = location
+
+    if not resolved_urls:
+        return results
+    return [
+        replace(result, url=resolved_urls.get(index, result.url))
+        for index, result in enumerate(results)
+    ]
+
+
 def _is_no_results_document(soup: BeautifulSoup) -> bool:
     stats_text = "".join(tag.get_text() for tag in soup.select(_RESULT_STATS_SELECTOR)).lower()
     if _ZERO_RESULTS_RE.search(stats_text) is not None:
@@ -137,9 +183,10 @@ def _extract_description(row: Tag, title_tag: Tag) -> str:
     if primary is not None:
         return primary.get_text()
 
-    fallback = row.select(_DESC_FALLBACK_SELECTOR)
-    if fallback:
-        return "".join(tag.get_text() for tag in fallback)
+    for fallback_selector in _DESC_FALLBACK_SELECTORS:
+        fallback = row.select(fallback_selector)
+        if fallback:
+            return "".join(tag.get_text() for tag in fallback)
 
     title_parent = title_tag.parent
     if isinstance(title_parent, Tag) and title_parent.name == "a":
@@ -208,6 +255,17 @@ def _unwrap_google_redirect_target(parsed: SplitResult) -> str | None:
         if _is_http_absolute_url(candidate):
             return candidate
     return None
+
+
+async def _fetch_redirect_location(context: Any, url: str) -> str | None:
+    try:
+        response = await context.request.get(
+            url, max_redirects=0, timeout=OPAQUE_LINK_REQUEST_TIMEOUT_MS
+        )
+    except (PlaywrightError, TimeoutError, OSError):
+        return None
+    location = str(response.headers.get("location", "")).strip()
+    return location if _is_http_absolute_url(location) else None
 
 
 def _is_http_absolute_url(candidate: str) -> bool:

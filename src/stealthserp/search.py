@@ -20,7 +20,7 @@ from stealthserp.browser.session import (
 )
 from stealthserp.detect import is_search_challenge
 from stealthserp.engines.common import EngineName, SearchResult, deduplicate_and_limit
-from stealthserp.engines.registry import ENGINE_ORDER, EngineSpec, get_engine
+from stealthserp.engines.registry import ENGINE_ORDER, EngineSpec, ResolveUrls, get_engine
 from stealthserp.signals import check_deadline
 
 PAGE_OPEN_TIMEOUT_MS = 30_000
@@ -196,15 +196,43 @@ async def _run_search_attempt(
         except _PAGE_OPERATION_ERRORS as exc:
             return _open_failure(exc)
 
-        return await _wait_for_results(
+        outcome = await _wait_for_results(
             page=page,
             engine=engine,
             started_at=attempt_started_at,
             challenge_checker=challenge_checker,
         )
+        if outcome.kind != "success" or engine.resolve_urls is None:
+            return outcome
+        return await _resolve_result_urls(
+            context, engine.resolve_urls, outcome, started_at=attempt_started_at
+        )
     finally:
         if context is not None:
             await _close_context_safely(context)
+
+
+async def _resolve_result_urls(
+    context: Any,
+    resolve_urls: ResolveUrls,
+    success: _AttemptSuccess,
+    *,
+    started_at: float,
+) -> _AttemptOutcome:
+    try:
+        results = await resolve_urls(context, success.results)
+    except Exception as exc:  # noqa: BLE001
+        message = _single_line(str(exc)).strip() or type(exc).__name__
+        print(f"Warning: failed to resolve result URLs: {message}", file=sys.stderr)
+        return success
+
+    return _AttemptSuccess(
+        kind="success", results=deduplicate_and_limit(results), took_ms=_elapsed_ms(started_at)
+    )
+
+
+def _elapsed_ms(started_at: float) -> int:
+    return max(0, round((time.monotonic() - started_at) * _MS_PER_SEC))
 
 
 async def _wait_for_results(
@@ -302,7 +330,7 @@ def _parse_snapshot(
     if not parsed:
         return _AttemptFailure(kind="failure", reason="no results", retryable=False)
 
-    took_ms = max(0, round((time.monotonic() - started_at) * _MS_PER_SEC))
+    took_ms = _elapsed_ms(started_at)
     return _AttemptSuccess(kind="success", results=parsed, took_ms=took_ms)
 
 

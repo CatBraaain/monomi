@@ -57,7 +57,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 - 段: 1つの backend の中で順に試す取得方法の各段階（例: `reddit` の RSS・embed・oEmbed）。1つの backend が 1つの取得方法だけのとき、段は 1つである
 - 経路: `fetch` で、URL のパターンに対応して試行する backend の列。「経路の選択」で定める
 - Camoufox 経路: `camoufox` backend による取得。Camoufox でページを描き、trafilatura で本文を取り出す
-- 試行: `search` では 1つの engine について、`fetch` では 1つの backend について、結果を得るまでの一連の処理。Camoufox を使う試行は、新しいブラウザコンテキストでページを開き、解析までを行う
+- 試行: `search` では 1つの engine について、`fetch` では 1つの backend について、結果を得るまでの一連の処理。Camoufox を使う試行は、新しいブラウザコンテキストでページを開き、解析と、Google の `search` では結果 URL の解決までを行う
 - challenge / captcha ページ: 「challenge / captcha の検出」の条件に一致するページ
 - ws エンドポイント: `serve` が公開する Playwright server の接続先 URL
 - VNC の接続先: Linux の `login twitter` が起動する `x11vnc` の接続先。`127.0.0.1:5900`
@@ -97,6 +97,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 | ブラウザ（仮想ディスプレイを含む）の起動（Camoufox 本体の導入を除く） | 60秒 |
 | 検索ページ・取得対象ページの open（`DOMContentLoaded` まで） | 30秒 |
 | 検索結果または challenge / captcha の出現待ち | 5秒（250ms 間隔で検査） |
+| `search` の Google の opaque なリンクの解決（各 HTTP 要求） | 15秒 |
 | `fetch` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
 | `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、StackExchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
@@ -159,7 +160,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | 検索 URL の組立に失敗した | 検索実行 | 再試行せず、失敗理由を `error: <メッセージ>` として次の engine へ進む。`fallbacks` には失敗した試行として含める |
 | 試行する engine が無くなった | 実行 | `Search failed: <engine>: <失敗理由>; <engine>: <失敗理由>` の形の 1行を stderr へ出力し、終了コード 1 で終わる。失敗理由は engine ごとに最後の試行のものを、試行順に並べる |
 
-1回の試行は、検索 URL を開き（`DOMContentLoaded` まで）、結果のコンテナ要素（openserp の各 engine の parser が結果として採用する要素、またはその要素に含まれる link 内の title の要素）または challenge / captcha ページが出るまで待つ。待ちが終わった時点で challenge / captcha の判定を先に行い、一致すれば parser に渡さずに challenge / captcha として扱う。一致しなければ、その時点の HTML を parser に渡す。
+1回の試行は、検索 URL を開き（`DOMContentLoaded` まで）、結果のコンテナ要素（「検索ページと結果の取り出し」の各 engine の結果行、またはその行に含まれる link 内の title の要素）または challenge / captcha ページが出るまで待つ。待ちが終わった時点で challenge / captcha の判定を先に行い、一致すれば parser に渡さずに challenge / captcha として扱う。一致しなければ、その時点の HTML を parser に渡す。Google の試行では、parser が返した結果の URL のうち opaque なリンクを、ブラウザコンテキストを閉じる前に「Google の URL」の規定で解決する。解決できなかったリンクは、その URL のまま結果に出す。リンクごとの HTTP 要求の失敗は解決できなかったものとして扱い、それ以外の例外で解決の処理が中断したときは、その旨を stderr の警告として出力し、例外の時点までの結果（未解決のリンクを含む）で続行する。
 
 ### 検索ページと結果の取り出し
 
@@ -168,11 +169,12 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | 項目 | 規定 |
 | --- | --- |
 | 移植する範囲 | organic の結果の parser と検索 URL の組立。openserp の features（answer box・AI summary など）の parser は移植しない |
+| Google の結果行 | openserp が採用する `div.tF2Cxc` の行と、video の結果の行（`div.PmEWq`）を採用し、ページ上の順序で出力する。video の行の `snippet` は行内の `div.ITZIwc` のテキストにする。`div.tF2Cxc` の行が 1件も無いときは、`div.PmEWq` の行も採用せず、openserp と同じ `data-hveid` と `data-ved` を持つ `div` を採用する |
 | 広告 | 結果に含めない |
 | 出力する件数 | 上位 10件 |
 | `rank` | 出力順に 1 から振る |
-| 重複 | URL が同じ結果は、最初の 1件だけを出力する |
-| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する |
+| 重複 | URL が同じ結果は、最初の 1件だけを出力する。Google は opaque なリンクの解決後に判定する |
+| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求し、`Location` header の `http:` または `https:` の URL を取り出す。`Location` にその URL が無いとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。繰り返しても取り出せなければ、そのリンクと残りの opaque なリンクは要求せずに、URL をそのまま出力する |
 | Bing の URL | `ck/a` へのリダイレクトなら、`u` パラメータの先頭 `a1` を除いた部分を base64（URL-safe・padding なし）でデコードした URL にする |
 | DuckDuckGo の URL | `duckduckgo.com/l/?uddg=<url>` のリダイレクトなら、URL デコードした `<url>` にする |
 | 結果のフィールド | `rank`、`title`、`url`、`snippet`。`snippet` は openserp の `description` に当たる |

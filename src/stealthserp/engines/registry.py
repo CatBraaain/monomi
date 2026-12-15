@@ -1,12 +1,20 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from stealthserp.engines.bing import BING_READY_SELECTORS, build_bing_url, parse_bing_html
 from stealthserp.engines.common import EngineName, SearchResult
 from stealthserp.engines.duck import DUCK_READY_SELECTORS, build_duck_url, parse_duck_html
-from stealthserp.engines.google import GOOGLE_READY_SELECTORS, build_google_url, parse_google_html
+from stealthserp.engines.google import (
+    GOOGLE_READY_SELECTORS,
+    build_google_url,
+    parse_google_html,
+    resolve_google_result_urls,
+)
 
 ENGINE_ORDER: tuple[EngineName, ...] = ("google", "duck", "bing")
+
+ResolveUrls = Callable[[Any, list[SearchResult]], Awaitable[list[SearchResult]]]
 
 
 @dataclass(frozen=True)
@@ -15,6 +23,7 @@ class EngineSpec:
     ready_selectors: tuple[str, ...]
     build_url: Callable[[str, str | None], str]
     parse_html: Callable[[str, str], list[SearchResult]]
+    resolve_urls: ResolveUrls | None = None
 
 
 _ENGINES: dict[EngineName, EngineSpec] = {
@@ -23,6 +32,7 @@ _ENGINES: dict[EngineName, EngineSpec] = {
         ready_selectors=GOOGLE_READY_SELECTORS,
         build_url=build_google_url,
         parse_html=parse_google_html,
+        resolve_urls=resolve_google_result_urls,
     ),
     "duck": EngineSpec(
         name="duck",

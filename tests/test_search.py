@@ -115,6 +115,35 @@ class FakePage:
         return self._html
 
 
+class FakeResponse:
+    def __init__(self, location: str | None) -> None:
+        self.headers = {"location": location} if location is not None else {}
+
+
+class FakeRequest:
+    def __init__(
+        self,
+        outcomes: dict[str, list[FakeResponse | Exception]],
+        *,
+        events: list[str] | None = None,
+    ) -> None:
+        self.outcomes = outcomes
+        self.calls: list[str] = []
+        self.on_get: Callable[[], None] | None = None
+        self._events = events
+
+    async def get(self, url: str, **kwargs: Any) -> FakeResponse:
+        self.calls.append(url)
+        if self._events is not None:
+            self._events.append("get")
+        if self.on_get is not None:
+            self.on_get()
+        outcome = self.outcomes[url].pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
 class FakeContext:
     def __init__(
         self,
@@ -122,8 +151,12 @@ class FakeContext:
         *,
         new_page_error: Exception | None = None,
         close_error: Exception | None = None,
+        request: FakeRequest | None = None,
+        events: list[str] | None = None,
     ) -> None:
         self.page = page
+        self.request = request
+        self._events = events
         self._new_page_error = new_page_error
         self._close_error = close_error
         self.close_calls = 0
@@ -135,6 +168,8 @@ class FakeContext:
 
     async def close(self) -> None:
         self.close_calls += 1
+        if self._events is not None:
+            self._events.append("close")
         if self._close_error is not None:
             raise self._close_error
 
@@ -1163,3 +1198,116 @@ async def test_execute_search_deduplicates_and_limits_results_from_custom_parser
     assert [item.rank for item in response.results] == list(range(1, 11))
     assert response.results[0].title == "First"
     assert response.results[9].url == "https://dup.test/9"
+
+
+GOOGLE_OPAQUE_RESULT_HTML = (
+    '<div class="tF2Cxc" data-hveid="1" data-ved="2">'
+    '<a href="/goto?url=CAESa&gsessionid=g"><h3>Opaque A</h3></a>'
+    '<div class="VwiC3b">Snippet A</div></div>'
+    '<div class="tF2Cxc" data-hveid="3" data-ved="4">'
+    '<a href="/goto?url=CAESb&gsessionid=g"><h3>Opaque B</h3></a>'
+    '<div class="VwiC3b">Snippet B</div></div>'
+)
+OPAQUE_A = "https://www.google.com/goto?url=CAESa&gsessionid=g"
+OPAQUE_B = "https://www.google.com/goto?url=CAESb&gsessionid=g"
+
+
+async def test_execute_search_resolves_google_opaque_links_through_context_request_before_closing() -> (
+    None
+):
+    events: list[str] = []
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse("https://target.test/a")],
+            OPAQUE_B: [FakeResponse("https://target.test/b")],
+        },
+        events=events,
+    )
+    context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=request, events=events)
+
+    response = await execute_search(FakeSession(context), QUERY, engine="google")
+
+    assert [(item.rank, item.url) for item in response.results] == [
+        (1, "https://target.test/a"),
+        (2, "https://target.test/b"),
+    ]
+    assert events == ["get", "get", "close"]
+
+
+async def test_execute_search_keeps_remaining_opaque_links_when_a_retry_stays_unavailable(
+    clock: PollClock,
+) -> None:
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse(None), FakeResponse(None)],
+            OPAQUE_B: [FakeResponse("https://target.test/b")],
+        }
+    )
+    context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=request)
+
+    response = await execute_search(FakeSession(context), QUERY, engine="google")
+
+    assert [(item.rank, item.url) for item in response.results] == [(1, OPAQUE_A), (2, OPAQUE_B)]
+    assert request.calls == [OPAQUE_A, OPAQUE_A]
+
+
+async def test_execute_search_deduplicates_results_resolved_to_the_same_url() -> None:
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse("https://target.test/same")],
+            OPAQUE_B: [FakeResponse("https://target.test/same")],
+        }
+    )
+    context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=request)
+
+    response = await execute_search(FakeSession(context), QUERY, engine="google")
+
+    assert [(item.rank, item.url) for item in response.results] == [(1, "https://target.test/same")]
+
+
+async def test_took_ms_includes_result_url_resolution(clock: PollClock) -> None:
+    def slow_get() -> None:
+        clock.now += 0.5
+
+    request = FakeRequest({OPAQUE_A: [FakeResponse("https://target.test/a")]})
+    request.on_get = slow_get
+    context = FakeContext(
+        FakePage(html=f'<div class="tF2Cxc"><a href="{OPAQUE_A}"><h3>A</h3></a></div>'),
+        request=request,
+    )
+
+    response = await execute_search(FakeSession(context), QUERY, engine="google")
+
+    assert format_search_json(response)["tookMs"] == 500
+
+
+async def test_execute_search_warns_and_keeps_results_when_result_url_resolution_raises(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = get_engine("google")
+
+    async def failing_resolve(context: Any, results: list[SearchResult]) -> list[SearchResult]:
+        raise RuntimeError("request context\nclosed")
+
+    monkeypatch.setattr(
+        search_module, "get_engine", lambda _: replace(spec, resolve_urls=failing_resolve)
+    )
+    context = FakeContext(FakePage(html=GOOGLE_OPAQUE_RESULT_HTML), request=FakeRequest({}))
+
+    response = await execute_search(FakeSession(context), QUERY, engine="google")
+
+    assert [item.url for item in response.results] == [OPAQUE_A, OPAQUE_B]
+    assert (
+        capsys.readouterr().err
+        == "Warning: failed to resolve result URLs: request context closed\n"
+    )
+
+
+async def test_execute_search_does_not_use_context_request_for_engines_without_resolver() -> None:
+    request = FakeRequest({})
+    context = FakeContext(FakePage(html=DUCK_RESULT_HTML), request=request)
+
+    response = await execute_search(FakeSession(context), QUERY, engine="duck")
+
+    assert [item.url for item in response.results] == ["https://example.test/duck"]
+    assert request.calls == []

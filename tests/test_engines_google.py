@@ -1,12 +1,19 @@
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
+from stealthserp.engines import google as google_module
 from stealthserp.engines.common import SearchResult
 from stealthserp.engines.google import (
     GOOGLE_READY_SELECTORS,
+    OPAQUE_LINK_REQUEST_TIMEOUT_MS,
     build_google_url,
+    is_opaque_google_redirect,
     parse_google_html,
+    resolve_google_result_urls,
 )
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "google"
@@ -409,3 +416,202 @@ def test_build_google_url_preserves_spaces_around_language() -> None:
 def test_build_google_url_rejects_empty_query() -> None:
     with pytest.raises(ValueError, match="empty query"):
         build_google_url("")
+
+
+def test_parse_google_html_adopts_video_rows_between_web_rows_in_page_order() -> None:
+    results = parse_google_html(_load_fixture("video-rows.html"), PAGE_URL)
+
+    assert [(item.rank, item.title) for item in results] == [
+        (1, "Unlock the Power of Python's Asyncio: 7 Proven Tips for ..."),
+        (2, "Python asyncio: Complete Guide to Asynchronous ..."),
+        (3, "𝗔𝘀𝘆𝗻𝗰𝗶𝗼, 𝗔𝘄𝗮𝗶𝘁, 𝗘𝘃𝗲𝗻𝘁 𝗟𝗼𝗼𝗽"),
+        (4, "https://docs.python.org/3.7/library/asyncio.html"),
+    ]
+    assert results[2].snippet == (
+        "Comments ; Python Tutorial: AsyncIO - Complete Guide to Asynchronous Programming "
+        "with Animations. Corey Schafer · 218K views ; Python Asynchronous\xa0..."
+    )
+
+
+def test_parse_google_html_does_not_adopt_video_rows_when_no_web_rows_exist() -> None:
+    html = """
+      <div data-hveid="1">
+        <div class="PmEWq wHYlTd Ww4FFb vt6azd" data-hveid="2">
+          <a href="/goto?url=CAESvideo"><h3>Video only</h3></a>
+          <div class="ITZIwc">Video description.</div>
+        </div>
+      </div>
+      <div data-hveid="3" data-ved="3"><a href="https://broad.test/one"><h3>Broad row</h3></a></div>
+    """
+
+    results = parse_google_html(html, PAGE_URL)
+
+    assert [item.title for item in results] == ["Broad row"]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.google.com/goto?url=CAESopaque&gsessionid=x", True),
+        ("https://www.google.com/url?sa=t&url=CAESopaque&usg=y", True),
+        ("https://www.google.com/goto?url=https%3A%2F%2Ftarget.test%2F", False),
+        ("https://www.google.com/url?q=https://target.test/", False),
+        ("https://www.google.com/search?q=opaque", False),
+        ("https://example.test/goto?url=CAESopaque", False),
+        ("https://target.test/page", False),
+    ],
+)
+def test_is_opaque_google_redirect_detects_google_redirects_without_absolute_target(
+    url: str, expected: bool
+) -> None:
+    assert is_opaque_google_redirect(url) is expected, f"url={url!r}"
+
+
+class FakeResponse:
+    def __init__(self, location: str | None) -> None:
+        self.headers = {"location": location} if location is not None else {}
+
+
+class FakeRequest:
+    def __init__(self, outcomes: dict[str, list[FakeResponse | Exception]]) -> None:
+        self.outcomes = outcomes
+        self.calls: list[dict[str, Any]] = []
+
+    async def get(self, url: str, **kwargs: Any) -> FakeResponse:
+        self.calls.append({"url": url, **kwargs})
+        outcome = self.outcomes[url].pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+class FakeContext:
+    def __init__(self, request: FakeRequest) -> None:
+        self.request = request
+
+
+def _result(rank: int, url: str) -> SearchResult:
+    return SearchResult(rank=rank, title=f"Result {rank}", url=url, snippet="")
+
+
+OPAQUE_A = "https://www.google.com/goto?url=CAESa&gsessionid=g"
+OPAQUE_B = "https://www.google.com/goto?url=CAESb&gsessionid=g"
+DIRECT = "https://target.test/direct"
+
+
+async def test_resolve_google_result_urls_replaces_opaque_links_with_redirect_location() -> None:
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse("https://target.test/a")],
+            OPAQUE_B: [FakeResponse("https://target.test/b")],
+        }
+    )
+    results = [_result(1, OPAQUE_A), _result(2, DIRECT), _result(3, OPAQUE_B)]
+
+    resolved = await resolve_google_result_urls(FakeContext(request), results)
+
+    assert [(item.rank, item.url) for item in resolved] == [
+        (1, "https://target.test/a"),
+        (2, DIRECT),
+        (3, "https://target.test/b"),
+    ]
+    assert [call["url"] for call in request.calls] == [OPAQUE_A, OPAQUE_B]
+
+
+async def test_resolve_google_result_urls_requests_links_without_following_redirects() -> None:
+    request = FakeRequest({OPAQUE_A: [FakeResponse("https://target.test/a")]})
+
+    await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+
+    assert request.calls == [
+        {"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS}
+    ]
+
+
+async def test_resolve_google_result_urls_waits_the_specified_delay_before_retrying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(google_module, "asyncio", SimpleNamespace(sleep=record_sleep))
+    request = FakeRequest({OPAQUE_A: [FakeResponse(None), FakeResponse("https://target.test/a")]})
+
+    await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+
+    assert sleeps == [6.0]
+
+
+async def test_resolve_google_result_urls_skips_requests_when_no_link_is_opaque() -> None:
+    request = FakeRequest({})
+    results = [_result(1, DIRECT), _result(2, "https://www.google.com/url?q=https://target.test/")]
+
+    resolved = await resolve_google_result_urls(FakeContext(request), results)
+
+    assert resolved == results
+    assert request.calls == []
+
+
+async def test_resolve_google_result_urls_retries_once_after_delay_when_location_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest({OPAQUE_A: [FakeResponse(None), FakeResponse("https://target.test/a")]})
+
+    resolved = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+
+    assert [item.url for item in resolved] == ["https://target.test/a"]
+    assert len(request.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "second_response",
+    [
+        pytest.param(FakeResponse(None), id="no-location"),
+        pytest.param(FakeResponse("/relative/path"), id="relative-location"),
+        pytest.param(FakeResponse("javascript:alert(1)"), id="javascript-location"),
+    ],
+)
+async def test_resolve_google_result_urls_keeps_link_url_and_stops_when_retry_lacks_http_location(
+    second_response: FakeResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest(
+        {
+            OPAQUE_A: [FakeResponse(None), second_response],
+            OPAQUE_B: [FakeResponse("https://target.test/b")],
+        }
+    )
+
+    resolved = await resolve_google_result_urls(
+        FakeContext(request), [_result(1, OPAQUE_A), _result(2, OPAQUE_B)]
+    )
+
+    assert [item.url for item in resolved] == [OPAQUE_A, OPAQUE_B]
+    assert (
+        request.calls
+        == [{"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS}] * 2
+    )
+
+
+async def test_resolve_google_result_urls_treats_request_errors_as_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest(
+        {OPAQUE_A: [PlaywrightError("Timeout 15000ms exceeded"), PlaywrightError("boom")]}
+    )
+
+    resolved = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+
+    assert [item.url for item in resolved] == [OPAQUE_A]
+    assert len(request.calls) == 2
+
+
+async def test_resolve_google_result_urls_propagates_errors_other_than_request_failures() -> None:
+    request = FakeRequest({OPAQUE_A: [RuntimeError("bug")]})
+
+    with pytest.raises(RuntimeError, match="bug"):
+        await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
