@@ -15,22 +15,24 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Literal, TextIO
 
-from camoufox.utils import attach_context_defaults, spoofs_window_dimensions
-from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
+from playwright.async_api import Browser, BrowserContext
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthserp.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     PAGE_OPEN_TIMEOUT_SEC,
-    build_launch_options,
     ensure_camoufox_installed,
 )
-from stealthserp.browser.session import finish_before_cancelling, is_browser_disconnect_error
+from stealthserp.browser.session import (
+    BrowserRuntime,
+    finish_before_cancelling,
+    is_browser_disconnect_error,
+)
 from stealthserp.browser.xvfb import (
     XvfbError,
     XvfbProcess,
@@ -61,9 +63,6 @@ _X11VNC_TERM_TIMEOUT_SEC = 5.0
 _X11VNC_KILL_TIMEOUT_SEC = 2.0
 _SOCKET_PROBE_TIMEOUT_SEC = 0.5
 _CONTEXT_CLOSE_TIMEOUT_SEC = 5.0
-_BROWSER_CLOSE_TIMEOUT_SEC = 35.0
-_PLAYWRIGHT_STOP_TIMEOUT_SEC = 10.0
-_MIN_LAUNCH_TIMEOUT_SEC = 0.001
 _MS_PER_SEC = 1000.0
 _PROC_ROOT = Path("/proc")
 _STAT_PPID_INDEX = 1
@@ -136,8 +135,7 @@ class _X11vncProcess:
 @dataclass
 class _LoginResources:
     context: BrowserContext | None = None
-    browser: Browser | None = None
-    playwright: Playwright | None = None
+    runtime: BrowserRuntime = field(default_factory=BrowserRuntime)
     x11vnc: _X11vncProcess | None = None
     xvfb: XvfbProcess | None = None
     state_path: Path | None = None
@@ -297,9 +295,9 @@ async def _run_desktop_login(resources: _LoginResources, err_stream: TextIO) -> 
 
 
 def _require_browser(resources: _LoginResources) -> Browser:
-    if resources.browser is None:
+    if resources.runtime.browser is None:
         raise LoginTwitterError("Browser failed to start.")
-    return resources.browser
+    return resources.runtime.browser
 
 
 async def _wait_for_and_save_cookies(
@@ -611,11 +609,12 @@ async def _launch_browser_into_resources(
 ) -> None:
     try:
         await asyncio.wait_for(
-            _launch_camoufox_browser(
-                resources=resources,
+            resources.runtime.launch(
+                headless=False,
                 executable_path=executable_path,
                 virtual_display=virtual_display,
-                timeout_sec=timeout_sec,
+                deadline=time.monotonic() + timeout_sec,
+                register_browser="after_defaults",
             ),
             timeout=timeout_sec,
         )
@@ -629,38 +628,6 @@ async def _launch_browser_into_resources(
         raise
     except Exception as exc:
         raise LoginTwitterError(f"Failed to launch browser: {exc}") from exc
-
-
-async def _launch_camoufox_browser(
-    *,
-    resources: _LoginResources,
-    executable_path: str | None,
-    virtual_display: str | None,
-    timeout_sec: float,
-) -> None:
-    deadline = time.monotonic() + timeout_sec
-    launch_opts = await asyncio.to_thread(
-        build_launch_options,
-        headless=False,
-        virtual_display=virtual_display,
-        executable_path=executable_path,
-    )
-
-    playwright = await async_playwright().start()
-    resources.playwright = playwright
-
-    remaining_sec = max(_MIN_LAUNCH_TIMEOUT_SEC, deadline - time.monotonic())
-    launch_kwargs: dict[str, Any] = {
-        **launch_opts,
-        "handle_sigint": False,
-        "handle_sigterm": False,
-        "handle_sighup": False,
-        "timeout": remaining_sec * _MS_PER_SEC,
-    }
-    browser = await playwright.firefox.launch(**launch_kwargs)
-    # Avoid Juggler viewport deadlock on 2nd page (https://github.com/daijro/camoufox/issues/666).
-    attach_context_defaults(browser, spoofs_window_dimensions(launch_opts))
-    resources.browser = browser
 
 
 async def _open_login_page(browser: Browser) -> BrowserContext:
@@ -804,39 +771,29 @@ def _has_auth_token(cookies: Mapping[str, str]) -> bool:
 
 async def _cleanup_resources(resources: _LoginResources) -> list[str]:
     context = resources.context
-    browser = resources.browser
-    playwright = resources.playwright
+    runtime = resources.runtime
     x11vnc = resources.x11vnc
     xvfb = resources.xvfb
     state_path = resources.state_path
     state_written = resources.state_written
 
     resources.context = None
-    resources.browser = None
-    resources.playwright = None
+    resources.runtime = BrowserRuntime()
     resources.x11vnc = None
     resources.xvfb = None
     resources.state_written = False
 
     warnings: list[str] = []
-    all_stopped = True
-
     if context is not None:
         context_warning = await _close_context_safely(context)
         if context_warning is not None:
             warnings.append(context_warning)
 
-    if browser is not None:
-        browser_warning = await _close_browser(browser)
-        if browser_warning is not None:
-            all_stopped = False
-            warnings.append(browser_warning)
-
-    if playwright is not None:
-        playwright_warning = await _stop_playwright(playwright)
-        if playwright_warning is not None:
-            all_stopped = False
-            warnings.append(playwright_warning)
+    browser_warnings = await runtime.close(
+        cleanup_errors=_CLEANUP_ERRORS, disconnect_warnings="suppress"
+    )
+    all_stopped = not browser_warnings
+    warnings.extend(browser_warnings)
 
     if x11vnc is not None:
         x11vnc_warning = await _stop_x11vnc_async(x11vnc)
@@ -875,29 +832,6 @@ async def _close_context_safely(context: BrowserContext) -> str | None:
         if is_browser_disconnect_error(exc):
             return None
         return f"Failed to close browser context: {_single_line(str(exc))}"
-
-
-async def _close_browser(browser: Browser) -> str | None:
-    was_connected = browser.is_connected()
-    try:
-        await asyncio.wait_for(browser.close(), timeout=_BROWSER_CLOSE_TIMEOUT_SEC)
-        return None
-    except TimeoutError:
-        return f"Failed to close browser: timed out after {_BROWSER_CLOSE_TIMEOUT_SEC:g}s"
-    except _CLEANUP_ERRORS as exc:
-        if not was_connected or is_browser_disconnect_error(exc):
-            return None
-        return f"Failed to close browser: {_single_line(str(exc))}"
-
-
-async def _stop_playwright(playwright: Playwright) -> str | None:
-    try:
-        await asyncio.wait_for(playwright.stop(), timeout=_PLAYWRIGHT_STOP_TIMEOUT_SEC)
-        return None
-    except TimeoutError:
-        return f"Failed to stop Playwright: timed out after {_PLAYWRIGHT_STOP_TIMEOUT_SEC:g}s"
-    except _CLEANUP_ERRORS as exc:
-        return f"Failed to stop Playwright: {_single_line(str(exc))}"
 
 
 async def _stop_x11vnc_async(x11vnc: _X11vncProcess) -> str | None:

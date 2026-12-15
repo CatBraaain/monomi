@@ -19,6 +19,7 @@ from unittest.mock import Mock
 import pytest
 
 from stealthserp import login as login_module
+from stealthserp.browser import session as session_module
 from stealthserp.browser.xvfb import XvfbProcess
 from stealthserp.login import (
     LOGIN_POLL_INTERVAL_SEC,
@@ -297,9 +298,9 @@ def _install_linux_fakes(
     monkeypatch.setattr(login_module.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(login_module.subprocess, "run", fake_run)
     monkeypatch.setattr(login_module, "_can_bind_tcp", lambda host, port: not x11vnc_ready)
-    monkeypatch.setattr(login_module, "build_launch_options", fake_build_launch_options)
+    monkeypatch.setattr(session_module, "build_launch_options", fake_build_launch_options)
     monkeypatch.setattr(
-        login_module,
+        session_module,
         "async_playwright",
         lambda: FakePlaywrightStarter(fake_pw),
     )
@@ -1056,7 +1057,7 @@ async def test_run_login_twitter_desktop_skips_xvfb_x11vnc_state_and_log(
 
     monkeypatch.setattr(login_module, "ensure_camoufox_installed", lambda: "/Applications/Camoufox")
     monkeypatch.setattr(
-        login_module,
+        session_module,
         "build_launch_options",
         lambda **kwargs: (
             build_calls.append(kwargs),
@@ -1064,7 +1065,7 @@ async def test_run_login_twitter_desktop_skips_xvfb_x11vnc_state_and_log(
         )[1],
     )
     monkeypatch.setattr(
-        login_module,
+        session_module,
         "async_playwright",
         lambda: FakePlaywrightStarter(fake_pw),
     )
@@ -1216,12 +1217,12 @@ async def test_run_login_twitter_desktop_warns_when_browser_close_fails(
 
     monkeypatch.setattr(login_module, "ensure_camoufox_installed", lambda: None)
     monkeypatch.setattr(
-        login_module,
+        session_module,
         "build_launch_options",
         lambda **_kwargs: {"headless": False},
     )
     monkeypatch.setattr(
-        login_module,
+        session_module,
         "async_playwright",
         lambda: FakePlaywrightStarter(fake_pw),
     )
