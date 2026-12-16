@@ -5,7 +5,7 @@ stealthserp is a CLI that searches the web and fetches page content with [Camouf
 - `search`: Output search results from Google, DuckDuckGo, and Bing as Markdown or JSON.
 - `fetch`: Output the main content of a page as Markdown. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
 - `login twitter`: Log in to X by hand in a browser and save the cookies. `fetch` uses the saved cookies for X.
-- `display`: Open and close the screen sharing of the login browser (Linux only).
+- `display`: Open and close the screen sharing of the login browser and the `serve` browser (Linux only).
 - `serve`: Start a local Playwright server that tools such as `playwright-cli` can connect to.
 - `mcp`: Start an MCP server over stdio that provides `search` and `fetch` to MCP clients.
 
@@ -133,6 +133,10 @@ Use `--port <port>` to choose another port. Pass the same port when you stop the
 The server starts with the `playwright-core` installed with `playwright-cli` in `PATH`. If stealthserp cannot find it, pass the package root of the client's `playwright-core` with `--playwright-core <path>`.
 
 The state file (`serve-<port>.json`) and the log file of servers started with `serve start` (`serve-<port>.log`) are stored in the `stealthserp` directory under the OS default state directory. On Linux, stealthserp uses `$XDG_STATE_HOME/stealthserp` if `XDG_STATE_HOME` is an absolute path, or `~/.local/state/stealthserp` otherwise. `serve start` prints the log file path to stderr. In the foreground, server logs go directly to stderr.
+
+`serve` starts with the screen private. To operate the browser by hand, pause the Playwright client and run `stealthserp display show`. Then connect a VNC client to `127.0.0.1:5900`. When you are done, run `stealthserp display hide`. The browser keeps its pages and the Playwright connection, so the client can resume in the same session. For the `serve` screen, `display hide` stops `x11vnc`. If the server stops while the screen is shared, stealthserp disconnects the VNC clients and ends the sharing.
+
+`display` shares a screen only when exactly one of `login twitter` and `serve` uses a virtual display. If there is no candidate, there is more than one, or stealthserp cannot verify the target, `display` fails and shares nothing.
 
 ### Connect with playwright-cli
 
