@@ -1,30 +1,31 @@
-# This file ports shared search-engine parsing helpers from openserp
-# (https://github.com/karust/openserp) at commit 0f9eefd2691b47e5e77a8251aa8256b36ce869b2.
-# openserp is Copyright (c) 2023 Rustem Kamalov and is distributed under the MIT License.
-
+import base64
 import re
 from collections.abc import Sequence
-from dataclasses import InitVar, dataclass, replace
+from dataclasses import dataclass, replace
 from typing import Literal
-from urllib.parse import SplitResult, parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import SplitResult, parse_qs, unquote, unquote_to_bytes, urljoin, urlsplit
 
 import idna
-from bs4 import Tag
+from bs4.element import Tag
 
-from stealthweb.engines.icann_tlds import ICANN_TLDS
-
+ResultType = Literal["organic", "video"]
 EngineName = Literal["google", "duckduckgo", "bing"]
 
 DEFAULT_RESULT_LIMIT = 10
-BING_PLAYER_PATH = "/videos/riverview/relatedvideo"
-BING_CLICK_PATH = "/ck/a"
-GOOGLE_REDIRECT_PARAMS = ("url", "q", "adurl")
+DISPLAY_URL_MAX_BYTES = 60
 
-_GOOGLE_HOST_RE = re.compile(
-    r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*google\.(?:com|cat|[a-z]{2}|(?:co|com)\.[a-z]{2})$"
+_WHITESPACE_RE = re.compile(r"\s+")
+_HOSTNAME_RE = re.compile(
+    r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
 )
-_MAX_DISPLAY_URL_BYTES = 60
-_BRAND_DOMAINS = {
+_TRAILING_PORT_RE = re.compile(r":\d+$")
+_PERCENT_ESCAPE_RE = re.compile(r"(?:%[0-9A-Fa-f]{2}|[^%])*")
+_DISPLAY_URL_SEPARATOR = "›"
+_DISPLAY_URL_JOINER = " › "
+_SITE_NAME_LABEL_SEPARATOR = "·"
+_DISPLAY_URL_ELLIPSIS = "…"
+_DISPLAY_URL_TRUNCATE_BYTES = DISPLAY_URL_MAX_BYTES - 1
+_KNOWN_SITE_DOMAINS = {
     "reddit": "reddit.com",
     "youtube": "youtube.com",
     "linkedin": "linkedin.com",
@@ -40,226 +41,335 @@ _BRAND_DOMAINS = {
     "amazon": "amazon.com",
     "stack overflow": "stackoverflow.com",
 }
+_GOOGLE_HOST_PREFIXES = ("google.", "www.google.")
+_GOOGLE_REDIRECT_PATHS = ("/url", "/goto", "/aclk", "/pagead/aclk")
+GOOGLE_REDIRECT_PARAMS = ("url", "q", "adurl")
+_DUCK_HOST = "duckduckgo.com"
+_DUCK_REDIRECT_PATH = "/l"
+_BING_HOST = "bing.com"
+_BING_ORIGIN = "https://www.bing.com/"
+_BING_CLICK_PATH = "/ck/a"
+_BING_CLICK_TOKEN_PREFIX = "a1"
+_BING_PLAYER_PATH_PREFIX = "/videos/riverview"
+_BASE64_BLOCK_SIZE = 4
+_GOOGLE = "google"
+_DUCK = "duck"
+_BING = "bing"
+_HTTP_SCHEMES = ("http", "https")
+_URL_START = ("http://", "https://", "//")
 
-_MALFORMED_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
-_HTTP_SCHEMES = frozenset({"http", "https"})
+
+def normalize_whitespace(text: str) -> str:
+    return _WHITESPACE_RE.sub(" ", text).strip()
+
+
+def normalize_lang(lang: str | None) -> str | None:
+    return lang.lower() if lang is not None else None
+
+
+def first_text(element: Tag, selector: str) -> str:
+    match = element.select_one(selector)
+    return normalize_whitespace(match.get_text()) if match is not None else ""
 
 
 @dataclass(frozen=True)
 class SearchResult:
     rank: int
-    title: str
-    url: str
+    title: str = ""
+    url: str = ""
     snippet: str = ""
-    type: Literal["organic", "video"] | None = "organic"
+    type: ResultType | None = "organic"
     display_url: str | None = None
-    cite: InitVar[str] = ""
-    source_name: InitVar[str] = ""
-    original_href: InitVar[str] = ""
 
-    def __post_init__(self, cite: str, source_name: str, original_href: str) -> None:
-        if self.display_url is not None:
-            return
-        display = _result_display_url(original_href or self.url, cite, source_name)
-        object.__setattr__(self, "display_url", display)
+    def __post_init__(self) -> None:
+        if self.display_url is None:
+            object.__setattr__(self, "display_url", format_display_url(self.url))
 
 
 @dataclass(frozen=True)
 class ResultUrlResolution:
     results: list[SearchResult]
-    warning: str | None
-
-
-def normalize_whitespace(text: str) -> str:
-    return " ".join(text.split())
-
-
-def normalize_lang(lang: str | None) -> str | None:
-    if lang is None:
-        return None
-    return lang.lower()
+    warning: str | None = None
 
 
 def deduplicate_and_limit(
-    results: Sequence[SearchResult],
-    limit: int = DEFAULT_RESULT_LIMIT,
+    results: Sequence[SearchResult], limit: int = DEFAULT_RESULT_LIMIT
 ) -> list[SearchResult]:
     if limit <= 0:
         return []
-
     seen_urls: set[str] = set()
-    deduplicated: list[SearchResult] = []
+    unique: list[SearchResult] = []
     for item in results:
         if item.url in seen_urls:
             continue
         seen_urls.add(item.url)
-        deduplicated.append(replace(item, rank=len(deduplicated) + 1))
-        if len(deduplicated) >= limit:
+        unique.append(item)
+        if len(unique) >= limit:
             break
-    return deduplicated
+    return [replace(item, rank=rank) for rank, item in enumerate(unique, start=1)]
 
 
-def is_google_host(hostname: str) -> bool:
-    return _GOOGLE_HOST_RE.match(hostname) is not None
-
-
-def is_bing_host(hostname: str) -> bool:
-    host = hostname.lower().removesuffix(".")
-    return host == "bing.com" or host.endswith(".bing.com")
-
-
-def _result_display_url(href: str, cite: str, source_name: str) -> str:
-    link = _split_url(href)
-    if link is None:
-        return _attribution_display_url(cite, source_name)
-    if not _is_google_wrapper(link):
-        if not link.scheme and not cite:
-            return ""
-        return _usable_display_url(link) or _attribution_display_url(cite, source_name)
-
-    query = parse_qs(link.query, keep_blank_values=True)
-    for key in GOOGLE_REDIRECT_PARAMS:
-        targets = query.get(key)
-        if not targets:
-            continue
-        candidate = parse_url(targets[0].strip())
-        if candidate is None or _is_google_wrapper(candidate):
-            continue
-        if display := _usable_display_url(candidate):
-            return display
-    return _attribution_display_url(cite, source_name)
-
-
-def _usable_display_url(parsed: SplitResult) -> str:
-    if not is_http_scheme(parsed.scheme) or not has_valid_hostname(parsed):
-        return ""
-    host = parsed.hostname or ""
-    path = decode_url_path(parsed.path)
-    if path is None:
-        return ""
-    if is_bing_host(host) and path in {BING_CLICK_PATH, BING_PLAYER_PATH}:
-        return ""
-    return _build_display_url(host.removeprefix("www."), path)
-
-
-def _is_google_wrapper(parsed: SplitResult) -> bool:
-    host = (parsed.hostname or "").removesuffix(".")
-    google_path = (decode_url_path(parsed.path) or "").lower().removesuffix("/")
-    if host in {"googleadservices.com", "www.googleadservices.com"}:
-        return google_path == "/pagead/aclk"
-    if google_path not in {"/url", "/goto", "/aclk", "/pagead/aclk"}:
-        return False
-    if not host:
-        return True
-    # Unlike openserp (core/wrapped_url.go:137), we match only some multi-label suffixes.
-    label, _, suffix = host.removeprefix("www.").partition(".")
-    if label != "google":
-        return False
-    if "." not in suffix:
-        return suffix in ICANN_TLDS
-    return re.fullmatch(r"(?:co|com)\.[a-z]{2}", suffix) is not None
-
-
-def _build_display_url(domain: str, path: str) -> str:
-    parts = [part for part in path.split("/") if part]
-    if not parts:
-        return domain
-    breadcrumb = " › ".join([domain, *parts])
-    encoded = breadcrumb.encode("utf-8")
-    if len(encoded) > _MAX_DISPLAY_URL_BYTES:
-        return encoded[: _MAX_DISPLAY_URL_BYTES - 1].decode("utf-8", errors="ignore") + "…"
-    return breadcrumb
-
-
-def _attribution_display_url(cite: str, source_name: str) -> str:
-    head, separator, tail = normalize_whitespace(cite).partition("›")
-    cite_domain = _attribution_domain(head.partition(" ")[0])
-    domain = cite_domain or _source_domain(source_name)
-    if not domain:
-        return ""
-    if separator:
-        crumbs = [part.strip() for part in tail.split("›") if part.strip()]
-        return " › ".join([domain, *crumbs])
-    if not cite_domain:
-        return domain
-    parsed = parse_url(_attribution_url(head))
-    return _build_display_url(domain, unquote(parsed.path)) if parsed else domain
-
-
-def _source_domain(source_name: str) -> str:
-    name = normalize_whitespace(source_name.partition("·")[0]).lower()
-    if "." in name and " " not in name and "/" not in name:
-        return _attribution_domain(name)
-    return _BRAND_DOMAINS.get(name, "")
-
-
-def _attribution_url(text: str) -> str:
-    if "://" in text:
-        return text
-    return "https://" + text.removeprefix("//")
-
-
-def _attribution_domain(text: str) -> str:
-    parsed = parse_url(_attribution_url(text))
-    if not parsed or not parsed.hostname or parsed.username is not None:
-        return ""
-    if not is_http_scheme(parsed.scheme) or decode_url_path(parsed.path) is None:
-        return ""
-    try:
-        host = idna.encode(parsed.hostname, uts46=True).decode("ascii").removesuffix(".")
-    except idna.IDNAError:
-        return ""
-    if "." not in host or host.rsplit(".", 1)[1] not in ICANN_TLDS:
-        return ""
-    return host.removeprefix("www.")
-
-
-def decode_url_path(pathname: str) -> str | None:
-    if _MALFORMED_PERCENT_RE.search(pathname) is not None:
+def decode_url_path(path: str) -> str | None:
+    if not _PERCENT_ESCAPE_RE.fullmatch(path):
         return None
     try:
-        return unquote(pathname, encoding="utf-8", errors="strict")
+        return unquote_to_bytes(path).decode("utf-8")
     except UnicodeDecodeError:
         return None
 
 
-def parse_url(href: str, base: str | None = None) -> SplitResult | None:
-    parsed = _split_url(href, base)
-    return parsed if parsed and parsed.scheme else None
-
-
-def _split_url(href: str, base: str | None = None) -> SplitResult | None:
+def split_url(url: str) -> SplitResult | None:
     try:
-        target = urljoin(base, href) if base is not None else href
-        parsed = urlsplit(target)
-        _ = parsed.port
+        parts = urlsplit(url)
+        _ = parts.port
     except ValueError:
         return None
-    return parsed
+    return parts
 
 
-def is_http_scheme(scheme: str) -> bool:
-    return scheme.lower() in _HTTP_SCHEMES
-
-
-def has_valid_hostname(parsed: SplitResult) -> bool:
-    hostname = parsed.hostname
-    if not hostname:
-        return False
-    return not any(char.isspace() for char in hostname)
-
-
-def first_query_param(query_string: str, name: str) -> str | None:
-    values = parse_qs(query_string, keep_blank_values=True).get(name)
-    if not values:
+def join_url(base: str, url: str) -> str | None:
+    try:
+        return urljoin(base, url)
+    except ValueError:
         return None
-    return values[0]
 
 
-def get_tag_attr(tag: Tag, attr_name: str) -> str:
-    value = tag.get(attr_name)
-    if value is None:
+def is_absolute_http_url(url: str) -> bool:
+    parts = split_url(url)
+    if parts is None or parts.scheme not in _HTTP_SCHEMES:
+        return False
+    hostname = parts.hostname or ""
+    return bool(hostname) and not any(char.isspace() for char in hostname)
+
+
+def url_host(url: str) -> str:
+    parts = split_url(url)
+    return (parts.hostname or "").rstrip(".") if parts is not None else ""
+
+
+def normalized_path(url: str) -> str | None:
+    parts = split_url(url)
+    return _decoded_path(parts) if parts is not None else None
+
+
+def is_google_host(host: str) -> bool:
+    return host.rstrip(".").startswith(_GOOGLE_HOST_PREFIXES)
+
+
+def is_duck_host(host: str) -> bool:
+    host = host.rstrip(".")
+    return host == _DUCK_HOST or host.endswith(f".{_DUCK_HOST}")
+
+
+def is_bing_host(host: str) -> bool:
+    host = host.rstrip(".")
+    return host == _BING_HOST or host.endswith(f".{_BING_HOST}")
+
+
+def is_search_redirect(url: str) -> bool:
+    parts = split_url(url)
+    return parts is not None and _redirect_kind(parts) is not None
+
+
+def redirect_target(url: str) -> str | None:
+    parts = split_url(url)
+    if parts is None:
+        return None
+    kind = _redirect_kind(parts)
+    if kind == _GOOGLE:
+        candidates = _query_values(parts.query, GOOGLE_REDIRECT_PARAMS)
+    elif kind == _DUCK:
+        candidates = _query_values(parts.query, ("uddg",))
+    elif kind == _BING:
+        target = _bing_click_target(parts.query)
+        candidates = [target] if target else []
+    else:
+        return None
+    return next((candidate for candidate in candidates if is_display_destination(candidate)), None)
+
+
+def query_values(url: str, keys: tuple[str, ...]) -> list[str]:
+    parts = split_url(url)
+    return _query_values(parts.query, keys) if parts is not None else []
+
+
+def bing_click_target(url: str) -> str | None:
+    parts = split_url(url)
+    if parts is None or _redirect_kind(parts) != _BING:
+        return None
+    return _bing_click_target(parts.query) or None
+
+
+def is_display_destination(url: str) -> bool:
+    parts = split_url(url)
+    if parts is None or not _is_http_destination(parts) or _redirect_kind(parts) is not None:
+        return False
+    path = _decoded_path(parts)
+    return not (
+        is_bing_host(parts.hostname or "")
+        and path is not None
+        and path.startswith(_BING_PLAYER_PATH_PREFIX)
+    )
+
+
+def format_display_url(url: str) -> str:
+    parts = split_url(url)
+    if parts is None or not _is_http_destination(parts):
         return ""
-    if isinstance(value, str):
-        return value
-    return " ".join(value)
+    host = _display_host(parts.hostname or "")
+    if not host:
+        return ""
+    segments = [host, *_display_path_segments(parts.path)]
+    return _truncate_display_url(
+        _DISPLAY_URL_JOINER.join(segment for segment in segments if segment)
+    )
+
+
+def display_url_for_href(href: str, page_url: str, *, cite: str = "", site_name: str = "") -> str:
+    resolved = join_url(page_url, href)
+    if resolved is None:
+        return ""
+    if is_search_redirect(resolved):
+        target = redirect_target(resolved)
+        if target is not None:
+            return format_display_url(target)
+        return _display_url_from_labels(cite, site_name)
+    if not is_absolute_http_url(href):
+        return _display_url_from_labels(cite, site_name) if cite else ""
+    if is_display_destination(href):
+        return format_display_url(href)
+    return _display_url_from_labels(cite, site_name)
+
+
+def _redirect_kind(parts: SplitResult) -> str | None:
+    path = _decoded_path(parts)
+    if path is None:
+        return None
+    host = (parts.hostname or "").rstrip(".")
+    if is_google_host(host) and path in _GOOGLE_REDIRECT_PATHS:
+        return _GOOGLE
+    if is_duck_host(host) and path == _DUCK_REDIRECT_PATH:
+        return _DUCK
+    if is_bing_host(host) and path == _BING_CLICK_PATH:
+        return _BING
+    return None
+
+
+def _decoded_path(parts: SplitResult) -> str | None:
+    decoded = decode_url_path(parts.path)
+    return decoded.lower().rstrip("/") if decoded is not None else None
+
+
+def _query_values(query: str, keys: tuple[str, ...]) -> list[str]:
+    params = parse_qs(query)
+    return [params[key][0] for key in keys if key in params]
+
+
+def _bing_click_target(query: str) -> str:
+    values = _query_values(query, ("u",))
+    if not values or not values[0].startswith(_BING_CLICK_TOKEN_PREFIX):
+        return ""
+    token = values[0][len(_BING_CLICK_TOKEN_PREFIX) :].rstrip("=")
+    if not token:
+        return ""
+    token += "=" * (-len(token) % _BASE64_BLOCK_SIZE)
+    try:
+        decoded = base64.b64decode(token, altchars=b"-_", validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    if not (decoded.startswith("/") or is_absolute_http_url(decoded)):
+        return ""
+    return join_url(_BING_ORIGIN, decoded) or ""
+
+
+def _display_url_from_labels(cite: str, site_name: str) -> str:
+    if cite:
+        display = _cite_display_url(cite, site_name)
+        if display:
+            return display
+    return _site_name_display_url(site_name)
+
+
+def _cite_display_url(cite: str, site_name: str) -> str:
+    if _DISPLAY_URL_SEPARATOR in cite:
+        items = [normalize_whitespace(item) for item in cite.split(_DISPLAY_URL_SEPARATOR)]
+        domain = _label_domain(items[0]) or _site_name_display_url(site_name)
+        if not domain:
+            return ""
+        return _DISPLAY_URL_JOINER.join([domain, *[item for item in items[1:] if item]])
+    parts = _label_url_parts(cite)
+    if parts is not None:
+        return format_display_url(parts.geturl())
+    return _display_host(cite)
+
+
+def _site_name_display_url(site_name: str) -> str:
+    if not site_name:
+        return ""
+    label = normalize_whitespace(site_name.split(_SITE_NAME_LABEL_SEPARATOR)[0])
+    known_domain = _KNOWN_SITE_DOMAINS.get(label.lower(), "")
+    return known_domain or _display_host(label)
+
+
+def _label_domain(label: str) -> str:
+    parts = _label_url_parts(label)
+    if parts is not None and _is_http_destination(parts):
+        return _display_host(parts.hostname or "")
+    return _display_host(label)
+
+
+def _label_url_parts(label: str) -> SplitResult | None:
+    if label.lower().startswith(_URL_START):
+        return split_url(_with_scheme(label))
+    if not any(separator in label for separator in "/?#"):
+        return None
+    return split_url(f"https://{label}")
+
+
+def _display_host(label: str) -> str:
+    host = _ascii_host(label.strip("[]").lower())
+    if host.count(":") > 1:
+        return host
+    host = _TRAILING_PORT_RE.sub("", host.rstrip("."))
+    if not _HOSTNAME_RE.fullmatch(host):
+        return ""
+    return host.removeprefix("www.")
+
+
+def _ascii_host(host: str) -> str:
+    if host.isascii():
+        return host
+    try:
+        return idna.encode(host, uts46=True).decode("ascii")
+    except UnicodeError:
+        return host
+
+
+def _with_scheme(url: str) -> str:
+    if url.startswith("//"):
+        return f"https:{url}"
+    return url
+
+
+def _display_path_segments(path: str) -> list[str]:
+    return [segment for part in path.split("/") for segment in unquote(part).split("/") if segment]
+
+
+def _truncate_display_url(display: str) -> str:
+    encoded = display.encode("utf-8")
+    if len(encoded) <= DISPLAY_URL_MAX_BYTES:
+        return display
+    return (
+        encoded[:_DISPLAY_URL_TRUNCATE_BYTES].decode("utf-8", errors="ignore")
+        + _DISPLAY_URL_ELLIPSIS
+    )
+
+
+def _is_http_destination(parts: SplitResult) -> bool:
+    return (
+        parts.scheme in _HTTP_SCHEMES
+        and parts.hostname is not None
+        and parts.username is None
+        and parts.password is None
+        and _display_host(parts.hostname) != ""
+    )

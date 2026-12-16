@@ -42,8 +42,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - 常駐ブラウザの停止・再起動は、実行中の検索・取得がブラウザを使い終わるまで待つ
 - `login twitter` と MCP サーバーはそれぞれ専用のブラウザを所有し、自身の終了時に閉じる
 - ページ本文の抽出は Python の `trafilatura` を使う
-- 検索結果の解析は、openserp（MIT）の実装を移植した内蔵 parser で行う。対象は Google・DuckDuckGo・Bing の 3 engine で、organic の結果（タイトル・URL・スニペット）の取り出しに限る
-- openserp は MIT ライセンスであり、移植した部分には元の著作権表示を残す
+- 検索結果の解析は、独自実装の内蔵 parser で行う。対象は Google・DuckDuckGo・Bing の 3 engine で、organic の結果（タイトル・URL・スニペット）の取り出しに限る
 - サイト別の取得の対象は、動画は YouTube、SNS は X のみとする
 - X のログインは利用者がブラウザで手動で行う。CLI は認証情報を受け取らない
 - `login twitter` と `serve` の画面共有は Linux 専用とし、VNC 接続はループバックに限定する。共有対象を一意に特定できないときは、画面を公開しない

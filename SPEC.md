@@ -27,7 +27,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 | 項目 | 方式 |
 | --- | --- |
-| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthweb` で実行できる。wheel と sdist の両方に `LICENSE` と `THIRD_PARTY_LICENSES.md` を同梱する |
+| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthweb` で実行できる。wheel と sdist の両方に `LICENSE` を同梱する |
 | CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。stealthweb 自身のヘルプの表示には読み込まない |
 | 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、利用者による server の事前起動を必要としない |
 | ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
@@ -35,7 +35,6 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
 | Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
 | Playwright | `serve`、`search`、`fetch`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`serve` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
-| SERP parser | openserp は `karust/openserp` の commit `0f9eefd2691b47e5e77a8251aa8256b36ce869b2` とする。その Google・DuckDuckGo・Bing の parser を Python に移植する。移植したソースファイルには openserp の著作権表示を残す |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
 | 画面共有 | Linux で `Xvfb` と `x11vnc` を使う。`x11vnc` は localhost の 5900 番ポートだけで待ち受ける |
 | MCP | 公式の Python MCP SDK（パッケージ `mcp`）を使う。transport はローカルの stdio とする。検索と取得は CLI の `search` / `fetch` と同じ処理を共有する |
@@ -57,6 +56,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
 ## 用語
 
 - engine: 検索ページの種類。`google`（Google）、`duckduckgo`（DuckDuckGo）、`bing`（Bing）の 3つ
+- parser: 検索ページの HTML から結果を取り出す処理
 - backend: `fetch` の取得方法の種別。`reddit`、`stackoverflow`、`youtube`、`fxtwitter`、`twifork`、`github`、`hackernews`、`wikipedia`、`arxiv`、`rss`、`camoufox` の 11つ
 - 段: 1つの backend の中で順に試す取得方法の各段階（例: `reddit` の RSS・embed・oEmbed）。1つの backend が 1つの取得方法だけのとき、段は 1つである
 - 経路: `fetch` で、URL のパターンに対応して試行する backend の列。「経路の選択」で定める
@@ -139,10 +139,10 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 - Cloudflare: HTML が次のいずれかを含む
   - `id="challenge-running"`、`id="challenge-form"`、`id="challenge-stage"`、`id="challenge-error-text"` のいずれか
   - `<title>Just a moment...</title>`
-- Google: URL の path が `/sorry/` で始まる。または HTML が次のいずれかを含む
-  - `form#captcha-form` の要素
-  - `<form action="` で始まり `/sorry/` を含む form 要素
-  - `<body onload="` の属性値に `captcha` を含む body 要素
+- Google: URL の path が `/sorry/` で始まる。または次のいずれかの要素がある
+  - `form#captcha-form`
+  - `form[action*="/sorry/"]`
+  - `body[onload*="captcha"]`
 - DuckDuckGo: 次のいずれかの要素がある。または URL の path に `anomaly`、`captcha`、`challenge` のいずれかを含む。または HTML のテキストに `bots use duckduckgo` を含む
   - `form[action*="anomaly"]`
   - `input[name="challenge"]`
@@ -188,12 +188,12 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 
 ### 検索ページと結果の取り出し
 
-検索 URL の組立と結果の取り出しは、openserp の Google・DuckDuckGo・Bing の実装に従う。openserp の実装に対して、次の点をこの仕様で定める。
+検索 URL の locale の parameter は「`--lang` の対応表」に従う。結果の取り出しは、次の規定による。
 
 | 項目 | 規定 |
 | --- | --- |
-| 移植する範囲 | organic の結果の parser と検索 URL の組立。openserp の features（answer box・AI summary など）の parser は移植しない |
-| Google の結果行 | openserp が採用する `div.tF2Cxc` の行と、video の結果の行（`div.PmEWq`）を採用し、ページ上の順序で出力する。video の行の `snippet` は行内の `div.ITZIwc` のテキストにする。`div.tF2Cxc` の行が 1件も無いときは、`div.PmEWq` の行も採用せず、openserp と同じ `data-hveid` と `data-ved` を持つ `div` を採用する |
+| 結果行 | 全 engine で、organic の結果の行をページ上の順序で採用する。Google では video の結果の行を含め、その `snippet` は行内の説明文にする |
+| Google で organic の結果の行が無いとき | link 付きの title を持つ広告以外の行を採用する |
 | 広告 | 結果に含めない |
 | 出力する件数 | 上位 10件 |
 | `rank` | 出力順に 1 から振る |
@@ -201,12 +201,12 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求する。HTTP 3xx の応答で、`Location` header に `http:` または `https:` の絶対 URL がある場合だけ、その URL を採用する。それ以外の応答を受けたとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。再要求でも URL を取得できなければ、その検索結果内の残りの opaque なリンクは要求せず、未解決のリンクとして扱う |
 | Bing の URL | `ck/a` へのリダイレクトなら、`u` パラメータの先頭 `a1` を除いた部分を base64（URL-safe・padding なし）でデコードした URL にする |
 | DuckDuckGo の URL | `duckduckgo.com/l/?uddg=<url>` のリダイレクトなら、URL デコードした `<url>` にする |
-| 結果のフィールド | `rank`、`title`、`url`、`display_url`、`type`、`snippet`。`snippet` は openserp の `description` に当たる |
-| `type` | Google の `div.PmEWq` の行は `video`、それ以外は `organic` |
+| 結果のフィールド | `rank`、`title`、`url`、`display_url`、`type`、`snippet` |
+| `type` | Google の video の結果の行は `video`、それ以外は `organic` |
 | `display_url` の確定時点 | HTML の解析時に確定する。Google では絶対 URL に補完する前の `href` を使う。リダイレクトでない相対参照で最初の `cite` が無いか空のときは、`display_url` を省略する。Google の opaque なリンクを解決して `url` を置き換えたあとも、重複を除いて `rank` を振り直したあとも、採用した行の `display_url` を維持する。解析時に省略した欄はそのまま省略する |
-| `display_url` 用の URL | 全 engine で、Google の平文リダイレクト（`/url`・`/goto`・`/aclk`・`/pagead/aclk`）なら、`url`・`q`・`adurl` の順で、最初に移動先として使える HTTP / HTTPS の絶対 URL を選ぶ。`google.<suffix>` と `www.google.<suffix>` の `<suffix>` が単一ラベルのときは、ICANN が管理するものだけを Google のドメインとみなす。複数ラベルのときは `co.` または `com.` に英字 2文字が続く場合だけを対象とする。この処理は出力する `url` を変えない |
+| `display_url` 用の URL | 全 engine で、Google のドメイン（`google.<suffix>`、`www.google.<suffix>`）への平文リダイレクト（`/url`・`/goto`・`/aclk`・`/pagead/aclk`）なら、`url`・`q`・`adurl` の順で、最初に移動先として使える HTTP / HTTPS の絶対 URL を選ぶ。この処理は出力する `url` を変えない |
 | `display_url` の形式 | 移動先の HTTP / HTTPS の絶対 URL があるときは、その URL から作る。ホスト名を小文字にし、先頭の `www.` を除く。デコードしたパスの空でない各部分を `›` でつなぎ、ホスト名に続ける（例: `example.com › docs › index`）。パスを含む表示が UTF-8 で 60バイトを超えるときは、59バイト以内の最後の文字境界で切り、`…` を付ける |
-| 移動先の URL が使えないときの `display_url` | `cite` のある通常の相対参照、検索エンジンのリダイレクト、Bing の動画プレーヤーなどでは、結果行の最初の `cite`（Google・Bing）からドメインを取り、取れなければ Google の最初の `span.VuuXrf` のサイト名から求める。どちらも先頭の要素が空でも後続の同種の要素は使わない。ドメインが無ければ省略する。`cite` に `›` があれば、ドメインと後続の空でない項目を `›` でつなぐ。区切りが無ければ `cite` の URL を上記と同じ形式にし、URL が無ければドメインだけを使う |
+| 移動先の URL が使えないときの `display_url` | `cite` のある通常の相対参照、検索エンジンのリダイレクト、Bing の動画プレーヤーなどでは、結果行の最初の `cite`（Google・Bing）からドメインを取り、取れなければ Google の最初のサイト名の要素から求める。どちらも先頭の要素が空でも後続の同種の要素は使わない。ドメインが無ければ省略する。`cite` に `›` があれば、ドメインと後続の空でない項目を `›` でつなぐ。区切りが無ければ `cite` の URL を上記と同じ形式にし、URL が無ければドメインだけを使う |
 
 ### `--lang` の対応表
 

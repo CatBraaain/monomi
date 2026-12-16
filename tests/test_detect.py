@@ -129,13 +129,21 @@ def test_google_challenge_ignores_non_prefix_sorry_urls(url: str) -> None:
         '<form id="captcha-form"></form>',
         '<form method="post" id="captcha-form" action="/index"></form>',
         '<FORM ID="CAPTCHA-FORM"></FORM>',
+        '<form id="captcha&#45;form"></form>',
         '<form action="/sorry/index" method="post"></form>',
         '<FORM ACTION="https://www.google.com/SORRY/index" METHOD="POST"></FORM>',
+        "<form action='/sorry/index'></form>",
+        '<form method="post" action="/sorry/index"></form>',
+        '<form  action="/sorry/index"></form>',
+        '<form action="/"></form><form id="plain" action="/sorry/"></form>',
         "<body onload=\"document.getElementById('captcha').focus()\"></body>",
         '<BODY ONLOAD="solveCAPTCHA()"></BODY>',
+        "<body onload='captcha()'></body>",
+        '<body onload ="captcha()"></body>',
+        '<body class="plain" onload="captcha()"></body>',
     ],
 )
-def test_google_challenge_html_detects_all_markers(html: str) -> None:
+def test_google_challenge_html_detects_captcha_forms_and_captcha_bodies(html: str) -> None:
     assert is_google_challenge_html(html), f"html={html!r}"
     assert is_search_challenge("google", NEUTRAL_URL, html)
     assert is_fetch_challenge(html)
@@ -148,20 +156,14 @@ def test_google_challenge_html_detects_all_markers(html: str) -> None:
         '<p>&lt;form id="captcha-form"&gt;</p>',
         "<script>const tag = '<form id=\"captcha-form\">';</script>",
         "<div data-html='<form id=\"captcha-form\">'></div>",
+        "<div data-html='<form action=\"/sorry/index\"></form>'></div>",
         '<!-- <form id="captcha-form"></form> -->',
         '<form action="/search"><input name="q" value="/sorry/"></form>',
         '<div action="/sorry/index"></div>',
-        '<form method="post" action="/sorry/index"></form>',
-        "<form action='/sorry/index'></form>",
-        '<form  action="/sorry/index"></form>',
         '<form action="/" data-url="/sorry/"></form>',
-        '<form action="/"></form><form id="plain" action="/sorry/"></form>',
         '<!-- <form action="/sorry/index"></form> -->',
         '<div onload="captcha()"></div>',
         '<body class="captcha"></body>',
-        '<body class="plain" onload="captcha()"></body>',
-        "<body onload='captcha()'></body>",
-        '<body onload ="captcha()"></body>',
         '<body onload="start()" class="captcha"></body>',
         "<script>const tag = '<body onload=\"captcha()\">';</script>",
         '<noscript><iframe src="/httpservice/retry/enablejs?sei=abc"></iframe></noscript>',
@@ -195,6 +197,8 @@ def test_duck_anomaly_fixture_is_detected() -> None:
         "<P>BOTS USE DUCKDUCKGO TOO</P>",
         "<p><b>bots</b> use DuckDuckGo too.</p>",
         "<p>bots\n   use\tDuckDuckGo too.</p>",
+        "<p>bots use Duck<b>Duck</b>Go</p>",
+        '<input name="chall&#101;nge">',
     ],
 )
 def test_duck_challenge_detects_html_markers_and_visible_text(html: str) -> None:
@@ -241,6 +245,7 @@ def test_bing_captcha_fixture_is_detected() -> None:
         '<div class="captcha_header"></div>',
         '<div class="outer CAPTCHA inner"></div>',
         '<DIV CLASS="CAPTCHA_HEADER"></DIV>',
+        '<div class="cap&#116;cha"></div>',
     ],
 )
 def test_bing_challenge_detects_captcha_divs(html: str) -> None:

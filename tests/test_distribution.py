@@ -22,7 +22,7 @@ def test_distribution_licenses_and_wheel_startup(
         dependencies = metadata.get_all("Requires-Dist", [])
         assert "camoucat==0.5.12" in dependencies
         assert "playwright==1.62.0" in dependencies
-        for name in ("LICENSE", "THIRD_PARTY_LICENSES.md"):
+        for name in ("LICENSE",):
             expected = (root / name).read_bytes()
             entry = source.extractfile(f"{package}/{name}")
             assert entry is not None and entry.read() == expected

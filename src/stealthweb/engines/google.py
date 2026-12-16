@@ -1,15 +1,10 @@
-# This file ports the Google result parser and search URL builder from openserp
-# (https://github.com/karust/openserp) at commit 0f9eefd2691b47e5e77a8251aa8256b36ce869b2.
-# openserp is Copyright (c) 2023 Rustem Kamalov and is distributed under the MIT License.
-
 import asyncio
-import re
 from dataclasses import replace
 from typing import Any
-from urllib.parse import SplitResult, urlencode, urlunsplit
+from urllib.parse import urlencode
 
-import soupsieve
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup
+from bs4.element import Tag
 from playwright.async_api import Error as PlaywrightError
 
 from stealthweb.engines.common import (
@@ -17,291 +12,258 @@ from stealthweb.engines.common import (
     GOOGLE_REDIRECT_PARAMS,
     ResultUrlResolution,
     SearchResult,
-    decode_url_path,
-    first_query_param,
-    get_tag_attr,
-    has_valid_hostname,
+    display_url_for_href,
+    first_text,
+    is_absolute_http_url,
     is_google_host,
-    is_http_scheme,
+    join_url,
     normalize_lang,
-    parse_url,
+    normalize_whitespace,
+    normalized_path,
+    query_values,
+    split_url,
+    url_host,
 )
 
-_WEB_ROW_SELECTOR = "div.tF2Cxc:not(:has(div.tF2Cxc))"
-_VIDEO_ROW_SELECTOR = "div.PmEWq"
-_ORGANIC_ROW_SELECTOR = f"{_WEB_ROW_SELECTOR}, {_VIDEO_ROW_SELECTOR}"
-_BROAD_RESULTS_SELECTOR = "div[data-hveid][data-ved]"
-_BROAD_ROW_LINKED_TITLE_SELECTOR = "div[data-hveid][data-ved] a h3"
-_AD_SELECTOR = "div[data-text-ad], [data-text-ad]"
-_TITLE_SELECTOR = "h3"
-_DESC_PRIMARY_SELECTOR = "div[data-sncf='1'] div"
-_DESC_FALLBACK_SELECTORS = ("div.ITZIwc", "div.VwiC3b")
-_NO_RESULTS_SELECTOR = "#botstuff, #topstuff, .mnr-c"
-_RESULT_STATS_SELECTOR = "div#result-stats"
-
+GOOGLE_SEARCH_URL = "https://www.google.com/search"
 GOOGLE_READY_SELECTORS: tuple[str, ...] = (
-    _WEB_ROW_SELECTOR,
-    _BROAD_ROW_LINKED_TITLE_SELECTOR,
+    "div.tF2Cxc:not(:has(div.tF2Cxc))",
+    "div.PmEWq",
+    "div[data-hveid][data-ved] a h3",
 )
-
 OPAQUE_LINK_REQUEST_TIMEOUT_MS = 15_000
 OPAQUE_LINK_RETRY_DELAY_SEC = 6.0
 
-_GOOGLE_GL_BY_LANG: dict[str, str] = {
-    "en": "us",
-    "zh": "cn",
-    "pt": "br",
-    "ja": "jp",
-    "ko": "kr",
-}
-
-_ZERO_RESULTS_RE = re.compile(r"\b0 results\b")
-_NO_RESULTS_MARKER = "did not match any documents"
-_URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-_HTTP_ABSOLUTE_URL_RE = re.compile(r"^https?://[^/?#\\]", re.IGNORECASE)
-_GOOGLE_AD_HOSTS = frozenset({"googleadservices.com", "www.googleadservices.com"})
-_GOOGLE_AD_PATHS = frozenset({"/aclk", "/pagead/aclk"})
-_GOOGLE_REDIRECT_PATHS = frozenset({"/url", "/goto"})
+_OPAQUE_LINK_REQUEST_ATTEMPTS = 2
+_REDIRECT_STATUS_MIN = 300
+_REDIRECT_STATUS_MAX = 400
+_GL_BY_LANG = {"en": "us", "zh": "cn", "pt": "br", "ja": "jp", "ko": "kr"}
+_WEB_ROW_SELECTOR = "div.tF2Cxc:not(:has(div.tF2Cxc))"
+_VIDEO_ROW_CLASS = "PmEWq"
+_VIDEO_ROW_SELECTOR = f"div.{_VIDEO_ROW_CLASS}"
+_BROAD_TITLE_SELECTOR = "div[data-hveid][data-ved] a h3"
+_TITLE_LINK_SELECTOR = "a:has(h3)"
+_ORGANIC_SNIPPET_SELECTORS = ("div.VwiC3b", "div[data-sncf='1']", "div.after-title")
+_VIDEO_SNIPPET_SELECTORS = ("div.ITZIwc",)
+_CITE_SELECTOR = "cite"
+_SITE_NAME_SELECTOR = "span.VuuXrf"
+_AD_MARKER_ATTRIBUTE = "data-text-ad"
+_AD_MARKER_SELECTOR = f"[{_AD_MARKER_ATTRIBUTE}]"
+_ROW_LINK_SELECTOR = "a[href]"
+_GOOGLE_REDIRECT_PATHS = ("/url", "/goto")
+_GOOGLE_AD_PATHS = ("/aclk", "/pagead/aclk")
+_AD_CLICK_HOSTS = ("googleadservices.com", "www.googleadservices.com")
+_ORGANIC = "organic"
+_VIDEO = "video"
 
 
 def build_google_url(query: str, lang: str | None = None) -> str:
-    if query == "":
+    if not query:
         raise ValueError("empty query")
-
+    lang_code = normalize_lang(lang)
     params: list[tuple[str, str]] = []
-    normalized_lang = normalize_lang(lang)
-    if normalized_lang is not None:
-        gl = _GOOGLE_GL_BY_LANG.get(normalized_lang)
-        if gl is not None:
-            params.append(("gl", gl))
-        params.append(("hl", normalized_lang))
-
+    if gl := _GL_BY_LANG.get(lang_code or ""):
+        params.append(("gl", gl))
+    if lang_code is not None:
+        params.append(("hl", lang_code))
     params.extend(
-        [
-            ("ie", "UTF-8"),
-            ("oq", query),
-            ("pws", "0"),
-            ("q", query),
-            ("sourceid", "chrome"),
-        ]
+        [("ie", "UTF-8"), ("oq", query), ("pws", "0"), ("q", query), ("sourceid", "chrome")]
     )
-    return f"https://www.google.com/search?{urlencode(params)}"
+    return f"{GOOGLE_SEARCH_URL}?{urlencode(params)}"
 
 
 def parse_google_html(html: str, search_url: str) -> list[SearchResult]:
     soup = BeautifulSoup(html, "html.parser")
-    if _is_no_results_document(soup):
-        return []
-
-    web_rows = soup.select(_WEB_ROW_SELECTOR)
-    if web_rows:
-        rows = soup.select(_ORGANIC_ROW_SELECTOR)
-    else:
-        rows = soup.select(_BROAD_RESULTS_SELECTOR)
-
     results: list[SearchResult] = []
-    for row in rows:
-        title_tag = row.select_one(_TITLE_SELECTOR)
-        if title_tag is None:
+    for row in _result_rows(soup, search_url):
+        result = _parse_row(row, search_url)
+        if result is None:
             continue
-
-        link_tag = title_tag.find_parent("a")
-        href = get_tag_attr(link_tag, "href").strip() if link_tag is not None else ""
-        if href == "" or href == "#":
-            continue
-
-        is_ad = (
-            soupsieve.match(_AD_SELECTOR, row)
-            or row.select_one(_AD_SELECTOR) is not None
-            or _is_google_ad_redirect(href, search_url)
-        )
-        if is_ad:
-            continue
-
-        raw_title = title_tag.get_text()
-        raw_snippet = _extract_description(row, title_tag)
-
-        results.append(
-            SearchResult(
-                rank=len(results) + 1,
-                title=raw_title if raw_title.strip() else "",
-                url=_resolve_result_url(href, search_url),
-                snippet=raw_snippet if raw_snippet.strip() else "",
-                type="video" if soupsieve.match(_VIDEO_ROW_SELECTOR, row) else "organic",
-                original_href=href,
-                cite=_first_text(row, "cite"),
-                source_name=_first_text(row, "span.VuuXrf"),
-            )
-        )
-
-        if len(results) == DEFAULT_RESULT_LIMIT:
+        results.append(result)
+        if len(results) >= DEFAULT_RESULT_LIMIT:
             break
-
-    return results
+    return [replace(item, rank=rank) for rank, item in enumerate(results, start=1)]
 
 
 def is_opaque_google_redirect(url: str) -> bool:
-    parsed = parse_url(url)
-    if parsed is None or not _is_google_result_redirect(url, parsed):
-        return False
-    return _unwrap_google_redirect_target(parsed) is None
+    return (
+        is_absolute_http_url(url) and _is_google_redirect_url(url) and _redirect_target(url) is None
+    )
 
 
 async def resolve_google_result_urls(
     context: Any, results: list[SearchResult]
 ) -> ResultUrlResolution:
-    resolved_urls: dict[int, str] = {}
+    locations: list[str | None] = [None] * len(results)
     warning: str | None = None
-    opaque_indexes = [
-        index for index, result in enumerate(results) if is_opaque_google_redirect(result.url)
-    ]
+    stopped = False
+    for index, item in enumerate(results):
+        if stopped or not is_opaque_google_redirect(item.url):
+            continue
+        try:
+            location = await _request_redirect_location(context, item.url)
+        except Exception as exc:  # noqa: BLE001
+            warning = str(exc)
+            break
+        if location is None:
+            stopped = True
+            continue
+        locations[index] = location
 
-    try:
-        for index in opaque_indexes:
-            url = results[index].url
-            location = await _fetch_redirect_location(context, url)
-            if location is None:
-                await asyncio.sleep(OPAQUE_LINK_RETRY_DELAY_SEC)
-                location = await _fetch_redirect_location(context, url)
-            if location is None:
-                break
-            resolved_urls[index] = location
-    except Exception as exc:  # noqa: BLE001
-        warning = str(exc).strip() or type(exc).__name__
-
-    unresolved_indexes = [index for index in opaque_indexes if index not in resolved_urls]
-    resolved = [
-        replace(result, url=resolved_urls[index]) if index in resolved_urls else result
-        for index, result in enumerate(results)
-        if index not in unresolved_indexes
-    ]
-    return ResultUrlResolution(results=resolved, warning=warning)
+    kept: list[SearchResult] = []
+    for item, location in zip(results, locations):
+        if not is_opaque_google_redirect(item.url):
+            kept.append(item)
+        elif location is not None:
+            kept.append(replace(item, url=location))
+    return ResultUrlResolution(results=kept, warning=warning)
 
 
-def _is_no_results_document(soup: BeautifulSoup) -> bool:
-    stats_text = "".join(tag.get_text() for tag in soup.select(_RESULT_STATS_SELECTOR)).lower()
-    if _ZERO_RESULTS_RE.search(stats_text) is not None:
-        return True
-
-    no_results_text = "".join(tag.get_text() for tag in soup.select(_NO_RESULTS_SELECTOR)).lower()
-    text = no_results_text if no_results_text != "" else soup.get_text().lower()
-    return _NO_RESULTS_MARKER in text or _ZERO_RESULTS_RE.search(text) is not None
-
-
-def _first_text(row: Tag, selector: str) -> str:
-    tag = row.select_one(selector)
-    return tag.get_text().strip() if tag is not None else ""
-
-
-def _extract_description(row: Tag, title_tag: Tag) -> str:
-    primary = row.select_one(_DESC_PRIMARY_SELECTOR)
-    if primary is not None:
-        return primary.get_text()
-
-    for fallback_selector in _DESC_FALLBACK_SELECTORS:
-        fallback = row.select(fallback_selector)
-        if fallback:
-            return "".join(tag.get_text() for tag in fallback)
-
-    title_parent = title_tag.parent
-    if isinstance(title_parent, Tag) and title_parent.name == "a":
-        grandparent = title_parent.parent
-        title_parent = grandparent.parent if isinstance(grandparent, Tag) else None
-
-    if not isinstance(title_parent, Tag):
-        return ""
-
-    next_sibling = title_parent.find_next_sibling()
-    if not isinstance(next_sibling, Tag):
-        return ""
-
-    desc_div = next_sibling.find("div")
-    if not isinstance(desc_div, Tag):
-        return ""
-    return desc_div.get_text()
-
-
-def _is_google_ad_redirect(href: str, search_url: str) -> bool:
-    parsed = parse_url(href, search_url)
-    if parsed is None or not is_http_scheme(parsed.scheme):
-        return False
-
-    hostname = _normalize_hostname(parsed.hostname or "")
-    pathname = _normalize_path(parsed.path)
-    if pathname is None:
-        return False
-    if hostname in _GOOGLE_AD_HOSTS and pathname == "/pagead/aclk":
-        return True
-
-    is_google_target = _is_hostless_relative_href(href) or is_google_host(hostname)
-    return is_google_target and pathname in _GOOGLE_AD_PATHS
-
-
-def _resolve_result_url(href: str, search_url: str) -> str:
-    parsed = parse_url(href, search_url)
-    if parsed is None:
-        return href
-
-    if _is_google_result_redirect(href, parsed):
-        unwrapped = _unwrap_google_redirect_target(parsed)
-        if unwrapped is not None:
-            return unwrapped
-
-    if _URL_SCHEME_RE.match(href) is not None:
-        return href
-    return urlunsplit(parsed)
-
-
-def _is_google_result_redirect(href: str, parsed: SplitResult) -> bool:
-    if not is_http_scheme(parsed.scheme):
-        return False
-    pathname = _normalize_path(parsed.path)
-    if pathname is None or pathname not in _GOOGLE_REDIRECT_PATHS:
-        return False
-    return _is_hostless_relative_href(href) or is_google_host(
-        _normalize_hostname(parsed.hostname or "")
-    )
-
-
-def _unwrap_google_redirect_target(parsed: SplitResult) -> str | None:
-    for param_name in GOOGLE_REDIRECT_PARAMS:
-        raw_value = first_query_param(parsed.query, param_name)
-        candidate = raw_value.strip() if raw_value is not None else ""
-        if _is_http_absolute_url(candidate):
-            return candidate
+async def _request_redirect_location(context: Any, url: str) -> str | None:
+    for attempt in range(_OPAQUE_LINK_REQUEST_ATTEMPTS):
+        try:
+            response = await context.request.get(
+                url, max_redirects=0, timeout=OPAQUE_LINK_REQUEST_TIMEOUT_MS
+            )
+        except (TimeoutError, OSError, PlaywrightError):
+            location = None
+        else:
+            location = _redirect_location(response)
+        if location is not None:
+            return location
+        if attempt + 1 < _OPAQUE_LINK_REQUEST_ATTEMPTS:
+            await asyncio.sleep(OPAQUE_LINK_RETRY_DELAY_SEC)
     return None
 
 
-async def _fetch_redirect_location(context: Any, url: str) -> str | None:
-    try:
-        response = await context.request.get(
-            url, max_redirects=0, timeout=OPAQUE_LINK_REQUEST_TIMEOUT_MS
+def _redirect_location(response: Any) -> str | None:
+    if not _REDIRECT_STATUS_MIN <= response.status < _REDIRECT_STATUS_MAX:
+        return None
+    location = next(
+        (value for name, value in response.headers.items() if name.lower() == "location"), None
+    )
+    return location if location is not None and is_absolute_http_url(location) else None
+
+
+def _result_rows(soup: BeautifulSoup, search_url: str) -> list[Tag]:
+    rows = soup.select(f"{_WEB_ROW_SELECTOR}, {_VIDEO_ROW_SELECTOR}")
+    organic_rows = [row for row in rows if not _is_ad_row(row, search_url)]
+    if organic_rows:
+        return organic_rows
+    return [
+        row
+        for row in _broad_rows(soup)
+        if not _is_ad_row(row, search_url) and not _has_ad_ancestor(row)
+    ]
+
+
+def _broad_rows(soup: BeautifulSoup) -> list[Tag]:
+    rows: list[Tag] = []
+    for heading in soup.select(_BROAD_TITLE_SELECTOR):
+        link = heading.find_parent("a")
+        row = (
+            link.find_parent("div", attrs={"data-hveid": True, "data-ved": True})
+            if link is not None
+            else None
         )
-    except (PlaywrightError, TimeoutError, OSError):
-        return None
-    if not 300 <= response.status < 400:
-        return None
-    location = str(response.headers.get("location", "")).strip()
-    return location if _is_http_absolute_url(location) else None
+        if row is not None and all(row is not existing for existing in rows):
+            rows.append(row)
+    return rows
 
 
-def _is_http_absolute_url(candidate: str) -> bool:
-    if _HTTP_ABSOLUTE_URL_RE.match(candidate) is None:
+def _is_ad_row(row: Tag, search_url: str) -> bool:
+    return (
+        row.has_attr(_AD_MARKER_ATTRIBUTE)
+        or row.select_one(_AD_MARKER_SELECTOR) is not None
+        or _has_ad_click_link(row, search_url)
+    )
+
+
+def _has_ad_ancestor(row: Tag) -> bool:
+    for ancestor in row.parents:
+        if not isinstance(ancestor, Tag):
+            return False
+        if ancestor.has_attr(_AD_MARKER_ATTRIBUTE):
+            return True
+    return False
+
+
+def _has_ad_click_link(element: Tag, search_url: str) -> bool:
+    for link in element.select(_ROW_LINK_SELECTOR):
+        url = join_url(search_url, str(link.get("href", "")))
+        if url is not None and _is_ad_click(url):
+            return True
+    return False
+
+
+def _parse_row(row: Tag, search_url: str) -> SearchResult | None:
+    link = row.select_one(_TITLE_LINK_SELECTOR)
+    heading = link.find("h3") if link is not None else None
+    href = link.get("href") if link is not None else None
+    if heading is None or not isinstance(href, str) or not href or href.startswith("#"):
+        return None
+    absolute = join_url(search_url, href)
+    if absolute is None or not is_absolute_http_url(absolute):
+        return None
+
+    result_type = _VIDEO if _VIDEO_ROW_CLASS in (row.get("class") or []) else _ORGANIC
+    snippet_selectors = (
+        _VIDEO_SNIPPET_SELECTORS if result_type == _VIDEO else _ORGANIC_SNIPPET_SELECTORS
+    )
+    return SearchResult(
+        rank=0,
+        title=normalize_whitespace(heading.get_text()),
+        url=_result_url(href, absolute),
+        snippet=_row_snippet(row, snippet_selectors),
+        type=result_type,
+        display_url=display_url_for_href(
+            href,
+            search_url,
+            cite=first_text(row, _CITE_SELECTOR),
+            site_name=first_text(row, _SITE_NAME_SELECTOR),
+        ),
+    )
+
+
+def _row_snippet(row: Tag, selectors: tuple[str, ...]) -> str:
+    for selector in selectors:
+        snippet = first_text(row, selector)
+        if snippet:
+            return snippet
+    return ""
+
+
+def _result_url(href: str, absolute: str) -> str:
+    if not _is_google_redirect_href(href, absolute):
+        return absolute
+    return _redirect_target(absolute) or absolute
+
+
+def _redirect_target(url: str) -> str | None:
+    values = query_values(url, GOOGLE_REDIRECT_PARAMS)
+    return next((value for value in values if is_absolute_http_url(value)), None)
+
+
+def _is_google_redirect_href(href: str, absolute: str) -> bool:
+    if normalized_path(absolute) not in _GOOGLE_REDIRECT_PATHS:
         return False
-    parsed = parse_url(candidate)
-    return parsed is not None and is_http_scheme(parsed.scheme) and has_valid_hostname(parsed)
+    if is_absolute_http_url(href) or href.startswith("//"):
+        return is_google_host(url_host(absolute))
+    return not _has_scheme(href)
 
 
-def _is_hostless_relative_href(href: str) -> bool:
-    return _URL_SCHEME_RE.match(href) is None and not href.startswith("//")
+def _has_scheme(href: str) -> bool:
+    parts = split_url(href)
+    return parts is not None and bool(parts.scheme)
 
 
-def _normalize_hostname(hostname: str) -> str:
-    return hostname.lower().removesuffix(".")
+def _is_google_redirect_url(url: str) -> bool:
+    return normalized_path(url) in _GOOGLE_REDIRECT_PATHS and is_google_host(url_host(url))
 
 
-def _normalize_path(pathname: str) -> str | None:
-    decoded = decode_url_path(pathname)
-    if decoded is None:
-        return None
-    return decoded.lower().removesuffix("/")
+def _is_ad_click(url: str) -> bool:
+    path = normalized_path(url)
+    if path not in _GOOGLE_AD_PATHS:
+        return False
+    host = url_host(url)
+    return is_google_host(host) or (path == "/pagead/aclk" and host in _AD_CLICK_HOSTS)

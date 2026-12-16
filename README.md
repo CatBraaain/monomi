@@ -205,7 +205,3 @@ Downloads and verifies the Camoufox browser, and on Linux installs the shared li
 ## License
 
 stealthweb is licensed under the MIT License. See [LICENSE](LICENSE).
-
-### Third-party licenses
-
-The organic search result parsers for Google, DuckDuckGo, and Bing are ported from [openserp](https://github.com/karust/openserp/tree/0f9eefd2691b47e5e77a8251aa8256b36ce869b2) (commit `0f9eefd2691b47e5e77a8251aa8256b36ce869b2`). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the full license text.

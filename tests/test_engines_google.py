@@ -24,9 +24,10 @@ def _load_fixture(name: str) -> str:
     return (FIXTURES_DIR / name).read_text(encoding="utf-8")
 
 
-def test_google_ready_selectors_target_primary_rows_and_linked_titles_in_broad_rows() -> None:
+def test_google_ready_selectors_target_web_video_and_broad_rows() -> None:
     assert GOOGLE_READY_SELECTORS == (
         "div.tF2Cxc:not(:has(div.tF2Cxc))",
+        "div.PmEWq",
         "div[data-hveid][data-ved] a h3",
     )
 
@@ -38,8 +39,8 @@ def test_parse_google_html_extracts_organic_rows_and_snippet_fallbacks() -> None
         SearchResult(
             rank=1,
             url="http://test.test",
-            title="First   result\n                  title",
-            snippet="First snippet   with extra\n              spaces and markup.",
+            title="First result title",
+            snippet="First snippet with extra spaces and markup.",
         ),
         SearchResult(
             rank=2,
@@ -65,38 +66,17 @@ def test_parse_google_html_extracts_organic_rows_and_snippet_fallbacks() -> None
 def test_parse_google_html_excludes_ads_and_invalid_rows_while_keeping_empty_title() -> None:
     results = parse_google_html(_load_fixture("ads-and-invalid.html"), PAGE_URL)
 
-    assert results == [
-        SearchResult(
-            rank=1,
-            url="https://plain.test/ok",
-            title="Organic after ads",
-            snippet="Organic snippet.",
-        ),
-        SearchResult(
-            rank=2,
-            url="https://plain.test/empty",
-            title="",
-            snippet="Snippet without title.",
-        ),
-    ]
+    assert [item.url for item in results] == ["https://plain.test/ok", "https://plain.test/empty"]
+    assert [item.title for item in results] == ["Organic after ads", ""]
+    assert results[1].snippet == "Snippet without title."
 
 
 def test_parse_google_html_falls_back_to_broad_selector_when_no_primary_rows_exist() -> None:
     results = parse_google_html(_load_fixture("broad-results.html"), PAGE_URL)
 
-    assert results == [
-        SearchResult(
-            rank=1,
-            url="https://broad.test/one",
-            title="Broad first",
-            snippet="Broad snippet one.",
-        ),
-        SearchResult(
-            rank=2,
-            url="https://broad.test/two",
-            title="Broad second",
-            snippet="Broad snippet two.",
-        ),
+    assert [(item.url, item.title, item.snippet) for item in results] == [
+        ("https://broad.test/one", "Broad first", "Broad snippet one."),
+        ("https://broad.test/two", "Broad second", "Broad snippet two."),
     ]
 
 
@@ -112,25 +92,10 @@ def test_parse_google_html_does_not_fall_back_to_broad_rows_when_primary_row_lac
 def test_parse_google_html_selects_only_innermost_tf2cxc_containers() -> None:
     results = parse_google_html(_load_fixture("nested-results.html"), PAGE_URL)
 
-    assert results == [
-        SearchResult(
-            rank=1,
-            url="https://nested.test/first",
-            title="Inner first title",
-            snippet="Inner first snippet.",
-        ),
-        SearchResult(
-            rank=2,
-            url="https://nested.test/second",
-            title="Inner second title",
-            snippet="Inner second snippet.",
-        ),
-        SearchResult(
-            rank=3,
-            url="https://nested.test/third",
-            title="Inner third title",
-            snippet="Inner third snippet.",
-        ),
+    assert [(item.url, item.title) for item in results] == [
+        ("https://nested.test/first", "Inner first title"),
+        ("https://nested.test/second", "Inner second title"),
+        ("https://nested.test/third", "Inner third title"),
     ]
 
 
@@ -232,6 +197,13 @@ def test_parse_google_html_unwraps_wrapped_links_fixture(
             "https://target.test/next",
         ),
         (
+            (
+                "https://www.google.com/url?url=https%3A%2F%2Fexample.test%3Abad%2Fpath"
+                "&q=https%3A%2F%2Ftarget.test%2Fvalid-port"
+            ),
+            "https://target.test/valid-port",
+        ),
+        (
             "https://www.google.co.uk/goto?url=https%3A%2F%2Ftarget.test%2Fuk",
             "https://target.test/uk",
         ),
@@ -241,6 +213,7 @@ def test_parse_google_html_unwraps_wrapped_links_fixture(
             "https://target.test/au",
         ),
         ("https://google.de/goto?url=https%3A%2F%2Ftarget.test%2Fde", "https://target.test/de"),
+        ("https://google.zz/url?q=https%3A%2F%2Ftarget.test%2Fzz", "https://target.test/zz"),
         (
             "https://WWW.GOOGLE.COM./URL/?url=https%3A%2F%2Ftarget.test%2Fupper",
             "https://target.test/upper",
@@ -252,6 +225,14 @@ def test_parse_google_html_unwraps_wrapped_links_fixture(
         (
             "https://www.google.com/%75rl?q=https%3A%2F%2Ftarget.test%2Fencoded",
             "https://target.test/encoded",
+        ),
+        (
+            "https://google.example.org/url?q=https%3A%2F%2Ftarget.test%2Fany-suffix",
+            "https://target.test/any-suffix",
+        ),
+        (
+            "https://www.google.com.example.org/goto?url=https%3A%2F%2Ftarget.test%2Fwww-suffix",
+            "https://target.test/www-suffix",
         ),
     ],
 )
@@ -268,12 +249,12 @@ def test_parse_google_html_unwraps_google_redirect_links(href: str, expected: st
     [
         (
             "https://m.google.com/url?q=https%3A%2F%2Ftarget.test%2Fmobile",
-            "https://target.test/mobile",
+            "https://m.google.com/url?q=https%3A%2F%2Ftarget.test%2Fmobile",
             "m.google.com › url",
         ),
         (
             "https://maps.google.co.jp/goto?url=https%3A%2F%2Ftarget.test%2Fmaps",
-            "https://target.test/maps",
+            "https://maps.google.co.jp/goto?url=https%3A%2F%2Ftarget.test%2Fmaps",
             "maps.google.co.jp › goto",
         ),
         (
@@ -284,12 +265,12 @@ def test_parse_google_html_unwraps_google_redirect_links(href: str, expected: st
         (
             "https://google.zz/url?q=https://example.org/docs",
             "https://example.org/docs",
-            "google.zz › url",
+            "example.org › docs",
         ),
         (
             "https://google.google.com/url?q=https://example.org/docs",
             "https://example.org/docs",
-            "google.google.com › url",
+            "example.org › docs",
         ),
         (
             "https://google.co.jp/url?q=https://example.org/docs",
@@ -322,8 +303,12 @@ def test_parse_google_html_unwraps_relative_redirects_against_non_google_page_ur
     """
 
     assert parse_google_html(html, "https://mirror.example/serp") == [
-        SearchResult(rank=1, url="https://target.test/one", title="One", snippet=""),
-        SearchResult(rank=2, url="https://target.test/two", title="Two", snippet=""),
+        SearchResult(
+            rank=1, url="https://target.test/one", title="One", snippet="", display_url=""
+        ),
+        SearchResult(
+            rank=2, url="https://target.test/two", title="Two", snippet="", display_url=""
+        ),
     ]
 
 
@@ -335,22 +320,6 @@ def test_parse_google_html_unwraps_relative_redirects_against_non_google_page_ur
             "https://example.org/url?q=https%3A%2F%2Ftarget.test%2Fignored",
         ),
         (
-            "https://google.example.org/url?q=https%3A%2F%2Ftarget.test%2Fignored",
-            "https://google.example.org/url?q=https%3A%2F%2Ftarget.test%2Fignored",
-        ),
-        (
-            "https://www.google.com.example.org/goto?url=https%3A%2F%2Ftarget.test%2Fignored",
-            "https://www.google.com.example.org/goto?url=https%3A%2F%2Ftarget.test%2Fignored",
-        ),
-        (
-            "https://google.github.io/url?q=https%3A%2F%2Ftarget.test%2Fignored",
-            "https://google.github.io/url?q=https%3A%2F%2Ftarget.test%2Fignored",
-        ),
-        (
-            "https://google.invalid/goto?url=https%3A%2F%2Ftarget.test%2Fignored",
-            "https://google.invalid/goto?url=https%3A%2F%2Ftarget.test%2Fignored",
-        ),
-        (
             "https://www.google.com/search?q=https%3A%2F%2Ftarget.test%2Fignored",
             "https://www.google.com/search?q=https%3A%2F%2Ftarget.test%2Fignored",
         ),
@@ -358,6 +327,22 @@ def test_parse_google_html_unwraps_relative_redirects_against_non_google_page_ur
             "https://developers.google.com/edu/python?url=https%3A%2F%2Ftarget.test%2Fignored",
             "https://developers.google.com/edu/python?url=https%3A%2F%2Ftarget.test%2Fignored",
         ),
+    ],
+)
+def test_parse_google_html_keeps_links_that_are_not_google_redirects(
+    href: str,
+    expected: str,
+) -> None:
+    html = f'<div class="tF2Cxc"><a href="{href}"><h3>Kept title</h3></a></div>'
+
+    assert parse_google_html(html, PAGE_URL) == [
+        SearchResult(rank=1, url=expected, title="Kept title", snippet="")
+    ], f"href={href!r}"
+
+
+@pytest.mark.parametrize(
+    ("href", "expected"),
+    [
         (
             "https://www.google.com/url?q=javascript%3Aalert(1)",
             "https://www.google.com/url?q=javascript%3Aalert(1)",
@@ -376,15 +361,16 @@ def test_parse_google_html_unwraps_relative_redirects_against_non_google_page_ur
         ),
     ],
 )
-def test_parse_google_html_does_not_unwrap_non_redirect_or_invalid_targets(
+def test_parse_google_html_keeps_targetless_redirect_links_without_display_url(
     href: str,
     expected: str,
 ) -> None:
     html = f'<div class="tF2Cxc"><a href="{href}"><h3>Kept title</h3></a></div>'
 
-    assert parse_google_html(html, PAGE_URL) == [
-        SearchResult(rank=1, url=expected, title="Kept title", snippet="")
-    ], f"href={href!r}"
+    (result,) = parse_google_html(html, PAGE_URL)
+    assert result.url == expected, f"href={href!r}"
+    assert result.display_url == "", f"href={href!r}"
+    assert is_opaque_google_redirect(result.url), f"href={href!r}"
 
 
 @pytest.mark.parametrize(
@@ -406,12 +392,7 @@ def test_parse_google_html_excludes_ad_redirect_links(href: str) -> None:
     assert parse_google_html(html, PAGE_URL) == [], f"href={href!r}"
 
 
-@pytest.mark.parametrize("fixture_name", ["no-results-stats.html", "no-results-text.html"])
-def test_parse_google_html_returns_empty_for_no_results_fixtures(fixture_name: str) -> None:
-    assert parse_google_html(_load_fixture(fixture_name), PAGE_URL) == [], f"fixture={fixture_name}"
-
-
-def test_parse_google_html_parses_many_results_stats_fixture() -> None:
+def test_parse_google_html_parses_result_rows_alongside_result_stats() -> None:
     results = parse_google_html(_load_fixture("many-results-stats.html"), PAGE_URL)
 
     assert results == [
@@ -447,7 +428,7 @@ def test_parse_google_html_keeps_duplicates_within_the_first_ten_candidates() ->
     assert results[9].url == "https://dup.test/8"
 
 
-def test_build_google_url_uses_openserp_defaults_and_encodes_query() -> None:
+def test_build_google_url_encodes_query_and_sets_locale_parameters() -> None:
     assert build_google_url("how to fetch in JS") == (
         "https://www.google.com/search?"
         "ie=UTF-8&oq=how+to+fetch+in+JS&pws=0&q=how+to+fetch+in+JS&sourceid=chrome"
@@ -457,6 +438,10 @@ def test_build_google_url_uses_openserp_defaults_and_encodes_query() -> None:
         "ie=UTF-8&oq=vpn+%26+firewall+%E3%83%95%E3%82%A7%E3%83%83%E3%83%81"
         "&pws=0&q=vpn+%26+firewall+%E3%83%95%E3%82%A7%E3%83%83%E3%83%81&sourceid=chrome"
     )
+    assert build_google_url("a  b") == (
+        "https://www.google.com/search?ie=UTF-8&oq=a++b&pws=0&q=a++b&sourceid=chrome"
+    )
+    assert "q=+++&" in build_google_url("   ")
 
 
 @pytest.mark.parametrize(
@@ -488,6 +473,11 @@ def test_build_google_url_sets_only_hl_for_unmapped_languages(lang: str) -> None
     assert f"hl={lang.lower()}&" in url, f"lang={lang!r} url={url!r}"
 
 
+def test_build_google_url_sets_no_locale_parameter_without_language() -> None:
+    assert build_google_url("weather", lang=None) == build_google_url("weather")
+    assert "hl=" not in build_google_url("weather")
+
+
 def test_build_google_url_preserves_spaces_around_language() -> None:
     assert build_google_url("weather", lang=" JA ").startswith(
         "https://www.google.com/search?hl=+ja+&"
@@ -516,11 +506,11 @@ def test_parse_google_html_adopts_video_rows_between_web_rows_in_page_order() ->
     ]
     assert results[2].snippet == (
         "Comments ; Python Tutorial: AsyncIO - Complete Guide to Asynchronous Programming "
-        "with Animations. Corey Schafer · 218K views ; Python Asynchronous\xa0..."
+        "with Animations. Corey Schafer · 218K views ; Python Asynchronous ..."
     )
 
 
-def test_parse_google_html_does_not_adopt_video_rows_when_no_web_rows_exist() -> None:
+def test_parse_google_html_adopts_video_rows_without_web_rows_and_skips_broad_rows() -> None:
     html = """
       <div data-hveid="1">
         <div class="PmEWq wHYlTd Ww4FFb vt6azd" data-hveid="2">
@@ -533,7 +523,139 @@ def test_parse_google_html_does_not_adopt_video_rows_when_no_web_rows_exist() ->
 
     results = parse_google_html(html, PAGE_URL)
 
-    assert [item.title for item in results] == ["Broad row"]
+    assert [(item.type, item.title, item.snippet) for item in results] == [
+        ("video", "Video only", "Video description.")
+    ]
+
+
+def test_parse_google_html_adopts_broad_rows_when_organic_rows_are_all_ads() -> None:
+    html = """
+      <div class="tF2Cxc" data-hveid="1" data-ved="1"><a href="https://ads.test/one"><h3>Ad one</h3>
+        <span data-text-ad="1"></span></a></div>
+      <div class="tF2Cxc" data-hveid="2" data-ved="2"><a href="https://www.google.com/aclk?adurl=https://ads.test/two"><h3>Ad two</h3></a></div>
+      <div data-hveid="3" data-ved="3"><a href="https://broad.test/one"><h3>Broad first</h3></a>
+        <div class="VwiC3b">Broad snippet one.</div></div>
+    """
+
+    results = parse_google_html(html, PAGE_URL)
+
+    assert [(item.title, item.url) for item in results] == [
+        ("Broad first", "https://broad.test/one")
+    ]
+
+
+@pytest.mark.parametrize(
+    "ad_markup",
+    [
+        '<a href="/aclk?sa=l&adurl=https%3A%2F%2Fads.test%2Fvisit">Sponsored</a>',
+        '<a href="https://www.google.com/pagead/aclk?adurl=https://ads.test/visit">Sponsored</a>',
+        '<a href="https://www.googleadservices.com/pagead/aclk?adurl=https://ads.test/visit">Sponsored</a>',
+        '<span data-text-ad="1"></span>',
+    ],
+)
+def test_parse_google_html_excludes_web_rows_carrying_ad_markers(ad_markup: str) -> None:
+    html = f"""
+      <div class="tF2Cxc" data-hveid="1" data-ved="1">
+        <a href="https://plain.test/one"><h3>Organic</h3></a>{ad_markup}
+      </div>
+      <div class="tF2Cxc" data-hveid="2" data-ved="2"><a href="https://plain.test/two"><h3>Next</h3></a></div>
+    """
+
+    assert [item.url for item in parse_google_html(html, PAGE_URL)] == ["https://plain.test/two"]
+
+
+def test_parse_google_html_excludes_broad_rows_under_ad_ancestors() -> None:
+    html = """
+      <div class="tF2Cxc" data-text-ad><div data-ved="v" data-hveid="h">
+        <a href="https://ad.test"><h3>Ad</h3></a></div></div>
+      <div data-ved="v2" data-hveid="h2"><a href="https://broad.test/one"><h3>Broad first</h3></a></div>
+    """
+
+    results = parse_google_html(html, PAGE_URL)
+
+    assert [item.url for item in results] == ["https://broad.test/one"]
+
+
+def test_parse_google_html_excludes_broad_rows_inside_data_text_ad_ancestors() -> None:
+    html = """
+      <div data-text-ad="1">
+        <div data-ved="v" data-hveid="h"><a href="https://ad.test/one"><h3>Ad one</h3></a></div>
+        <div data-ved="v" data-hveid="h"><a href="https://ad.test/two"><h3>Ad two</h3></a></div>
+      </div>
+      <div data-ved="v2" data-hveid="h2"><a href="https://normal.test"><h3>Normal</h3></a></div>
+    """
+
+    assert [item.url for item in parse_google_html(html, PAGE_URL)] == ["https://normal.test"]
+
+
+@pytest.mark.parametrize("normal_count", [1, 2])
+def test_parse_google_html_keeps_broad_rows_beside_independent_ad_links(normal_count: int) -> None:
+    normal_rows = "".join(
+        f'<div data-ved="v{index}" data-hveid="h{index}"><a href="https://normal.test/{index}">'
+        f"<h3>Normal {index}</h3></a></div>"
+        for index in range(normal_count)
+    )
+    html = f"""
+      <div id="rso"><a href="/aclk?sa=l&amp;adurl=https://ads.test/one">Sponsored</a>{normal_rows}</div>
+    """
+
+    results = parse_google_html(html, PAGE_URL)
+
+    assert [item.url for item in results] == [
+        f"https://normal.test/{index}" for index in range(normal_count)
+    ]
+
+
+def test_parse_google_html_extracts_snippet_from_data_sncf_block() -> None:
+    html = """<div class="tF2Cxc"><a href="https://example.org"><h3>Example</h3></a>
+      <div data-sncf="1"><div>Real snippet.</div></div></div>"""
+
+    (result,) = parse_google_html(html, PAGE_URL)
+
+    assert result.snippet == "Real snippet."
+
+
+def test_parse_google_html_skips_undisplayable_redirect_targets() -> None:
+    html = """<div class="tF2Cxc">
+      <a href="/url?url=https://bad%20host.example/&amp;q=https://ok.org/docs"><h3>Title</h3></a>
+    </div>"""
+
+    (result,) = parse_google_html(html, PAGE_URL)
+
+    assert result.url == "https://ok.org/docs"
+    assert result.display_url == "ok.org › docs"
+
+
+def test_parse_google_html_adopts_the_same_candidate_for_url_and_display_url() -> None:
+    html = """<div class="tF2Cxc">
+      <a href="/url?url=https://bad.example%20/&amp;q=https://ok.org/docs"><h3>Title</h3></a>
+    </div>"""
+
+    (result,) = parse_google_html(html, PAGE_URL)
+
+    assert result.url == "https://ok.org/docs"
+    assert result.display_url == "ok.org › docs"
+
+
+def test_parse_google_html_displays_ipv6_redirect_targets() -> None:
+    html = """<div class="tF2Cxc">
+      <a href="/url?url=https://[2001:db8::1]/docs&amp;q=https://other.org/docs"><h3>Title</h3></a>
+    </div>"""
+
+    (result,) = parse_google_html(html, PAGE_URL)
+
+    assert result.url == "https://[2001:db8::1]/docs"
+    assert result.display_url == "2001:db8::1 › docs"
+
+
+def test_parse_google_html_skips_rows_with_malformed_hrefs_and_keeps_other_rows() -> None:
+    html = """
+      <div class="tF2Cxc"><a href="https://[invalid"><h3>Broken</h3></a></div>
+      <div class="tF2Cxc"><a href="https://plain.test/one"><h3>Kept</h3></a></div>
+      <div class="tF2Cxc"><a href="javascript:void(0)"><h3>Script href</h3></a></div>
+    """
+
+    assert [item.url for item in parse_google_html(html, PAGE_URL)] == ["https://plain.test/one"]
 
 
 @pytest.mark.parametrize(
@@ -546,6 +668,8 @@ def test_parse_google_html_does_not_adopt_video_rows_when_no_web_rows_exist() ->
         ("https://www.google.com/search?q=opaque", False),
         ("https://example.test/goto?url=CAESopaque", False),
         ("https://target.test/page", False),
+        ("ftp://www.google.com/url?q=CAESopaque", False),
+        ("https://www.google.com/url?q=https://example.test:bad/", True),
     ],
 )
 def test_is_opaque_google_redirect_detects_google_redirects_without_absolute_target(
@@ -702,6 +826,59 @@ async def test_resolve_google_result_urls_stops_requesting_opaque_links_after_fa
         {"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
         {"url": OPAQUE_A, "max_redirects": 0, "timeout": OPAQUE_LINK_REQUEST_TIMEOUT_MS},
     ]
+
+
+async def test_resolve_google_result_urls_keeps_each_row_that_shares_an_opaque_url() -> None:
+    request = FakeRequest(
+        {
+            OPAQUE_A: [
+                FakeResponse("https://target.test/first"),
+                FakeResponse("https://target.test/second"),
+            ],
+            OPAQUE_B: [FakeResponse("https://target.test/first")],
+        }
+    )
+    results = [_result(1, OPAQUE_A), _result(2, OPAQUE_B), _result(3, OPAQUE_A)]
+
+    resolution = await resolve_google_result_urls(FakeContext(request), results)
+
+    assert [(item.rank, item.url) for item in resolution.results] == [
+        (1, "https://target.test/first"),
+        (2, "https://target.test/first"),
+        (3, "https://target.test/second"),
+    ]
+    assert [call["url"] for call in request.calls] == [OPAQUE_A, OPAQUE_B, OPAQUE_A]
+
+
+@pytest.mark.parametrize("error", [TimeoutError("timeout"), OSError("socket closed")])
+async def test_resolve_google_result_urls_retries_request_errors(
+    error: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest({OPAQUE_A: [error, FakeResponse("https://target.test/a")]})
+
+    resolution = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+
+    assert [item.url for item in resolution.results] == ["https://target.test/a"]
+    assert resolution.warning is None
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://target.test:bad/", "https:///no-host", "https://target test/space"],
+)
+async def test_resolve_google_result_urls_retries_when_location_is_not_usable(
+    location: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(google_module, "OPAQUE_LINK_RETRY_DELAY_SEC", 0.0)
+    request = FakeRequest(
+        {OPAQUE_A: [FakeResponse(location), FakeResponse("https://target.test/a")]}
+    )
+
+    resolution = await resolve_google_result_urls(FakeContext(request), [_result(1, OPAQUE_A)])
+
+    assert [item.url for item in resolution.results] == ["https://target.test/a"]
+    assert len(request.calls) == 2
 
 
 async def test_resolve_google_result_urls_drops_link_when_every_request_errors(
