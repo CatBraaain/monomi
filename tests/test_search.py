@@ -8,10 +8,10 @@ import pytest
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthserp import search as search_module
-from stealthserp import signals as signals_module
-from stealthserp.browser.session import BrowserDisconnectedError, BrowserLaunchError
-from stealthserp.engines import (
+from stealthweb import search as search_module
+from stealthweb import signals as signals_module
+from stealthweb.browser.session import BrowserDisconnectedError, BrowserLaunchError
+from stealthweb.engines import (
     EngineName,
     EngineSpec,
     SearchResult,
@@ -20,8 +20,8 @@ from stealthserp.engines import (
     build_google_url,
     get_engine,
 )
-from stealthserp.engines import google as google_module
-from stealthserp.search import (
+from stealthweb.engines import google as google_module
+from stealthweb.search import (
     SearchFailedError,
     SearchFallback,
     SearchResponse,
@@ -29,7 +29,7 @@ from stealthserp.search import (
     format_search_json,
     format_search_markdown,
 )
-from stealthserp.signals import DeadlineExceededError
+from stealthweb.signals import DeadlineExceededError
 
 QUERY = "weather tokyo"
 GOOGLE_RESULT_HTML = (

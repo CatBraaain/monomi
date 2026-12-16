@@ -11,16 +11,16 @@ from typing import Any
 import httpx
 import pytest
 
-from stealthserp.fetch import twitter as twitter_module
-from stealthserp.fetch.router import route_url
-from stealthserp.fetch.runner import execute_fetch
-from stealthserp.fetch.twitter import (
+from stealthweb.fetch import twitter as twitter_module
+from stealthweb.fetch.router import route_url
+from stealthweb.fetch.runner import execute_fetch
+from stealthweb.fetch.twitter import (
     MISSING_TWITTER_COOKIES_ERROR,
     TWIFORK_TIMEOUT_SEC,
     fetch_fxtwitter,
     fetch_twifork,
 )
-from stealthserp.fetch.types import (
+from stealthweb.fetch.types import (
     BackendFailedError,
     FetchFailedError,
     FetchFallback,
@@ -29,8 +29,8 @@ from stealthserp.fetch.types import (
 
 TWEET_URL = "https://x.com/alice/status/1234567890"
 USER_URL = "https://x.com/alice"
-SEARCH_URL = "https://x.com/search?q=stealthserp+cli"
-LIVE_SEARCH_URL = "https://x.com/search?q=stealthserp+cli&f=live"
+SEARCH_URL = "https://x.com/search?q=stealthweb+cli"
+LIVE_SEARCH_URL = "https://x.com/search?q=stealthweb+cli&f=live"
 
 
 class FakeHttpClient:
@@ -99,7 +99,7 @@ def _install_fake_client(monkeypatch: pytest.MonkeyPatch, client: FakeTwikitClie
 
 @pytest.fixture(autouse=True)
 def isolate_twitter_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr("stealthweb.paths.get_cache_dir", lambda: tmp_path)
 
 
 def _write_valid_cookies(tmp_path: Path) -> None:
@@ -113,13 +113,13 @@ def _write_valid_cookies(tmp_path: Path) -> None:
 def test_twitter_constants_and_lazy_twikit_import() -> None:
     assert TWIFORK_TIMEOUT_SEC == 120.0
     assert (
-        MISSING_TWITTER_COOKIES_ERROR == "No Twitter cookies found. Run: stealthserp login twitter"
+        MISSING_TWITTER_COOKIES_ERROR == "No Twitter cookies found. Run: stealthweb login twitter"
     )
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import sys, stealthserp.fetch.twitter; assert 'twikit' not in sys.modules",
+            "import sys, stealthweb.fetch.twitter; assert 'twikit' not in sys.modules",
         ],
         check=False,
         capture_output=True,
@@ -463,10 +463,10 @@ async def test_fetch_twifork_search_uses_only_query_and_preserves_url(
 
     outcome = await fetch_twifork(route)
 
-    assert fake_client.calls == [("search_tweet", "stealthserp cli", "Top", 20)]
+    assert fake_client.calls == [("search_tweet", "stealthweb cli", "Top", 20)]
     assert fake_client.http.closed is True
     assert outcome.body == (
-        "# Twitter search: stealthserp cli\n"
+        "# Twitter search: stealthweb cli\n"
         "\n"
         f"- URL: {search_url}\n"
         "\n"

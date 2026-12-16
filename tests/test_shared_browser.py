@@ -11,10 +11,10 @@ from playwright.async_api import Browser, BrowserContext, Page
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthserp import cli, serve
-from stealthserp.browser import session
-from stealthserp.fetch import rss
-from stealthserp.fetch.types import BackendOutcome, RssNotFeedError
+from stealthweb import cli, serve
+from stealthweb.browser import session
+from stealthweb.fetch import rss
+from stealthweb.fetch.types import BackendOutcome, RssNotFeedError
 
 ENDPOINT = "ws://127.0.0.1:9379/test"
 NEW_ENDPOINT = "ws://127.0.0.1:9379/restarted"

@@ -1,11 +1,11 @@
 import httpx
 import pytest
 
-from stealthserp.fetch.format import extract_title_from_markdown, format_fetch_json
-from stealthserp.fetch.router import route_url
-from stealthserp.fetch.rss import fetch_rss
-from stealthserp.fetch.runner import execute_fetch
-from stealthserp.fetch.types import (
+from stealthweb.fetch.format import extract_title_from_markdown, format_fetch_json
+from stealthweb.fetch.router import route_url
+from stealthweb.fetch.rss import fetch_rss
+from stealthweb.fetch.runner import execute_fetch
+from stealthweb.fetch.types import (
     BackendFailedError,
     BackendOutcome,
     FetchFallback,

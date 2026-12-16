@@ -14,8 +14,8 @@ from uuid import uuid4
 
 import pytest
 
-from stealthserp.browser import xvfb as xvfb_module
-from stealthserp.browser.xvfb import (
+from stealthweb.browser import xvfb as xvfb_module
+from stealthweb.browser.xvfb import (
     XvfbError,
     XvfbProcess,
     is_pid_alive,

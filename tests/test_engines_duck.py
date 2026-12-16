@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from stealthserp.engines.common import SearchResult
-from stealthserp.engines.duck import (
+from stealthweb.engines.common import SearchResult
+from stealthweb.engines.duck import (
     DUCK_READY_SELECTORS,
     build_duck_url,
     parse_duck_html,

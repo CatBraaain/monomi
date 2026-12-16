@@ -5,16 +5,16 @@ from typing import Any
 
 import pytest
 
-from stealthserp.fetch import reddit as reddit_module
-from stealthserp.fetch.reddit import (
+from stealthweb.fetch import reddit as reddit_module
+from stealthweb.fetch.reddit import (
     build_reddit_embed_url,
     build_reddit_rss_url,
     fetch_reddit,
     parse_reddit_atom,
 )
-from stealthserp.fetch.router import route_url
-from stealthserp.fetch.runner import execute_fetch
-from stealthserp.fetch.types import (
+from stealthweb.fetch.router import route_url
+from stealthweb.fetch.runner import execute_fetch
+from stealthweb.fetch.types import (
     BackendFailedError,
     FetchFailedError,
     FetchFallback,

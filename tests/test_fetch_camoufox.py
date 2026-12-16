@@ -11,15 +11,15 @@ import pytest
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthserp import signals as signals_module
-from stealthserp.browser.session import BrowserDisconnectedError, BrowserLaunchError
-from stealthserp.fetch import camoufox_backend
-from stealthserp.fetch.camoufox_backend import (
+from stealthweb import signals as signals_module
+from stealthweb.browser.session import BrowserDisconnectedError, BrowserLaunchError
+from stealthweb.fetch import camoufox_backend
+from stealthweb.fetch.camoufox_backend import (
     extract_html_markdown,
     fetch_via_camoufox,
 )
-from stealthserp.fetch.types import BackendFailedError
-from stealthserp.signals import DeadlineExceededError, current_deadline
+from stealthweb.fetch.types import BackendFailedError
+from stealthweb.signals import DeadlineExceededError, current_deadline
 
 ARTICLE_HTML = (Path(__file__).resolve().parent / "fixtures" / "flow" / "article.html").read_text(
     encoding="utf-8"

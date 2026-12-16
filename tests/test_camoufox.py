@@ -10,9 +10,9 @@ from typing import Any, cast
 import pytest
 from camoucat import pkgman, utils
 
-from stealthserp.browser import camoufox as camoufox_module
-from stealthserp.browser import session as session_module
-from stealthserp.browser.camoufox import (
+from stealthweb.browser import camoufox as camoufox_module
+from stealthweb.browser import session as session_module
+from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     PAGE_OPEN_TIMEOUT_SEC,
     CamoufoxError,
@@ -23,8 +23,8 @@ from stealthserp.browser.camoufox import (
     resolve_display_mode,
     resolve_executable_path,
 )
-from stealthserp.browser.session import BrowserSession
-from stealthserp.browser.xvfb import XvfbProcess
+from stealthweb.browser.session import BrowserSession
+from stealthweb.browser.xvfb import XvfbProcess
 
 
 @pytest.fixture(autouse=True)
@@ -368,7 +368,7 @@ def test_build_launch_options_uses_explicit_virtual_display_with_headless_false(
     fake_binary = _set_fake_camoufox_executable(monkeypatch, tmp_path)
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
-    monkeypatch.setenv("STEALTHSERP_TEST_INHERITED", "kept")
+    monkeypatch.setenv("STEALTHWEB_TEST_INHERITED", "kept")
 
     options = build_launch_options(headless=True, virtual_display=":99")
 
@@ -377,7 +377,7 @@ def test_build_launch_options_uses_explicit_virtual_display_with_headless_false(
     assert options["env"]["DISPLAY"] == ":99"
     assert options["env"]["GDK_BACKEND"] == "x11"
     assert options["env"]["MOZ_ENABLE_WAYLAND"] == "0"
-    assert options["env"]["STEALTHSERP_TEST_INHERITED"] == "kept"
+    assert options["env"]["STEALTHWEB_TEST_INHERITED"] == "kept"
     assert "WAYLAND_DISPLAY" not in options["env"]
 
 

@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from stealthserp.serve import playwright_node as node_module
-from stealthserp.serve.playwright_node import (
+from stealthweb.serve import playwright_node as node_module
+from stealthweb.serve.playwright_node import (
     PlaywrightCoreNotFoundError,
     PlaywrightLaunchInterruptedError,
     PlaywrightLaunchTimeoutError,
@@ -299,7 +299,7 @@ def test_interrupted_browser_launch_waits_for_close_and_warns_only_if_unconfirme
 const fs = require("node:fs");
 exports.firefox = {{
   launchServer() {{
-    process.stdout.write('__STEALTHSERP_SERVE__:{{"type":"launching"}}\\n');
+    process.stdout.write('__STEALTHWEB_SERVE__:{{"type":"launching"}}\\n');
     return new Promise(resolve => process.stdin.once("end", () => resolve({{
       async close() {{
         fs.writeFileSync({json.dumps(str(marker))}, "closed");

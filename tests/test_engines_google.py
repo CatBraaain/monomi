@@ -5,9 +5,9 @@ from typing import Any
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
-from stealthserp.engines import google as google_module
-from stealthserp.engines.common import SearchResult
-from stealthserp.engines.google import (
+from stealthweb.engines import google as google_module
+from stealthweb.engines.common import SearchResult
+from stealthweb.engines.google import (
     GOOGLE_READY_SELECTORS,
     OPAQUE_LINK_REQUEST_TIMEOUT_MS,
     build_google_url,

@@ -1,10 +1,10 @@
 import httpx
 import pytest
 
-from stealthserp.fetch.format import extract_title_from_markdown
-from stealthserp.fetch.hackernews import fetch_hackernews
-from stealthserp.fetch.router import route_url
-from stealthserp.fetch.types import BackendFailedError
+from stealthweb.fetch.format import extract_title_from_markdown
+from stealthweb.fetch.hackernews import fetch_hackernews
+from stealthweb.fetch.router import route_url
+from stealthweb.fetch.types import BackendFailedError
 
 
 async def test_fetch_hackernews_renders_link_story_and_nested_comment_tree() -> None:

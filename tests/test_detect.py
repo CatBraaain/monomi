@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from stealthserp.args import VALID_ENGINES, EngineName
-from stealthserp.detect import (
+from stealthweb.args import VALID_ENGINES, EngineName
+from stealthweb.detect import (
     is_bing_challenge,
     is_cloudflare_challenge,
     is_duck_challenge,

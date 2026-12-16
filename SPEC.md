@@ -1,21 +1,21 @@
-# stealthserp CLI spec
+# stealthweb CLI spec
 
-コマンド `stealthserp` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `playwright-cli` / `mcp` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、常駐ブラウザの Playwright server の公開と操作、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthserp` または `uvx stealthserp` で実行する。読者は、stealthserp を実装・レビューする開発者と、stealthserp を使うコーディングエージェントである。
+コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `browse` / `mcp` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、常駐ブラウザの Playwright server の公開と操作、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
 
 usage:
 
 ```
-usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
-       stealthserp fetch <url> [--json]
-       stealthserp login twitter
-       stealthserp display show
-       stealthserp display hide
-       stealthserp serve [--port <port>]
-       stealthserp serve start [--port <port>]
-       stealthserp serve stop [--port <port>]
-       stealthserp serve restart [--port <port>]
-       stealthserp playwright-cli [<args>...]
-       stealthserp mcp
+usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
+       stealthweb fetch <url> [--json]
+       stealthweb login twitter
+       stealthweb display show
+       stealthweb display hide
+       stealthweb serve [--port <port>]
+       stealthweb serve start [--port <port>]
+       stealthweb serve stop [--port <port>]
+       stealthweb serve restart [--port <port>]
+       stealthweb browse [<args>...]
+       stealthweb mcp
 ```
 
 ## 記載粒度
@@ -26,31 +26,31 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 | 項目 | 方式 |
 | --- | --- |
-| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthserp` で実行できる。wheel と sdist の両方に `LICENSE` と `THIRD_PARTY_LICENSES.md` を同梱する |
-| CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。stealthserp 自身のヘルプの表示には読み込まない |
+| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthweb` で実行できる。wheel と sdist の両方に `LICENSE` と `THIRD_PARTY_LICENSES.md` を同梱する |
+| CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。stealthweb 自身のヘルプの表示には読み込まない |
 | 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、利用者による server の事前起動を必要としない |
 | ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
-| Linux の仮想ディスプレイ | stealthserp が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
-| Playwright | `serve`、`search`、`fetch`、`stealthserp playwright-cli` は Python パッケージ `playwright==1.62.0` を共用する。`serve` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthserp playwright-cli` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
+| Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
+| Playwright | `serve`、`search`、`fetch`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`serve` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
 | SERP parser | openserp は `karust/openserp` の commit `0f9eefd2691b47e5e77a8251aa8256b36ce869b2` とする。その Google・DuckDuckGo・Bing の parser を Python に移植する。移植したソースファイルには openserp の著作権表示を残す |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
 | 画面共有 | Linux で `Xvfb` と `x11vnc` を使う。`x11vnc` は localhost の 5900 番ポートだけで待ち受ける |
 | MCP | 公式の Python MCP SDK（パッケージ `mcp`）を使う。transport はローカルの stdio とする。検索と取得は CLI の `search` / `fetch` と同じ処理を共有する |
 | 外部の playwright-cli からの接続 | server と Playwright の major / minor が一致するクライアントは、config（`.playwright/cli.config.json`）の `browser.remoteEndpoint` に `serve` が公開する ws エンドポイントを指定して接続できる |
-| 常駐ブラウザへの接続 | `search`、`fetch`、`stealthserp playwright-cli` は既定ポートの `serve` が公開する ws エンドポイントに接続する |
+| 常駐ブラウザへの接続 | `search`、`fetch`、`stealthweb browse` は既定ポートの `serve` が公開する ws エンドポイントに接続する |
 
 ## 前提と依存
 
 - Camoucat 本体は配布物に同梱しない。本体が無いときは、server、`login twitter`、`mcp` のいずれかが最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
-- 同じ導入先を使う複数の `stealthserp` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
+- 同じ導入先を使う複数の `stealthweb` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
 - Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。Linux の `login twitter` は PATH に `Xvfb` と `x11vnc` を要る。macOS・Windows の `login twitter` はこれらを要しない。VNC クライアントは利用者が用意する
 - `fetch` の YouTube は `yt-dlp` を使う。一部の動画では字幕などの解決に外部の JavaScript runtime が必要になる。PATH 上で `yt-dlp` が利用できる Deno（`deno`）、Node.js（`node`）の順に自動選択する。どちらも使えないときは、runtime が必要な動画の取得は失敗する
 - `fetch` の GitHub は、`GITHUB_TOKEN` または `GH_TOKEN` 環境変数があれば認証付きで API を呼ぶ。Discussion は token が必須で、無いときは `github` の試行は失敗する
 - `login twitter` と `fetch` の `twifork` は X のアカウントを要る。`twifork` は `login twitter` が保存した Cookie を要る
 - `twifork[impersonate]` と `yt-dlp[curl-cffi]` は `curl-cffi` のバージョンが衝突するため、同時に有効化した環境では動作を保証しない
-- `mcp` は、MCP クライアントが `stealthserp mcp` を stdio のサーバーコマンド（`command` が `stealthserp`、`args` が `["mcp"]`）として起動することを前提とする。クライアント側のツール呼び出しの待機上限は、サーバー側の 300 秒より長くする
+- `mcp` は、MCP クライアントが `stealthweb mcp` を stdio のサーバーコマンド（`command` が `stealthweb`、`args` が `["mcp"]`）として起動することを前提とする。クライアント側のツール呼び出しの待機上限は、サーバー側の 300 秒より長くする
 
 ## 用語
 
@@ -65,8 +65,8 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 - 常駐ブラウザ: 既定のポート（9379）で待ち受ける `serve` の server が起動して所有する Camoucat
 - 枠: 常駐ブラウザを同時に使える `search` と `fetch` のプロセス数。全エージェント合わせて4つ
 - VNC の接続先: Linux で `login twitter` または `serve` の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
-- state directory: OS 既定の state directory（Linux では `$XDG_STATE_HOME`、無ければ `~/.local/state`）配下の `stealthserp`。Linux 以外の置き場所は実装に委ねる
-- cache directory: OS 既定の cache directory（Linux では `$XDG_CACHE_HOME`、無ければ `~/.cache`）配下の `stealthserp`。Windows では `%LOCALAPPDATA%\stealthserp\Cache`
+- state directory: OS 既定の state directory（Linux では `$XDG_STATE_HOME`、無ければ `~/.local/state`）配下の `stealthweb`。Linux 以外の置き場所は実装に委ねる
+- cache directory: OS 既定の cache directory（Linux では `$XDG_CACHE_HOME`、無ければ `~/.cache`）配下の `stealthweb`。Windows では `%LOCALAPPDATA%\stealthweb\Cache`
 
 ## 共通の振る舞い
 
@@ -74,15 +74,15 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 | 条件 | 表示モード | `login twitter` |
 | --- | --- | --- |
-| Linux で `Xvfb` がある | 仮想ディスプレイ。stealthserp が `Xvfb` を空きのディスプレイ番号で起動し、そのディスプレイへ headed でブラウザを起動する。同時に複数起動してもディスプレイ番号が衝突しない番号を選ぶ | 同じ。専用の `Xvfb` と `x11vnc` を起動する |
-| Linux で `Xvfb` が無い | headless | 起動できない（「`stealthserp login twitter`」の表） |
+| Linux で `Xvfb` がある | 仮想ディスプレイ。stealthweb が `Xvfb` を空きのディスプレイ番号で起動し、そのディスプレイへ headed でブラウザを起動する。同時に複数起動してもディスプレイ番号が衝突しない番号を選ぶ | 同じ。専用の `Xvfb` と `x11vnc` を起動する |
+| Linux で `Xvfb` が無い | headless | 起動できない（「`stealthweb login twitter`」の表） |
 | macOS・Windows | headless | 実画面へ headed |
 
 `login twitter` 以外では、いずれのモードでも実画面にブラウザのウィンドウを表示しない。
 
 ### ブラウザの所有
 
-server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有する。`search`、`fetch`、`stealthserp playwright-cli` は常駐ブラウザを使い回し、コマンドの終了後も server と常駐ブラウザは動き続ける。
+server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有する。`search`、`fetch`、`stealthweb browse` は常駐ブラウザを使い回し、コマンドの終了後も server と常駐ブラウザは動き続ける。
 
 | ブラウザを使う主体 | 起動するタイミング | 閉じるタイミング |
 | --- | --- | --- |
@@ -149,7 +149,7 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 
 ### 出力先と終了コード
 
-この節は `stealthserp playwright-cli` 以外のコマンドに適用する。`stealthserp playwright-cli` の引数・出力・終了コードは同名の節に従う。下表はプロセス単位の成功・失敗を定める。`mcp` のツール呼び出し単位の成功・失敗は「`stealthserp mcp`」節に従う。
+この節は `stealthweb browse` 以外のコマンドに適用する。`stealthweb browse` の引数・出力・終了コードは同名の節に従う。下表はプロセス単位の成功・失敗を定める。`mcp` のツール呼び出し単位の成功・失敗は「`stealthweb mcp`」節に従う。
 
 | 条件 | 結果 |
 | --- | --- |
@@ -164,7 +164,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 
 値を要求するフラグの直後の引数は `--` 始まりかどうかを検査せず、そのまま値として使う。
 
-## `stealthserp search "<query>"`
+## `stealthweb search "<query>"`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
@@ -262,7 +262,7 @@ Google は `hl` に常に `<code>` を設定し、`gl` は対応表にある lan
 
 `snippet` が無い結果は 2行目を出力しない。`title` が無い結果は `title` の代わりに `<url>` をリンクの文字に使う。`title` と `snippet` の中の改行は空白に置き換え、`` ` ``、`*`、`_`、`[`、`]` を `\` で escape する。URL に `(`、`)`、空白のいずれかを含むときは、URL を `<` と `>` で囲む。
 
-## `stealthserp fetch <url>`
+## `stealthweb fetch <url>`
 
 `<url>` のパターンごとに、サイト別の backend か Camoucat 経路で取得する。
 
@@ -310,7 +310,7 @@ Camoucat を使わない backend の取得方法を定める。各 HTTP 要求�
 | `stackoverflow` | StackExchange API（質問と、回答は投票順・1ページ 100件・最大 500件。API が `backoff` を返したときは指定された秒数だけ待つ）→ 質問フィード（`stackoverflow.com/feeds/question/<questionId>`）の順で取得する |
 | `youtube` | `yt-dlp` でメタデータと字幕 URL を取得する。字幕は手動字幕を優先し、無ければ自動字幕にする。言語は `ja` → `en` の順で、利用可能なものを使う。字幕の VTT を plain text に変換する。字幕を取得できないときは失敗にせず、字幕なしで出力する |
 | `fxtwitter` | `api.fxtwitter.com/status/<tweetId>` で本文・統計・メディア・引用ツイートを取得する |
-| `twifork` | `login twitter` が保存した Cookie で認証する。ツイートでは本文とリプライ、ユーザーページではツイート一覧、検索では検索結果を取得する。Cookie が無いときは `No Twitter cookies found. Run: stealthserp login twitter` を理由に失敗する |
+| `twifork` | `login twitter` が保存した Cookie で認証する。ツイートでは本文とリプライ、ユーザーページではツイート一覧、検索では検索結果を取得する。Cookie が無いときは `No Twitter cookies found. Run: stealthweb login twitter` を理由に失敗する |
 | `github` | REST API でリポジトリのメタデータと README、Issue・PR の本文とコメントを取得する。Issue・PR の通常コメントと PR のレビューコメントは、それぞれ API が返す順に先頭 500件まで取得する。Discussion は GraphQL で本文とコメントを取得し、token が必須である。token が無いときは `GitHub discussions require a GITHUB_TOKEN (or GH_TOKEN)` を理由に失敗する |
 | `hackernews` | Algolia API（`hn.algolia.com/api/v1/items/<itemId>`）でタイトル・ポイント・コメントツリーを取得する |
 | `wikipedia` | MediaWiki action API で plain text の本文を取得する |
@@ -433,7 +433,7 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 | `rss` | `RSS` |
 | `camoufox` | `camoufox+trafilatura` |
 
-## `stealthserp login twitter`
+## `stealthweb login twitter`
 
 Camoucat で X のログイン画面を開き、利用者がブラウザで手動でログインしたら、その Cookie を保存する。保存した Cookie は `fetch` の `twifork` が使う。CLI は認証情報を受け取らない。Linux・macOS・Windows で動く。
 
@@ -467,12 +467,12 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 | Linux で状態ファイルがあるが、記録された `login twitter` のプロセスが生存していない | 起動 | 記録された `x11vnc` と `Xvfb` のプロセスが生存していれば止める。止められたことを確認できたら状態ファイルを削除して続行する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する |
 | Linux でポート 5900 が既に使われている | 起動 | `VNC port 5900 is already in use.` を stderr へ出力し、終了コード 1 で終了する |
 | Linux で `x11vnc` が上限内に起動しない、または起動に失敗した | 起動 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
-| 準備後 | 待ち合わせ | ログイン待ちである旨を stderr へ出力する。Linux ではあわせて、VNC クライアントで VNC の接続先へ接続できる旨と、`stealthserp display show` / `stealthserp display hide` で共有を開閉できる旨を出力する。x.com または twitter.com のいずれかのドメインの Cookie に `auth_token` が現れるまで検査する |
+| 準備後 | 待ち合わせ | ログイン待ちである旨を stderr へ出力する。Linux ではあわせて、VNC クライアントで VNC の接続先へ接続できる旨と、`stealthweb display show` / `stealthweb display hide` で共有を開閉できる旨を出力する。x.com または twitter.com のいずれかのドメインの Cookie に `auth_token` が現れるまで検査する |
 | `auth_token` を確認した | 保存 | x.com と twitter.com の Cookie を `{<name>: <value>}` の JSON にして、cache directory の `twitter-cookies.json` へ保存する（既にあれば上書きする。同名の Cookie があるときは、x.com の値が空でなければ（`auth_token` は空白のみでなければ）x.com の値を使う）。`Logged in. Cookies saved to <path>` を 1行 stdout へ出力し、終了コード 0 で終了する |
 | ログイン待ちが上限の 10分に達した | 実行 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 | 実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 処理を完了せず、OS ごとの表の「終了時」に従ってプロセスを止め、終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
 
-## `stealthserp display show` / `stealthserp display hide`
+## `stealthweb display show` / `stealthweb display hide`
 
 `display` は Linux で既存の仮想ディスプレイを VNC で共有する。`serve` の自動操作は Playwright クライアント側で一時中断する。利用者は共有中のブラウザを手動操作できる。`show` / `hide` はブラウザを再起動せず、ページと Playwright の接続を維持する。共有終了後は手動操作の結果を保った同じセッションで自動操作を再開できる。
 
@@ -494,7 +494,7 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 | `serve` の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` を止め、ログイン画面の共有に使えるようポート 5900 を解放する |
 | `x11vnc` が上限内に起動しない、起動に失敗した、または接続受付の開閉に失敗した | `show` / `hide` | 理由を示して失敗する。`show` で起動した `x11vnc` はその `show` が失敗したら止める |
 
-## `stealthserp serve`
+## `stealthweb serve`
 
 `serve` は foreground で server を動かし、`serve start` は server をバックグラウンドで起動し、`serve stop` は起動済みの server を止め、`serve restart` は止めてから起動し直す。4つは同じ server を扱う。
 
@@ -506,7 +506,7 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 - ログファイル: `serve start` が起動した server では、server 自身と `Xvfb` と Playwright server（Node 子プロセス）の stderr を、state directory の `serve-<port>.log` へ追記する。foreground の `serve` では、これらをログファイルに書かず、stderr へそのまま出力する
 - 停止: `serve stop`、`serve restart` の停止、foreground の `serve` が終了シグナルを受けたときは、その server のブラウザを使っている `search` と `fetch` が無くなるまで待ってから server の終了を要求する。待ちの間に新たに使い始めた `search` や `fetch` も使い終わるまで待つ。強制終了は、`search` や `fetch` がその server のブラウザを使っていないときだけ行う
 
-### `stealthserp serve`
+### `stealthweb serve`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
@@ -516,42 +516,42 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 | SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから、Playwright server とブラウザを閉じ、`Xvfb` を止め、終了コード 0 で終了する |
 | ブラウザが異常終了した | 終了 | エラー 1行を stderr へ出力し、終了コード 1 で終了する。ブラウザを起動し直さない |
 
-### `stealthserp serve start`
+### `stealthweb serve start`
 
 同じ state directory とポートを使う `serve start` が重なった場合、後続は先行の起動処理が終わってから状態ファイルを確認し、下表に従う。先行が起動した server が稼働中なら、その ws エンドポイントを返す。異なるポートの起動は互いに待たない。
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 起動 | バックグラウンドの server を起動する前に、Camoucat 本体が導入済みかを確認する（確認方法は実装に委ねる）。`stealthserp serve`（`--port` をそのまま渡す）をバックグラウンドで起動する |
+| 実行 | 起動 | バックグラウンドの server を起動する前に、Camoucat 本体が導入済みかを確認する（確認方法は実装に委ねる）。`stealthweb serve`（`--port` をそのまま渡す）をバックグラウンドで起動する |
 | Camoucat 本体が導入済みである | 起動 | 状態ファイルができるか、バックグラウンドの server が終了するか、「タイムアウト」の上限に達するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
 | Camoucat 本体が未導入である | 起動 | `Log: <ログファイルの path>` と、導入に数分を要することを stderr へ出す。上限を設けずに、状態ファイルができるかバックグラウンドの server が終了するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、終了コード 0 で終わる |
-| 状態ファイルがあり、記録されたプロセスが stealthserp の `serve` として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
-| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthserp の `serve` でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
+| 状態ファイルがあり、記録されたプロセスが stealthweb の `serve` として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
+| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の `serve` でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | バックグラウンドの server が起動に失敗して終了した | 起動 | その server が stderr に出したエラー 1行を stderr へ出力し、終了コード 1 で終了する。server がエラーを出さずに終了したときは `Background server exited before it was ready.` を、server を起動できないときはそのエラーの内容を、1行の stderr へ出力し、終了コード 1 で終了する |
 | Camoucat 本体が導入済みで、待ちが「タイムアウト」の上限に達した | 起動 | バックグラウンドの server を止め、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 | 待っている間に SIGINT / SIGTERM / SIGHUP を受け取った | 起動 | 自分が起動したバックグラウンドの server があれば止める。先行の `serve start` が起動した server は止めない。終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
 
 バックグラウンドの server は、`start` の終了後も動き続ける。
 
-### `stealthserp serve stop`
+### `stealthweb serve stop`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthserp の `serve` であれば、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのをもう一度待ってから `serve` のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
+| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthweb の `serve` であれば、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのをもう一度待ってから `serve` のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
 | 状態ファイルが無い | 停止 | 何もせず終了コード 0 で終わる |
-| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthserp の `serve` でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
+| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の `serve` でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | プロセスの終了を確認できない | 停止 | 状態ファイルを削除せず、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 
-### `stealthserp serve restart`
+### `stealthweb serve restart`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
 | 実行 | 停止 → 起動 | `serve stop`（`--port` を渡す）を行う。終了コード 0 で終わったら、`serve start`（`--port` を渡す）を行う。出力と終了コードは、それぞれの規定に従う |
 | `serve stop` が終了コード 1 で終わった | 実行 | 起動せず、`serve stop` の出力のまま終了コード 1 で終わる |
 
-## `stealthserp playwright-cli`
+## `stealthweb browse`
 
-`open` のブラウザ接続先を除き、`playwright-cli` より後の引数とオプションは順序と値を保って内蔵 CLI に渡す。セッションの選択（`-s=<session>` や省略時の既定セッション）を含め、その解釈は内蔵 CLI に従う。内蔵 CLI の stdout、stderr、終了コードをそのまま返す。
+`open` のブラウザ接続先を除き、`browse` より後の引数とオプションは順序と値を保って内蔵 CLI に渡す。セッションの選択（`-s=<session>` や省略時の既定セッション）を含め、その解釈は内蔵 CLI に従う。内蔵 CLI の stdout、stderr、終了コードをそのまま返す。
 
 | 条件・操作 | 結果 |
 | --- | --- |
@@ -561,16 +561,16 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 | 開いたセッションで `snapshot` や `click <target>` を実行する | コマンドをまたいで同じセッションのページを操作する |
 | `close` を実行する | 選択したセッションだけを閉じる。他のセッションや実行中の検索・取得は継続する |
 
-server の自動起動や稼働確認で `serve start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthserp playwright-cli` は `search` と `fetch` の枠を使わない。
+server の自動起動や稼働確認で `serve start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthweb browse` は `search` と `fetch` の枠を使わない。
 
-## `stealthserp mcp`
+## `stealthweb mcp`
 
 MCP クライアントから `search` と `fetch` を使うための MCP サーバーを、stdio transport で foreground で動かす。
 
 ### セッション
 
-- クライアントが `stealthserp mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoucat 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
-- サーバー識別名は `stealthserp` とし、`tools/list` で `search` と `fetch` を返す。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
+- クライアントが `stealthweb mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoucat 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
+- サーバー識別名は `stealthweb` とし、`tools/list` で `search` と `fetch` を返す。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
 - stdin の EOF を受けたら、受付を終え、実行中の呼び出しを中止してブラウザと `Xvfb` を閉じ、終了コード 0 で終了する。SIGINT / SIGTERM / SIGHUP を受けたときは同じく閉じて、「出力先と終了コード」の終了コードで終了する
 - ツール呼び出し単位のエラーで MCP セッションは閉じない
 

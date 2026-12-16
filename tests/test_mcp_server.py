@@ -16,23 +16,23 @@ import pytest
 from mcp import types
 from playwright._impl._errors import TargetClosedError
 
-from stealthserp import mcp_server as mcp_server_module
-from stealthserp import search as search_module
-from stealthserp import signals as signals_module
-from stealthserp.browser.session import BrowserLaunchError, BrowserSession
-from stealthserp.engines import SearchResult
-from stealthserp.fetch import BackendHandler, BackendName
-from stealthserp.fetch import runner as runner_module
-from stealthserp.fetch.format import format_fetch_json
-from stealthserp.fetch.types import (
+from stealthweb import mcp_server as mcp_server_module
+from stealthweb import search as search_module
+from stealthweb import signals as signals_module
+from stealthweb.browser.session import BrowserLaunchError, BrowserSession
+from stealthweb.engines import SearchResult
+from stealthweb.fetch import BackendHandler, BackendName
+from stealthweb.fetch import runner as runner_module
+from stealthweb.fetch.format import format_fetch_json
+from stealthweb.fetch.types import (
     BackendFailedError,
     BackendOutcome,
     FetchFailedError,
     FetchFallback,
     FetchResponse,
 )
-from stealthserp.mcp_server import McpToolRuntime
-from stealthserp.search import (
+from stealthweb.mcp_server import McpToolRuntime
+from stealthweb.search import (
     SearchFailedError,
     SearchFallback,
     SearchResponse,
@@ -533,7 +533,7 @@ async def test_initialize_reports_server_name_without_starting_browser(
         pass
 
     result = _assert_success(client.initialize_response)
-    assert result["serverInfo"]["name"] == "stealthserp"
+    assert result["serverInfo"]["name"] == "stealthweb"
     assert "tools" in result["capabilities"]
     assert fake_search.calls == []
     assert session.ensure_started_calls == 0
@@ -881,7 +881,7 @@ async def test_second_call_during_a_running_call_is_rejected_without_a_new_brows
 async def test_runtime_defaults_to_the_spec_server_name_and_300_sec_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert mcp_server_module.MCP_SERVER_NAME == "stealthserp"
+    assert mcp_server_module.MCP_SERVER_NAME == "stealthweb"
     assert mcp_server_module.MCP_TOOL_TIMEOUT_SEC == 300.0
     monkeypatch.setattr(mcp_server_module, "MCP_TOOL_TIMEOUT_SEC", 0.05)
 
@@ -1169,7 +1169,7 @@ _CHILD_SCRIPT = textwrap.dedent(
     import sys
     from pathlib import Path
 
-    import stealthserp.mcp_server as mcp_server
+    import stealthweb.mcp_server as mcp_server
 
     marker_dir = Path(sys.argv[1])
 
@@ -1320,5 +1320,5 @@ async def test_run_mcp_server_exits_zero_on_stdin_eof_after_aborting_the_call_an
         "browser-closed",
     }
     assert "serverInfo" in messages[0]["result"]
-    assert messages[0]["result"]["serverInfo"]["name"] == "stealthserp"
+    assert messages[0]["result"]["serverInfo"]["name"] == "stealthweb"
     assert "Warning: Failed to stop Xvfb" in stderr_text

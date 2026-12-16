@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from stealthserp import signals
-from stealthserp.signals import (
+from stealthweb import signals
+from stealthweb.signals import (
     SIGNAL_EXIT_CODES,
     SignalInterrupted,
     exit_code_for_signal,

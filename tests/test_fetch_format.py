@@ -1,11 +1,11 @@
 import pytest
 
-from stealthserp.fetch.format import (
+from stealthweb.fetch.format import (
     extract_title_from_markdown,
     format_camoufox_markdown,
     format_fetch_json,
 )
-from stealthserp.fetch.types import BackendName, FetchFallback, FetchResponse
+from stealthweb.fetch.types import BackendName, FetchFallback, FetchResponse
 
 
 def test_extract_title_from_markdown_returns_first_h1_trimmed() -> None:

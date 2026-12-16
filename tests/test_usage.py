@@ -2,22 +2,22 @@ from pathlib import Path
 
 import pytest
 
-from stealthserp import usage
+from stealthweb import usage
 
 SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
 
 EXPECTED_FULL_USAGE = (
-    'usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]\n'
-    "       stealthserp fetch <url> [--json]\n"
-    "       stealthserp login twitter\n"
-    "       stealthserp display show\n"
-    "       stealthserp display hide\n"
-    "       stealthserp serve [--port <port>]\n"
-    "       stealthserp serve start [--port <port>]\n"
-    "       stealthserp serve stop [--port <port>]\n"
-    "       stealthserp serve restart [--port <port>]\n"
-    "       stealthserp playwright-cli [<args>...]\n"
-    "       stealthserp mcp"
+    'usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]\n'
+    "       stealthweb fetch <url> [--json]\n"
+    "       stealthweb login twitter\n"
+    "       stealthweb display show\n"
+    "       stealthweb display hide\n"
+    "       stealthweb serve [--port <port>]\n"
+    "       stealthweb serve start [--port <port>]\n"
+    "       stealthweb serve stop [--port <port>]\n"
+    "       stealthweb serve restart [--port <port>]\n"
+    "       stealthweb browse [<args>...]\n"
+    "       stealthweb mcp"
 )
 
 
@@ -39,36 +39,34 @@ def test_full_usage_matches_spec_markdown_block() -> None:
 def test_search_usage_matches_spec() -> None:
     assert (
         usage.SEARCH_USAGE
-        == 'usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]'
+        == 'usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]'
     )
 
 
 def test_fetch_usage_matches_spec() -> None:
-    assert usage.FETCH_USAGE == "usage: stealthserp fetch <url> [--json]"
+    assert usage.FETCH_USAGE == "usage: stealthweb fetch <url> [--json]"
 
 
 def test_login_usage_matches_spec() -> None:
-    assert usage.LOGIN_USAGE == "usage: stealthserp login twitter"
+    assert usage.LOGIN_USAGE == "usage: stealthweb login twitter"
 
 
 def test_display_usage_matches_spec() -> None:
-    assert usage.DISPLAY_USAGE == (
-        "usage: stealthserp display show\n       stealthserp display hide"
-    )
+    assert usage.DISPLAY_USAGE == ("usage: stealthweb display show\n       stealthweb display hide")
 
 
 def test_serve_usage_matches_spec() -> None:
     expected = (
-        "usage: stealthserp serve [--port <port>]\n"
-        "       stealthserp serve start [--port <port>]\n"
-        "       stealthserp serve stop [--port <port>]\n"
-        "       stealthserp serve restart [--port <port>]"
+        "usage: stealthweb serve [--port <port>]\n"
+        "       stealthweb serve start [--port <port>]\n"
+        "       stealthweb serve stop [--port <port>]\n"
+        "       stealthweb serve restart [--port <port>]"
     )
     assert usage.SERVE_USAGE == expected
 
 
 def test_mcp_usage_matches_spec() -> None:
-    assert usage.MCP_USAGE == "usage: stealthserp mcp"
+    assert usage.MCP_USAGE == "usage: stealthweb mcp"
 
 
 @pytest.mark.parametrize(

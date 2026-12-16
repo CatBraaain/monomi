@@ -4,12 +4,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from stealthserp.engines.bing import (
+from stealthweb.engines.bing import (
     BING_READY_SELECTORS,
     build_bing_url,
     parse_bing_html,
 )
-from stealthserp.engines.common import SearchResult
+from stealthweb.engines.common import SearchResult
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "bing"
 

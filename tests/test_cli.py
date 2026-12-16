@@ -10,12 +10,12 @@ from typing import Any, ClassVar
 
 import pytest
 
-from stealthserp import cli
-from stealthserp.browser.session import BrowserLaunchError
-from stealthserp.engines.common import SearchResult
-from stealthserp.fetch.types import FetchFailedError, FetchFallback, FetchResponse
-from stealthserp.search import SearchFailedError, SearchFallback, SearchResponse
-from stealthserp.usage import FULL_USAGE, SEARCH_USAGE
+from stealthweb import cli
+from stealthweb.browser.session import BrowserLaunchError
+from stealthweb.engines.common import SearchResult
+from stealthweb.fetch.types import FetchFailedError, FetchFallback, FetchResponse
+from stealthweb.search import SearchFailedError, SearchFallback, SearchResponse
+from stealthweb.usage import FULL_USAGE, SEARCH_USAGE
 
 
 @contextmanager
@@ -73,7 +73,7 @@ def fake_sessions(monkeypatch: pytest.MonkeyPatch) -> Generator[list[_FakeSessio
     monkeypatch.setattr(_FakeSession, "closed", [])
     monkeypatch.setattr(_FakeSession, "warnings_on_close", [])
     monkeypatch.setattr(_FakeSession, "on_close", None)
-    monkeypatch.setattr("stealthserp.browser.session.SharedBrowserSession", _FakeSession)
+    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", _FakeSession)
     yield _FakeSession.instances
 
 
@@ -93,7 +93,7 @@ def _stub_execute_search(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[
             raise outcome
         return outcome
 
-    monkeypatch.setattr("stealthserp.search.execute_search", fake_execute_search)
+    monkeypatch.setattr("stealthweb.search.execute_search", fake_execute_search)
     return calls
 
 
@@ -106,7 +106,7 @@ def _stub_execute_fetch(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[s
             raise outcome
         return outcome
 
-    monkeypatch.setattr("stealthserp.fetch.runner.execute_fetch", fake_execute_fetch)
+    monkeypatch.setattr("stealthweb.fetch.runner.execute_fetch", fake_execute_fetch)
     return calls
 
 
@@ -143,12 +143,12 @@ def test_help_prints_full_usage_to_stdout() -> None:
 def test_help_does_not_import_command_modules() -> None:
     script = """
 import sys
-from stealthserp.cli import main
+from stealthweb.cli import main
 
 exit_code = main(["--help"])
-for name in ("browser", "display", "fetch", "login", "mcp_server", "playwright_cli", "search", "serve"):
-    if f"stealthserp.{name}" in sys.modules:
-        sys.exit(f"Unexpected import: stealthserp.{name}")
+for name in ("browse", "browser", "display", "fetch", "login", "mcp_server", "search", "serve"):
+    if f"stealthweb.{name}" in sys.modules:
+        sys.exit(f"Unexpected import: stealthweb.{name}")
 sys.exit(exit_code)
 """
     completed = subprocess.run(
@@ -310,7 +310,7 @@ def test_search_signal_closes_connection_and_exits_with_signal_code(
         loop.call_later(0.05, signal.raise_signal, signum)
         await asyncio.sleep(5)
 
-    monkeypatch.setattr("stealthserp.search.execute_search", interrupted_execute_search)
+    monkeypatch.setattr("stealthweb.search.execute_search", interrupted_execute_search)
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["search", "query"])
@@ -382,7 +382,7 @@ def test_fetch_prints_json(
 def test_fetch_invalid_url_prints_one_line_to_stderr(
     monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
-    from stealthserp.fetch.types import InvalidFetchUrlError
+    from stealthweb.fetch.types import InvalidFetchUrlError
 
     _stub_execute_fetch(monkeypatch, InvalidFetchUrlError("expected an absolute http or https URL"))
 
@@ -427,7 +427,7 @@ def test_fetch_signal_closes_connection_and_exits_with_signal_code(
         loop.call_later(0.05, signal.raise_signal, signum)
         await asyncio.sleep(5)
 
-    monkeypatch.setattr("stealthserp.fetch.runner.execute_fetch", interrupted_execute_fetch)
+    monkeypatch.setattr("stealthweb.fetch.runner.execute_fetch", interrupted_execute_fetch)
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["fetch", "https://example.com/"])
@@ -467,7 +467,7 @@ def test_login_delegates_to_run_login_twitter(monkeypatch: pytest.MonkeyPatch) -
         calls.append("login")
         return 0
 
-    monkeypatch.setattr("stealthserp.login.run_login_twitter", fake_run_login_twitter)
+    monkeypatch.setattr("stealthweb.login.run_login_twitter", fake_run_login_twitter)
 
     assert cli.main(["login", "twitter"]) == 0
     assert calls == ["login"]
@@ -480,7 +480,7 @@ def test_display_delegates_to_run_display(monkeypatch: pytest.MonkeyPatch) -> No
         calls.append(action)
         return 0
 
-    monkeypatch.setattr("stealthserp.display.run_display", fake_run_display)
+    monkeypatch.setattr("stealthweb.display.run_display", fake_run_display)
 
     assert cli.main(["display", "hide"]) == 0
     assert calls == ["hide"]
@@ -493,7 +493,7 @@ def test_serve_delegates_to_dispatch_serve(monkeypatch: pytest.MonkeyPatch) -> N
         calls.append(command)
         return 7
 
-    monkeypatch.setattr("stealthserp.serve.commands.dispatch_serve", fake_dispatch_serve)
+    monkeypatch.setattr("stealthweb.serve.commands.dispatch_serve", fake_dispatch_serve)
 
     assert cli.main(["serve", "start", "--port", "9380"]) == 7
     assert calls[0].action == "start"
@@ -507,7 +507,7 @@ def test_mcp_delegates_to_run_mcp_server(monkeypatch: pytest.MonkeyPatch) -> Non
         calls.append("mcp")
         return 129
 
-    monkeypatch.setattr("stealthserp.mcp_server.run_mcp_server", fake_run_mcp_server)
+    monkeypatch.setattr("stealthweb.mcp_server.run_mcp_server", fake_run_mcp_server)
 
     assert cli.main(["mcp"]) == 129
     assert calls == ["mcp"]
@@ -606,7 +606,7 @@ def test_main_reconfigures_stdio_before_dispatching_subcommand(
         )
         return 0
 
-    monkeypatch.setattr("stealthserp.mcp_server.run_mcp_server", fake_run_mcp_server)
+    monkeypatch.setattr("stealthweb.mcp_server.run_mcp_server", fake_run_mcp_server)
 
     with _captured_cp932_streams():
         exit_code = cli.main(["mcp"])

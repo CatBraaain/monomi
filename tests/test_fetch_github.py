@@ -5,10 +5,10 @@ from typing import Any
 import httpx
 import pytest
 
-from stealthserp.fetch.format import extract_title_from_markdown
-from stealthserp.fetch.github import fetch_github
-from stealthserp.fetch.router import route_url
-from stealthserp.fetch.types import BackendFailedError
+from stealthweb.fetch.format import extract_title_from_markdown
+from stealthweb.fetch.github import fetch_github
+from stealthweb.fetch.router import route_url
+from stealthweb.fetch.types import BackendFailedError
 
 
 def _clear_github_tokens(monkeypatch: pytest.MonkeyPatch) -> None:

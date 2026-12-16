@@ -1,6 +1,6 @@
 # REQUIREMENTS.md
 
-この文書は、stealthserp の要件を確認する利用者と開発者に向けて、解決する課題と期待する成果を定める。
+この文書は、stealthweb の要件を確認する利用者と開発者に向けて、解決する課題と期待する成果を定める。
 
 ## 課題
 
@@ -22,21 +22,21 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 
 ## 期待する成果
 
-- 利用者が `stealthserp search "<query>"` で、言語と検索エンジンを指定して検索結果を Markdown または JSON で得られる
-- 利用者が `stealthserp fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・Reddit・Stack Overflow・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
-- 利用者が `stealthserp login twitter` で X に手動でログインし、ログイン状態を保存できる。保存したログイン状態で `stealthserp fetch` がログインを要る情報を取得できる。ログイン中の画面は `stealthserp display show` / `stealthserp display hide` で共有・非公開にできる
+- 利用者が `stealthweb search "<query>"` で、言語と検索エンジンを指定して検索結果を Markdown または JSON で得られる
+- 利用者が `stealthweb fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・Reddit・Stack Overflow・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
+- 利用者が `stealthweb login twitter` で X に手動でログインし、ログイン状態を保存できる。保存したログイン状態で `stealthweb fetch` がログインを要る情報を取得できる。ログイン中の画面は `stealthweb display show` / `stealthweb display hide` で共有・非公開にできる
 - 複数のエージェントが `search` と `fetch` で `serve` の常駐ブラウザを使い回せる。あらかじめ起動しておけば初回から利用でき、未起動ならブラウザが必要になった時点で自動起動する
-- コーディングエージェントが `stealthserp playwright-cli` で接続先を指定せずに同じ常駐ブラウザを操作し、複数のコマンドにわたって同じページで作業を続けられる
-- コーディングエージェントが `stealthserp serve` の ws エンドポイントに playwright-cli で接続し、ブラウザを操作できる
-- 自動操作を一時中断し、`stealthserp display show` で `serve` の画面を共有して利用者が手動操作できる。`stealthserp display hide` で共有を終了した後、エージェントは手動操作の結果を保った同じセッションで自動操作を再開できる
+- コーディングエージェントが `stealthweb browse` で接続先を指定せずに同じ常駐ブラウザを操作し、複数のコマンドにわたって同じページで作業を続けられる
+- コーディングエージェントが `stealthweb serve` の ws エンドポイントに playwright-cli で接続し、ブラウザを操作できる
+- 自動操作を一時中断し、`stealthweb display show` で `serve` の画面を共有して利用者が手動操作できる。`stealthweb display hide` で共有を終了した後、エージェントは手動操作の結果を保った同じセッションで自動操作を再開できる
 - コーディングエージェントが MCP クライアントから、検索結果とページ本文を取得できる
 
 ## 制約
 
 - 検索と取得は、検索エンジンや取得対象のサイトの API キーを必須としない。GitHub は、利用者が token を環境変数で渡せば認証付きで使う
-- Python で実装し、`uv` で管理されるパッケージとして配布する。Python 3.12 から 3.14 で動き、`uvx stealthserp` で実行できる。Go の runtime や、利用者によるサーバーの事前起動を必要としない
+- Python で実装し、`uv` で管理されるパッケージとして配布する。Python 3.12 から 3.14 で動き、`uvx stealthweb` で実行できる。Go の runtime や、利用者によるサーバーの事前起動を必要としない
 - Camoucat は公式 launcher（Python パッケージ `camoucat`）を使う。ブラウザ本体は配布物に同梱せず、実行時に公式 launcher が利用者の環境へ導入する
-- `serve`、`search`、`fetch`、`stealthserp playwright-cli` は同じ Python 版 Playwright を使い、ブラウザ操作用の CLI はそのパッケージの内蔵 CLI を使う。Node.js、npm、外部の `playwright-cli` の別途導入を必要としない
+- `serve`、`search`、`fetch`、`stealthweb browse` は同じ Python 版 Playwright を使い、ブラウザ操作用の CLI はそのパッケージの内蔵 CLI を使う。Node.js、npm、外部の `playwright-cli` の別途導入を必要としない
 - 常駐ブラウザは `serve` が所有し、`search`、`fetch` やブラウザ操作用の CLI が終了しても維持する。`search` と `fetch` のブラウザコンテキストはリクエストごとに分離する
 - 常駐ブラウザを使う `search` と `fetch` は、全エージェント合わせて最大4件を同時に処理し、超過分は空きを待つ。API だけで完結する取得はこの制限を受けない
 - 常駐ブラウザの停止・再起動は、実行中の検索・取得がブラウザを使い終わるまで待つ

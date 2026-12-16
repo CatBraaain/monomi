@@ -8,12 +8,12 @@ import httpx
 import pytest
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthserp import signals as signals_module
-from stealthserp.browser.session import BrowserLaunchError, BrowserSession
-from stealthserp.fetch import camoufox_backend
-from stealthserp.fetch import runner as runner_module
-from stealthserp.fetch.runner import execute_fetch
-from stealthserp.fetch.types import (
+from stealthweb import signals as signals_module
+from stealthweb.browser.session import BrowserLaunchError, BrowserSession
+from stealthweb.fetch import camoufox_backend
+from stealthweb.fetch import runner as runner_module
+from stealthweb.fetch.runner import execute_fetch
+from stealthweb.fetch.types import (
     DEFAULT_USER_AGENT,
     BackendFailedError,
     BackendName,
@@ -26,7 +26,7 @@ from stealthserp.fetch.types import (
     fetch_http,
     format_error_reason,
 )
-from stealthserp.signals import DeadlineExceededError, current_deadline
+from stealthweb.signals import DeadlineExceededError, current_deadline
 
 ARTICLE_HTML = (Path(__file__).resolve().parent / "fixtures" / "flow" / "article.html").read_text(
     encoding="utf-8"
@@ -456,16 +456,16 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
 
 def test_backend_import_specs_match_fixed_module_and_function_contract() -> None:
     expected: dict[BackendName, tuple[str, str]] = {
-        "reddit": ("stealthserp.fetch.reddit", "fetch_reddit"),
-        "stackoverflow": ("stealthserp.fetch.stackoverflow", "fetch_stackoverflow"),
-        "youtube": ("stealthserp.fetch.youtube", "fetch_youtube"),
-        "fxtwitter": ("stealthserp.fetch.twitter", "fetch_fxtwitter"),
-        "twifork": ("stealthserp.fetch.twitter", "fetch_twifork"),
-        "github": ("stealthserp.fetch.github", "fetch_github"),
-        "hackernews": ("stealthserp.fetch.hackernews", "fetch_hackernews"),
-        "wikipedia": ("stealthserp.fetch.wikipedia", "fetch_wikipedia"),
-        "arxiv": ("stealthserp.fetch.arxiv", "fetch_arxiv"),
-        "rss": ("stealthserp.fetch.rss", "fetch_rss"),
+        "reddit": ("stealthweb.fetch.reddit", "fetch_reddit"),
+        "stackoverflow": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
+        "youtube": ("stealthweb.fetch.youtube", "fetch_youtube"),
+        "fxtwitter": ("stealthweb.fetch.twitter", "fetch_fxtwitter"),
+        "twifork": ("stealthweb.fetch.twitter", "fetch_twifork"),
+        "github": ("stealthweb.fetch.github", "fetch_github"),
+        "hackernews": ("stealthweb.fetch.hackernews", "fetch_hackernews"),
+        "wikipedia": ("stealthweb.fetch.wikipedia", "fetch_wikipedia"),
+        "arxiv": ("stealthweb.fetch.arxiv", "fetch_arxiv"),
+        "rss": ("stealthweb.fetch.rss", "fetch_rss"),
     }
     assert runner_module._BACKEND_IMPORT_SPECS == expected
 
@@ -484,7 +484,7 @@ async def test_execute_fetch_falls_back_on_unlisted_backend_exceptions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr("stealthweb.paths.get_cache_dir", lambda: tmp_path)
 
     async def broken_fxtwitter(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise exc
@@ -545,7 +545,7 @@ async def test_execute_fetch_propagates_deadline_exceeded_from_backend_without_f
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr("stealthweb.paths.get_cache_dir", lambda: tmp_path)
     now = 40.0
     monkeypatch.setattr(signals_module, "_monotonic_clock", lambda: now)
     first_called = False

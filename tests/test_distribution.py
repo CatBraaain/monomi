@@ -28,11 +28,11 @@ def test_distribution_licenses_and_wheel_startup(
             assert entry is not None and entry.read() == expected
             assert binary.read(f"{package}.dist-info/licenses/{name}") == expected
 
-    command = ["uvx", "--isolated", "--python", sys.executable, "--from", wheel, "stealthserp"]
+    command = ["uvx", "--isolated", "--python", sys.executable, "--from", wheel, "stealthweb"]
     help_result = subprocess.run(
         [*command, "--help"], cwd=tmp_path, capture_output=True, text=True, check=True
     )
-    assert help_result.stdout.startswith("usage: stealthserp search")
+    assert help_result.stdout.startswith("usage: stealthweb search")
 
     # Load the browser dependencies without launching a browser or making a request.
     fetch = subprocess.run(

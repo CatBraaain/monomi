@@ -5,11 +5,11 @@ from typing import Any
 
 import pytest
 
-from stealthserp.fetch import stackoverflow as so_module
-from stealthserp.fetch.router import route_url
-from stealthserp.fetch.runner import execute_fetch
-from stealthserp.fetch.stackoverflow import fetch_stackoverflow, parse_stackoverflow_atom
-from stealthserp.fetch.types import (
+from stealthweb.fetch import stackoverflow as so_module
+from stealthweb.fetch.router import route_url
+from stealthweb.fetch.runner import execute_fetch
+from stealthweb.fetch.stackoverflow import fetch_stackoverflow, parse_stackoverflow_atom
+from stealthweb.fetch.types import (
     BackendFailedError,
     FetchFailedError,
     FetchFallback,

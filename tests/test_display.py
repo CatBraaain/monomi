@@ -14,13 +14,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from stealthserp import display as display_module
-from stealthserp import login as login_module
-from stealthserp.browser.xvfb import XvfbProcess, is_pid_alive, start_xvfb, stop_xvfb
-from stealthserp.display import run_display
-from stealthserp.login import VNC_ENDPOINT, LoginTwitterState, write_login_state
-from stealthserp.serve import state as state_module
-from stealthserp.serve.state import ProcessSnapshot, ServeState, ServeStateError, write_serve_state
+from stealthweb import display as display_module
+from stealthweb import login as login_module
+from stealthweb.browser.xvfb import XvfbProcess, is_pid_alive, start_xvfb, stop_xvfb
+from stealthweb.display import run_display
+from stealthweb.login import VNC_ENDPOINT, LoginTwitterState, write_login_state
+from stealthweb.serve import state as state_module
+from stealthweb.serve.state import ProcessSnapshot, ServeState, ServeStateError, write_serve_state
 
 LOGIN_PID = 1001
 LOGIN_X11VNC_PID = 2002
@@ -119,7 +119,7 @@ def _configure_running_serve(
     state_dir = _configure_state_dir(monkeypatch, tmp_path)
     _fake_x11vnc_path(monkeypatch)
     _write_running_serve_state(state_dir)
-    monkeypatch.setattr(display_module, "is_stealthserp_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
     monkeypatch.setattr(display_module, "inspect_process", lambda _pid: _xvfb_snapshot(display))
     monkeypatch.setattr(login_module, "_PROC_ROOT", tmp_path / "proc")
     monkeypatch.setattr(
@@ -735,7 +735,7 @@ def test_run_display_show_fails_when_serve_process_cannot_be_verified(
     def cannot_verify(_state: Any, _port: int) -> bool:
         raise ServeStateError(f"Could not verify process {SERVE_PID}.")
 
-    monkeypatch.setattr(display_module, "is_stealthserp_serve_process", cannot_verify)
+    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", cannot_verify)
     _forbid_subprocess_run(monkeypatch)
 
     exit_code, out, err = _run("show")
@@ -760,7 +760,7 @@ def test_run_display_show_excludes_serve_without_virtual_display(
     )
     monkeypatch.setattr(
         display_module,
-        "is_stealthserp_serve_process",
+        "is_stealthweb_serve_process",
         lambda _state, _port: exclusion != "serve-exited",
     )
     snapshot: ProcessSnapshot | None
@@ -821,7 +821,7 @@ def test_run_display_show_fails_when_recorded_xvfb_cannot_be_verified(
     _write_running_serve_state(
         state_dir, xvfb_started_at=None if mismatch == "start-time-unrecorded" else XVFB_STARTED_AT
     )
-    monkeypatch.setattr(display_module, "is_stealthserp_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
     snapshot = ProcessSnapshot(
         command_line="/usr/bin/sleep\x00100",
         argv=("/usr/bin/sleep", "100"),
@@ -845,7 +845,7 @@ def test_display_rejects_xvfb_with_matching_argv_but_wrong_identity(
     state_dir = _configure_state_dir(monkeypatch, tmp_path)
     _fake_x11vnc_path(monkeypatch)
     _write_running_serve_state(state_dir)
-    monkeypatch.setattr(display_module, "is_stealthserp_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
     monkeypatch.setattr(display_module, "inspect_process", lambda _pid: _xvfb_snapshot(":97"))
     proc = tmp_path / "proc"
     monkeypatch.setattr(login_module, "_PROC_ROOT", proc)
@@ -1118,7 +1118,7 @@ def real_serve_screen(
     state_dir = _configure_state_dir(monkeypatch, tmp_path)
     port = _pick_free_tcp_port()
     monkeypatch.setattr(login_module, "VNC_PORT", port)
-    monkeypatch.setattr(display_module, "is_stealthserp_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
     xvfb = start_xvfb()
     log_path = state_dir / f"serve-{SERVE_PORT}.log"
     try:

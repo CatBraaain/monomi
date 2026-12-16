@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 
-from stealthserp.fetch import youtube as youtube_module
-from stealthserp.fetch.router import route_url
-from stealthserp.fetch.types import BackendFailedError, HttpResponseData
-from stealthserp.fetch.youtube import (
+from stealthweb.fetch import youtube as youtube_module
+from stealthweb.fetch.router import route_url
+from stealthweb.fetch.types import BackendFailedError, HttpResponseData
+from stealthweb.fetch.youtube import (
     YOUTUBE_YTDLP_TIMEOUT_SEC,
     fetch_youtube,
     format_duration,

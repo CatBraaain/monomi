@@ -2,7 +2,7 @@ from typing import Any, cast
 
 import pytest
 
-from stealthserp.engines import (
+from stealthweb.engines import (
     ENGINE_ORDER,
     SearchResult,
     deduplicate_and_limit,
@@ -10,7 +10,7 @@ from stealthserp.engines import (
     normalize_lang,
     normalize_whitespace,
 )
-from stealthserp.engines.common import decode_url_path, parse_url
+from stealthweb.engines.common import decode_url_path, parse_url
 
 
 @pytest.mark.parametrize(

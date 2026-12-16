@@ -18,12 +18,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from stealthserp import display as display_module
-from stealthserp import login as login_module
-from stealthserp.browser import session as session_module
-from stealthserp.browser.xvfb import XvfbProcess
-from stealthserp.display import run_display
-from stealthserp.login import (
+from stealthweb import display as display_module
+from stealthweb import login as login_module
+from stealthweb.browser import session as session_module
+from stealthweb.browser.xvfb import XvfbProcess
+from stealthweb.display import run_display
+from stealthweb.login import (
     LOGIN_POLL_INTERVAL_SEC,
     LOGIN_WAIT_TIMEOUT_SEC,
     TWITTER_LOGIN_URL,
@@ -438,8 +438,8 @@ async def test_run_login_twitter_linux_happy_path_writes_state_and_saves_cookies
     err_output = err_stream.getvalue()
     assert "Waiting for X login" in err_output
     assert VNC_ENDPOINT in err_output
-    assert "stealthserp display show" in err_output
-    assert "stealthserp display hide" in err_output
+    assert "stealthweb display show" in err_output
+    assert "stealthweb display hide" in err_output
 
     assert state_seen_during_goto == [
         LoginTwitterState(pid=os.getpid(), x11vnc_pid=8001, xvfb_pid=7001, display=":91")

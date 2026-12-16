@@ -1,16 +1,16 @@
 import pytest
 
-from stealthserp import usage
-from stealthserp.args import (
+from stealthweb import usage
+from stealthweb.args import (
     DEFAULT_SERVE_PORT,
     VALID_ENGINES,
+    BrowseCommand,
     DisplayCommand,
     FetchCommand,
     HelpCommand,
     LoginTwitterCommand,
     McpCommand,
     ParsedCommand,
-    PlaywrightCliCommand,
     SearchCommand,
     ServeCommand,
     UsageError,
@@ -76,10 +76,10 @@ def test_constants_match_spec() -> None:
         (["serve", "stop", "--port", "8080"], ServeCommand(action="stop", port=8080)),
         (["serve", "restart"], ServeCommand(action="restart")),
         (["serve", "restart", "--port", "8080"], ServeCommand(action="restart", port=8080)),
-        (["playwright-cli"], PlaywrightCliCommand(())),
+        (["browse"], BrowseCommand(())),
         (
-            ["playwright-cli", "-s=test", "open", "--help"],
-            PlaywrightCliCommand(("-s=test", "open", "--help")),
+            ["browse", "-s=test", "open", "--help"],
+            BrowseCommand(("-s=test", "open", "--help")),
         ),
         (["mcp"], McpCommand()),
     ],

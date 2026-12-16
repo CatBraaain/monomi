@@ -11,16 +11,16 @@ from playwright._impl._errors import TargetClosedError
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthserp.browser import camoufox as camoufox_module
-from stealthserp.browser import session as session_module
-from stealthserp.browser.camoufox import CamoufoxError
-from stealthserp.browser.session import (
+from stealthweb.browser import camoufox as camoufox_module
+from stealthweb.browser import session as session_module
+from stealthweb.browser.camoufox import CamoufoxError
+from stealthweb.browser.session import (
     BrowserDisconnectedError,
     BrowserLaunchError,
     BrowserSession,
     is_browser_disconnect_error,
 )
-from stealthserp.browser.xvfb import XvfbProcess
+from stealthweb.browser.xvfb import XvfbProcess
 
 
 @pytest.fixture(autouse=True, scope="session")

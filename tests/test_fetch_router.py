@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from stealthserp.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
-from stealthserp.fetch.types import InvalidFetchUrlError
+from stealthweb.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
+from stealthweb.fetch.types import InvalidFetchUrlError
 
 
 @pytest.mark.parametrize(
@@ -172,7 +172,7 @@ def test_route_url_matches_x_tweets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr("stealthweb.paths.get_cache_dir", lambda: tmp_path)
     route = route_url(input_url)
     assert route.backends == ("fxtwitter", "twifork")
     assert route.normalized_url == f"https://x.com/{expected_user}/status/{expected_tweet_id}"
@@ -186,7 +186,7 @@ def test_route_url_matches_x_tweets(
 def test_x_tweet_tries_public_api_first_when_cookie_stat_is_denied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("stealthserp.paths.get_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr("stealthweb.paths.get_cache_dir", lambda: tmp_path)
     cookie_path = tmp_path / "twitter-cookies.json"
     original_stat = os.stat
 
@@ -204,7 +204,7 @@ def test_x_tweet_tries_public_api_first_when_cookie_stat_is_denied(
     ("input_url", "expected_query"),
     [
         ("https://x.com/search?q=python+cli&f=live", "python cli"),
-        ("https://twitter.com/search/?q=stealthserp", "stealthserp"),
+        ("https://twitter.com/search/?q=stealthweb", "stealthweb"),
         ("https://x.com/search?q", ""),
         ("https://x.com/search?q=&q=second", ""),
         ("https://x.com/search?q=+++", "   "),
