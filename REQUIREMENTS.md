@@ -8,6 +8,8 @@
 
 YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ページを描いても求める情報（字幕、ツイートの本文、コメント、回答など）が取り出せないか、取り出しにくい。こうした情報はサイトごとの API で取得できるが、X のタイムラインやリプライのようにログイン状態を要るものがある。X はパスワードでログインする画面を廃止しており、プログラムから認証情報を渡してログインできない。
 
+ブラウザの自動操作中に、利用者の手動操作が必要になることがある。別のブラウザを開いても、作業中のページや入力内容をそのまま引き継げない。
+
 従来の取得手段は、検索結果の解析を別プロセスのサーバーに任せ、本文の抽出に Python を使い、ブラウザ本体を別に管理するなど外部依存が多く、独立したソフトウェアとして再利用しにくい。
 
 ## 目的
@@ -20,6 +22,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - 利用者が `stealthserp fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・Reddit・Stack Overflow・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
 - 利用者が `stealthserp login twitter` で X に手動でログインし、ログイン状態を保存できる。保存したログイン状態で `stealthserp fetch` がログインを要る情報を取得できる。ログイン中の画面は `stealthserp display show` / `stealthserp display hide` で共有・非公開にできる
 - コーディングエージェントが `stealthserp serve` の ws エンドポイントに playwright-cli で接続し、ブラウザを操作できる
+- 自動操作を一時中断し、`stealthserp display show` で `serve` の画面を共有して利用者が手動操作できる。`stealthserp display hide` で共有を終了した後、エージェントは手動操作の結果を保った同じセッションで自動操作を再開できる
 - コーディングエージェントが MCP クライアントから、検索結果とページ本文を取得できる
 
 ## 制約
@@ -33,4 +36,4 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - openserp は MIT ライセンスであり、移植した部分には元の著作権表示を残す
 - サイト別の取得の対象は、動画は YouTube、SNS は X のみとする
 - X のログインは利用者がブラウザで手動で行う。CLI は認証情報を受け取らない
-- ログイン画面の共有は Linux で行う。Windows・macOS では行わない
+- `login twitter` と `serve` の画面共有は Linux 専用とし、VNC 接続はループバックに限定する。共有対象を一意に特定できないときは、画面を公開しない

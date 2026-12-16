@@ -16,6 +16,7 @@ from typing import Any, Literal, cast
 
 import pytest
 
+from stealthserp import login as login_module
 from stealthserp.args import ServeCommand
 from stealthserp.browser.xvfb import XvfbProcess
 from stealthserp.serve import commands as commands_module
@@ -151,6 +152,11 @@ def _configure_serve_paths(
         lambda port: state_dir / f"serve-{port}.json",
     )
     monkeypatch.setattr(
+        server_module,
+        "get_serve_log_path",
+        lambda port: state_dir / f"serve-{port}.log",
+    )
+    monkeypatch.setattr(
         commands_module,
         "get_serve_state_path",
         lambda port: state_dir / f"serve-{port}.json",
@@ -160,6 +166,7 @@ def _configure_serve_paths(
         "get_serve_log_path",
         lambda port: state_dir / f"serve-{port}.log",
     )
+    monkeypatch.setattr(login_module, "stop_x11vnc_sharing", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(commands_module, "SERVE_POLL_INTERVAL_SEC", 0.005)
     return state_dir / "serve-9379.json", state_dir / "serve-9379.log"
 
@@ -275,6 +282,49 @@ def test_run_serve_foreground_starts_with_xvfb_prints_endpoint_and_cleans_up_on_
     assert running_state.browser_pid == 3003
     assert running_state.xvfb_pid == 4004
     assert running_state.ws_endpoint == "ws://127.0.0.1:9379/camoufox"
+
+
+def test_run_serve_stops_screen_sharing_before_xvfb_on_exit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    _, xvfb = _patch_foreground_happy_deps(monkeypatch, use_xvfb=True)
+    shutdown_order: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        login_module,
+        "stop_x11vnc_sharing",
+        lambda screen, started_at, *, log_path: (
+            shutdown_order.append(("x11vnc", screen is xvfb, started_at, log_path)) or True
+        ),
+    )
+    monkeypatch.setattr(
+        server_module,
+        "stop_xvfb",
+        lambda stopped_xvfb: shutdown_order.append(("Xvfb", stopped_xvfb is xvfb)) or True,
+    )
+
+    err_stream = io.StringIO()
+    assert run_serve(port=9379, stdout=io.StringIO(), stderr=err_stream) == 0
+
+    assert err_stream.getvalue() == ""
+    assert shutdown_order == [("x11vnc", True, "boot:4004", log_path), ("Xvfb", True)]
+    assert state_path.exists() is False
+
+
+def test_run_serve_warns_but_removes_state_when_x11vnc_exit_is_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=True)
+    monkeypatch.setattr(login_module, "stop_x11vnc_sharing", lambda *_args, **_kwargs: False)
+
+    err_stream = io.StringIO()
+    assert run_serve(port=9379, stdout=io.StringIO(), stderr=err_stream) == 0
+
+    assert err_stream.getvalue() == "Warning: Could not confirm x11vnc exit on display :95.\n"
+    assert state_path.exists() is False
 
 
 @pytest.mark.parametrize("resource", ["Xvfb", "Playwright server"])

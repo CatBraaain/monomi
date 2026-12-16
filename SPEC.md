@@ -1,6 +1,6 @@
 # stealthserp CLI spec
 
-コマンド `stealthserp` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `mcp` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoufox）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログインとその画面の共有、そのブラウザの Playwright server の公開、MCP クライアントからの検索と取得をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthserp` または `uvx stealthserp` で実行する。読者は、stealthserp を実装・レビューする開発者と、stealthserp を使うコーディングエージェントである。
+コマンド `stealthserp` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `mcp` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoufox）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、Playwright server の公開、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthserp` または `uvx stealthserp` で実行する。読者は、stealthserp を実装・レビューする開発者と、stealthserp を使うコーディングエージェントである。
 
 usage:
 
@@ -61,7 +61,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 - 試行: `search` では 1つの engine について、`fetch` では 1つの backend について、結果を得るまでの一連の処理。Camoufox を使う試行は、新しいブラウザコンテキストでページを開き、解析と、Google の `search` では結果 URL の解決までを行う
 - challenge / captcha ページ: 「challenge / captcha の検出」の条件に一致するページ
 - ws エンドポイント: `serve` が公開する Playwright server の接続先 URL
-- VNC の接続先: Linux の `login twitter` が起動する `x11vnc` の接続先。`127.0.0.1:5900`
+- VNC の接続先: Linux で `login twitter` または `serve` の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
 - state directory: OS 既定の state directory（Linux では `$XDG_STATE_HOME`、無ければ `~/.local/state`）配下の `stealthserp`。Linux 以外の置き場所は実装に委ねる
 - cache directory: OS 既定の cache directory（Linux では `$XDG_CACHE_HOME`、無ければ `~/.cache`）配下の `stealthserp`。Windows では `%LOCALAPPDATA%\stealthserp\Cache`
 
@@ -75,7 +75,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 | Linux で `Xvfb` が無い | headless | 起動できない（「`stealthserp login twitter`」の表） |
 | macOS・Windows | headless | 実画面へ headed |
 
-`login twitter` 以外では、いずれのモードでも画面にブラウザのウィンドウを表示しない。
+`login twitter` 以外では、いずれのモードでも実画面にブラウザのウィンドウを表示しない。
 
 ### ブラウザの所有
 
@@ -103,7 +103,7 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 | `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、StackExchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
 | `fetch` の X の Cookie 認証による取得（`twifork`） | 120秒 |
-| Linux の `login twitter` の `x11vnc` の起動完了待ち | 10秒 |
+| Linux の `login twitter` または `display show` による `x11vnc` の起動完了待ち | 10秒 |
 | `login twitter` のログイン待ち（`auth_token` の出現待ち） | 10分（5秒間隔で検査） |
 | `serve stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
 | `serve stop` の、強制終了してからのプロセスの終了待ち | 2秒 |
@@ -427,7 +427,7 @@ Camoufox で X のログイン画面を開き、利用者がブラウザで手�
 
 ### 状態ファイルとログファイル
 
-Linux の `login twitter` は、`Xvfb`・`x11vnc`・ブラウザの準備ができた時点で、自分のプロセス ID、`x11vnc` と `Xvfb` のプロセス ID、ディスプレイ番号を、state directory の `login-twitter.json` へ書く。`display show` / `display hide` は、このファイルで `x11vnc` を特定する。
+Linux の `login twitter` は、`Xvfb`・`x11vnc`・ブラウザの準備ができた時点で、自分のプロセス ID、`x11vnc` と `Xvfb` のプロセス ID、ディスプレイ番号を、state directory の `login-twitter.json` へ書く。`display show` / `display hide` は、ログイン画面の `x11vnc` をこのファイルで特定する。
 
 Linux の `login twitter` が起動した `Xvfb` と `x11vnc` の出力は、state directory の `login-twitter.log` へ追記する。`login twitter` 自身の stderr はログファイルに書かず、そのまま出力する。
 
@@ -455,15 +455,25 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 
 ## `stealthserp display show` / `stealthserp display hide`
 
-`display` は、Linux で稼働中の `login twitter` が共有している画面（`x11vnc` の接続受付）を開閉する。Linux 専用。
+`display` は Linux で既存の仮想ディスプレイを VNC で共有する。`serve` の自動操作は Playwright クライアント側で一時中断する。利用者は共有中のブラウザを手動操作できる。`show` / `hide` はブラウザを再起動せず、ページと Playwright の接続を維持する。共有終了後は手動操作の結果を保った同じセッションで自動操作を再開できる。
+
+`show` の候補は、同じ state directory の状態ファイルで確認できる、稼働中の `login twitter` と仮想ディスプレイを使う各 `serve` の画面。ポートや起動順で優先しない。終了済みのプロセスと headless のブラウザは候補に含めない。
+
+`hide` の対象は、同じ state directory の `login twitter` または `serve` に属し、ポート 5900 で待ち受けていると確認できた `x11vnc`。他に未共有の画面があっても、その待受だけを操作する。
+
+`serve` の画面では、その server が現在使っている `Xvfb` と、その画面の共有のために `show` で起動した `x11vnc` の両方の同一性を確認する。ディスプレイ番号の一致だけでは対象とみなさない。`x11vnc` の出力は対象の `serve-<port>.log` に追記し、`display` の stdout・stderr には流さない。
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| Linux 以外である | 実行 | 未対応である旨をエラー 1行として stderr へ出力し、終了コード 1 で終了する |
-| 状態ファイルが無い、内容を解析できない、記録された `login twitter` または `x11vnc` の生存を確認できない | show / hide | `login twitter is not running.` を stderr へ出力し、終了コード 1 で終了する |
-| 稼働中の `login twitter` がある | `display show` | `x11vnc` の接続受付を開く。VNC の接続先を 1行 stdout へ出力し、終了コード 0 で終了する |
-| 稼働中の `login twitter` がある | `display hide` | 新しい接続を拒否し、接続中のクライアントを切断する。`x11vnc` は止めない。終了コード 0 で終了する |
-| 接続受付の開閉に失敗した | show / hide | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
+| Linux 以外である、または PATH に `x11vnc` が無い | `show` / `hide` | 理由を示して失敗する |
+| 候補が無い、複数ある、または状態ファイルの破損などで対象を一意に確認できない | `show` | 共有状態を変えず、理由を示して失敗する |
+| 候補が 1つで、対象の `x11vnc` が稼働中 | `show` | 「画面共有の待受確認」後に接続受付を開く。既に受付中の場合も含め、VNC の接続先を 1行 stdout へ出力する |
+| 唯一の候補が `serve` で、対象の `x11vnc` は未起動、ポート 5900 は空き | `show` | その画面で `x11vnc` を接続拒否の状態で起動する。「画面共有の待受確認」後に接続受付を開き、VNC の接続先を 1行 stdout へ出力する |
+| 共有対象の `x11vnc` を確認できず、新規起動の条件も満たさない | `show` | 他の画面やプロセスを操作せず、理由を示して失敗する |
+| 対象の待受を一意に確認できない（待受が無い場合を含む） | `hide` | `x11vnc` を起動せず、他の画面やプロセスを操作せずに失敗する |
+| `login twitter` の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` は止めない |
+| `serve` の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` を止め、ログイン画面の共有に使えるようポート 5900 を解放する |
+| `x11vnc` が上限内に起動しない、起動に失敗した、または接続受付の開閉に失敗した | `show` / `hide` | 理由を示して失敗する。`show` で起動した `x11vnc` はその `show` が失敗したら止める |
 
 ## `stealthserp serve`
 
@@ -472,6 +482,7 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 ### 共通の規定
 
 - ws エンドポイント: `--port` が無ければポート 9379、あればポート `<port>` で待ち受ける。ws エンドポイントは `ws://127.0.0.1:<port>/camoufox` になる
+- 画面共有: server 起動時は非公開。共有中に server が終了したら、その画面の VNC 接続をすべて切断して待受を終了する。再起動後の画面に共有を引き継がない
 - `playwright-core`: PATH 上の `playwright-cli` の実体から、同じインストール先の `playwright-core` を探す。`--playwright-core <path>` があれば `<path>`（`playwright-core` の package root ディレクトリ）を優先する
 - 状態ファイル: server は ws エンドポイントの準備ができた時点で、自分のプロセス ID、ブラウザのプロセス ID、Playwright server（Node 子プロセス）のプロセス ID、ws エンドポイント（仮想ディスプレイを使うときは `Xvfb` のプロセス ID も）を、state directory の `serve-<port>.json` へ書く。終了するとき、ブラウザ・Playwright server・`Xvfb` の停止を確認できたら削除する。確認できなかったときは残す
 - ログファイル: `serve start` が起動した server では、server 自身と `Xvfb` と Playwright server（Node 子プロセス）の stderr を、state directory の `serve-<port>.log` へ追記する。foreground の `serve` では、これらをログファイルに書かず、stderr へそのまま出力する

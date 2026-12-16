@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
+from stealthserp import login
 from stealthserp.args import DEFAULT_SERVE_PORT, ServeCommand, UsageError, parse_args
 from stealthserp.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
@@ -19,7 +20,7 @@ from stealthserp.browser.camoufox import (
     resolve_display_mode,
 )
 from stealthserp.browser.xvfb import XvfbError, XvfbProcess, start_xvfb, stop_xvfb
-from stealthserp.paths import get_serve_state_path
+from stealthserp.paths import get_serve_log_path, get_serve_state_path
 from stealthserp.serve.playwright_node import (
     SERVE_HOST,
     PlaywrightLaunchInterruptedError,
@@ -397,6 +398,14 @@ def _cleanup_serve_resources(*, port: int, resources: _ServeResources) -> list[s
             warnings.append(f"Could not confirm process exit: {', '.join(remaining)}.")
 
     if xvfb is not None:
+        if (
+            published_contents is not None
+            and resources.xvfb_started_at
+            and not login.stop_x11vnc_sharing(
+                xvfb, resources.xvfb_started_at, log_path=get_serve_log_path(port)
+            )
+        ):
+            warnings.append(f"Could not confirm x11vnc exit on display {xvfb.display}.")
         xvfb_stopped = stop_xvfb(xvfb)
         if not xvfb_stopped:
             all_stopped = False

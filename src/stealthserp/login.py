@@ -14,9 +14,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, suppress
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import IO, Any, Literal, TextIO
 
@@ -155,17 +155,23 @@ def read_login_state(state_path: Path | None = None) -> LoginTwitterState | None
 
 
 def read_running_login_state() -> LoginTwitterState | None:
-    inspection = _read_valid_state()
-    if not inspection or not inspection.login_identity or not inspection.x11vnc_identity:
+    inspection = _read_verifiable_state()
+    if inspection is None:
         return None
 
     state = inspection.state
     if not is_pid_alive(state.pid) or not is_pid_alive(state.x11vnc_pid):
         return None
-    if _process_identity(state.pid, "login", state.display) != inspection.login_identity:
-        return None
-    x11vnc = _process_identity(state.x11vnc_pid, "x11vnc", state.display, parent_pid=state.pid)
-    return state if x11vnc == inspection.x11vnc_identity else None
+    for name, pid, identity, parent in (
+        ("login", state.pid, inspection.login_identity, None),
+        ("x11vnc", state.x11vnc_pid, inspection.x11vnc_identity, state.pid),
+    ):
+        if identity and _process_identity(pid, name, state.display, parent_pid=parent) == identity:
+            continue
+        if _pid_reused(pid, identity):
+            return None
+        raise LoginTwitterError("Cannot verify the running login twitter screen.")
+    return state
 
 
 def _read_valid_state(state_path: Path | None = None) -> _ValidState | None:
@@ -174,6 +180,14 @@ def _read_valid_state(state_path: Path | None = None) -> _ValidState | None:
         inspection = _inspect_login_state_file(target)
     except LoginTwitterError:
         return None
+    return inspection if isinstance(inspection, _ValidState) else None
+
+
+def _read_verifiable_state(state_path: Path | None = None) -> _ValidState | None:
+    target = state_path if state_path is not None else get_login_twitter_state_path()
+    inspection = _inspect_login_state_file(target)
+    if isinstance(inspection, _CorruptState):
+        raise LoginTwitterError(f"Cannot verify processes in corrupt login state file {target}.")
     return inspection if isinstance(inspection, _ValidState) else None
 
 
@@ -379,13 +393,9 @@ def _require_linux_dependencies() -> str:
 
 
 async def _prepare_linux_state(state_path: Path) -> None:
-    inspection = _inspect_login_state_file(state_path)
-    if isinstance(inspection, _MissingState):
+    inspection = _read_verifiable_state(state_path)
+    if inspection is None:
         return
-    if isinstance(inspection, _CorruptState):
-        raise LoginTwitterError(
-            f"Cannot verify processes in corrupt login state file {state_path}."
-        )
 
     state = inspection.state
     identity = inspection.login_identity
@@ -441,7 +451,13 @@ def _pid_reused(pid: int, identity: str | None) -> bool:
 
 
 def _process_identity(
-    pid: int, name: str, display: str, *, parent_pid: int | None = None
+    pid: int,
+    name: str,
+    display: str,
+    *,
+    parent_pid: int | None = None,
+    log_path: Path | None = None,
+    serve_xvfb: bool = False,
 ) -> str | None:
     proc = _PROC_ROOT / str(pid)
     try:
@@ -450,13 +466,22 @@ def _process_identity(
             return None
         exe = (proc / "exe").stat()
         if name != "login":
-            executable = shutil.which(name)
-            if not executable or not os.path.samestat(exe, os.stat(executable)):
-                return None
-            if not (proc / "fd/2").samefile(get_login_twitter_log_path()):
-                return None
             args = (proc / "cmdline").read_bytes().split(b"\x00")
             display_arg = display.encode("ascii")
+            if serve_xvfb:
+                executable = proc / "cwd" / os.fsdecode(args[0])
+                if executable.name != name or not os.path.samestat(exe, executable.stat()):
+                    return None
+            else:
+                if log_path is None:
+                    executable = shutil.which(name)
+                    if not executable or not os.path.samestat(exe, os.stat(executable)):
+                        return None
+                elif (proc / "exe").readlink().name != name:
+                    return None
+                log_target = log_path if log_path is not None else get_login_twitter_log_path()
+                if not (proc / "fd/2").samefile(log_target):
+                    return None
             if name == "Xvfb" and args[1:2] != [display_arg]:
                 return None
             if name == "x11vnc" and args[1:3] != [b"-display", display_arg]:
@@ -468,7 +493,9 @@ def _process_identity(
         return None
 
 
-def _stop_stale_helper(pid: int, name: str, display: str, identity: str | None) -> bool:
+def _stop_stale_helper(
+    pid: int, name: str, display: str, identity: str | None, *, log_path: Path | None = None
+) -> bool:
     if sys.platform != "linux":
         return False
     if not identity or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
@@ -476,7 +503,7 @@ def _stop_stale_helper(pid: int, name: str, display: str, identity: str | None) 
     try:
         pidfd = os.pidfd_open(pid)
         try:
-            if _process_identity(pid, name, display) != identity:
+            if _process_identity(pid, name, display, log_path=log_path) != identity:
                 return _pid_reused(pid, identity)
             poller = select.poll()
             poller.register(pidfd, select.POLLIN)
@@ -485,14 +512,79 @@ def _stop_stale_helper(pid: int, name: str, display: str, identity: str | None) 
                 (signal.SIGKILL, _X11VNC_KILL_TIMEOUT_SEC),
             ):
                 signal.pidfd_send_signal(pidfd, sig)
-                if poller.poll(int(timeout_sec * _MS_PER_SEC)):
-                    return not is_pid_alive(pid) or _pid_reused(pid, identity)
+                events = poller.poll(int(timeout_sec * _MS_PER_SEC))
+                if events:
+                    return bool(events[0][1] & select.POLLIN)
             return False
         finally:
             os.close(pidfd)
     except ProcessLookupError:
         return not is_pid_alive(pid) or _pid_reused(pid, identity)
     except OSError:
+        return False
+
+
+def serve_xvfb_identity(pid: int, display: str, parent_pid: int, started_at: str) -> str:
+    identity = _process_identity(pid, "Xvfb", display, parent_pid=parent_pid, serve_xvfb=True)
+    boot_id, _, ticks = started_at.partition(":")
+    if not identity or not identity.startswith(f"{boot_id}:{pid}:{ticks}:"):
+        raise LoginTwitterError(f"Cannot verify Xvfb (pid {pid}) of serve (pid {parent_pid}).")
+    return identity
+
+
+@dataclass(frozen=True)
+class X11vncShare:
+    pid: int
+    identity: str
+    xvfb_identity: str
+
+    def remove_record(self, log_path: Path) -> None:
+        if _read_share_record(log_path) == self:
+            log_path.with_suffix(".vnc.json").unlink(missing_ok=True)
+
+
+def _read_share_record(log_path: Path) -> X11vncShare | None:
+    path = log_path.with_suffix(".vnc.json")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (ValueError, RecursionError) as exc:
+        raise LoginTwitterError(f"Invalid x11vnc state file {path}.") from exc
+    if isinstance(payload, dict):
+        pid = _parse_positive_int(payload.get("pid"))
+        xvfb_identity = payload.get("xvfb_identity")
+        if pid and isinstance(xvfb_identity, str):
+            identity = _parse_identity(payload.get("identity"), pid)
+            if identity:
+                return X11vncShare(pid, identity, xvfb_identity)
+    raise LoginTwitterError(f"Invalid x11vnc state file {path}.")
+
+
+def read_x11vnc_share(display: str, log_path: Path, xvfb_identity: str) -> X11vncShare | None:
+    share = _read_share_record(log_path)
+    if share is None or share.xvfb_identity != xvfb_identity:
+        return None
+    if not is_pid_alive(share.pid) or _pid_reused(share.pid, share.identity):
+        return None
+    if _process_identity(share.pid, "x11vnc", display, log_path=log_path) != share.identity:
+        raise LoginTwitterError(f"Cannot verify x11vnc (pid {share.pid}) on display {display}.")
+    return share
+
+
+def stop_x11vnc_process(share: X11vncShare, display: str, *, log_path: Path) -> bool:
+    if not _stop_stale_helper(share.pid, "x11vnc", display, share.identity, log_path=log_path):
+        return False
+    share.remove_record(log_path)
+    return True
+
+
+def stop_x11vnc_sharing(xvfb: XvfbProcess, started_at: str, *, log_path: Path) -> bool:
+    try:
+        identity = serve_xvfb_identity(xvfb.pid, xvfb.display, os.getpid(), started_at)
+        share = read_x11vnc_share(xvfb.display, log_path, identity)
+        return share is None or stop_x11vnc_process(share, xvfb.display, log_path=log_path)
+    except (LoginTwitterError, OSError):
         return False
 
 
@@ -551,12 +643,61 @@ async def _start_x11vnc_async(
         raise LoginTwitterError(f"Failed to start x11vnc: {exc}") from exc
 
 
+@contextmanager
+def start_x11vnc(
+    x11vnc_executable: str, display: str, log_file: Path, xvfb_identity: str
+) -> Generator[tuple[X11vncShare, float]]:
+    deadline = time.monotonic() + X11VNC_STARTUP_TIMEOUT_SEC
+    x11vnc = _start_x11vnc_guarded(
+        threading.Event(),
+        x11vnc_executable,
+        display,
+        log_file,
+        X11VNC_STARTUP_TIMEOUT_SEC,
+        defer_open=True,
+    )
+    share = None
+    try:
+        identity = _process_identity(
+            x11vnc.pid, "x11vnc", display, parent_pid=os.getpid(), log_path=log_file
+        )
+        if not identity:
+            raise LoginTwitterError(f"Cannot verify new x11vnc (pid {x11vnc.pid}).")
+        _verify_pidfd_signaling(x11vnc.pid)
+        share = X11vncShare(x11vnc.pid, identity, xvfb_identity)
+        _atomic_write_json(log_file.with_suffix(".vnc.json"), asdict(share))
+        yield share, deadline
+    except BaseException as exc:
+        if not _stop_x11vnc(x11vnc):
+            raise LoginTwitterError(
+                f"{exc} Could not confirm x11vnc (pid {x11vnc.pid}) exit."
+            ) from exc
+        if share is not None:
+            share.remove_record(log_file)
+        raise
+    if x11vnc._log_handle is not None:
+        _close_stream_safely(x11vnc._log_handle)
+
+
+def _verify_pidfd_signaling(pid: int) -> None:
+    try:
+        pidfd = os.pidfd_open(pid)
+        try:
+            signal.pidfd_send_signal(pidfd, 0)
+        finally:
+            os.close(pidfd)
+    except (AttributeError, OSError) as exc:
+        raise LoginTwitterError(f"Cannot safely stop x11vnc with pidfd: {exc}") from exc
+
+
 def _start_x11vnc_guarded(
     aborted: threading.Event,
     x11vnc_executable: str,
     display: str,
     log_file: Path,
     startup_timeout_sec: float,
+    *,
+    defer_open: bool = False,
 ) -> _X11vncProcess:
     if aborted.is_set():
         raise LoginTwitterError("x11vnc startup aborted.")
@@ -582,6 +723,7 @@ def _start_x11vnc_guarded(
             stdin=subprocess.DEVNULL,
             stdout=log_handle,
             stderr=log_handle,
+            start_new_session=defer_open,
         )
     except OSError as exc:
         _close_stream_safely(log_handle)
@@ -607,6 +749,8 @@ def _start_x11vnc_guarded(
             if remaining_sec <= 0:
                 break
             if is_ready and process.poll() is None:
+                if defer_open:
+                    return x11vnc
                 send_x11vnc_command(
                     x11vnc_executable,
                     display,
@@ -661,27 +805,38 @@ def x11vnc_pid_matches(
     return completed.stdout.strip() == f"aro=pid:{expected_pid}"
 
 
-def _verify_vnc_listeners(pid: int) -> None:
+def verify_vnc_listeners(pid: int) -> None:
     try:
         sockets = {os.readlink(fd) for fd in (_PROC_ROOT / str(pid) / "fd").iterdir()}
-        found_endpoint = False
+    except OSError as exc:
+        raise LoginTwitterError(
+            f"Cannot verify VNC listeners for x11vnc (pid {pid}): {exc}"
+        ) from exc
+
+    found_endpoint = False
+    for host, inode in read_vnc_listeners():
+        if f"socket:[{inode}]" not in sockets:
+            raise LoginTwitterError(
+                f"x11vnc (pid {pid}) does not own the VNC listener on {host} port {VNC_PORT}."
+            )
+        if str(host) == VNC_HOST:
+            found_endpoint = True
+    if not found_endpoint:
+        raise LoginTwitterError(f"x11vnc (pid {pid}) is not listening on {VNC_ENDPOINT}.")
+
+
+def read_vnc_listeners() -> list[tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, str]]:
+    listeners: list[tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, str]] = []
+    try:
         for host, inode in _vnc_listeners():
             if not host.is_loopback:
                 raise LoginTwitterError(
                     f"VNC port {VNC_PORT} is listening on non-loopback address {host}."
                 )
-            if f"socket:[{inode}]" not in sockets:
-                raise LoginTwitterError(
-                    f"x11vnc (pid {pid}) does not own the VNC listener on {host} port {VNC_PORT}."
-                )
-            if str(host) == VNC_HOST:
-                found_endpoint = True
+            listeners.append((host, inode))
     except (OSError, ValueError, IndexError) as exc:
-        raise LoginTwitterError(
-            f"Cannot verify VNC listeners for x11vnc (pid {pid}): {exc}"
-        ) from exc
-    if not found_endpoint:
-        raise LoginTwitterError(f"x11vnc (pid {pid}) is not listening on {VNC_ENDPOINT}.")
+        raise LoginTwitterError(f"Cannot verify VNC listeners: {exc}") from exc
+    return listeners
 
 
 def _vnc_listeners() -> Iterator[tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, str]]:
@@ -710,9 +865,11 @@ def send_x11vnc_command(
     *,
     deadline: float | None = None,
     aborted: threading.Event | None = None,
+    verify_target: Callable[[], None] | None = None,
 ) -> None:
-    if remote_command == "nodeny":
-        _verify_vnc_listeners(expected_pid)
+    verify_vnc_listeners(expected_pid)
+    if verify_target is not None:
+        verify_target()
     if aborted is not None and aborted.is_set():
         raise LoginTwitterError("x11vnc startup aborted.")
     timeout_sec = _X11VNC_COMMAND_TIMEOUT_SEC

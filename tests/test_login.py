@@ -18,6 +18,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from stealthserp import display as display_module
 from stealthserp import login as login_module
 from stealthserp.browser import session as session_module
 from stealthserp.browser.xvfb import XvfbProcess
@@ -310,7 +311,7 @@ def _install_linux_fakes(
     monkeypatch.setattr(login_module.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(login_module.subprocess, "run", fake_run)
     monkeypatch.setattr(login_module, "_can_bind_tcp", lambda host, port: not x11vnc_ready)
-    monkeypatch.setattr(login_module, "_verify_vnc_listeners", lambda pid: None)
+    monkeypatch.setattr(login_module, "verify_vnc_listeners", lambda pid: None)
     monkeypatch.setattr(session_module, "build_launch_options", fake_build_launch_options)
     monkeypatch.setattr(
         session_module,
@@ -636,6 +637,25 @@ async def test_run_login_twitter_linux_cleans_up_stale_state_and_proceeds(
     assert state_path.exists() is False
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity")
+def test_pidfd_confirms_exit_even_if_pid_still_appears_alive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _, _ = _configure_temp_paths(monkeypatch, tmp_path)
+    _write_process_state(monkeypatch, state_path)
+    identity = json.loads(state_path.read_text())["x11vnc_identity"]
+    monkeypatch.setattr(
+        os, "pidfd_open", lambda pid: os.open(os.devnull, os.O_RDONLY), raising=False
+    )
+    send_signal = Mock()
+    monkeypatch.setattr(signal, "pidfd_send_signal", send_signal, raising=False)
+    monkeypatch.setattr(login_module, "is_pid_alive", lambda pid: True)
+
+    assert login_module._stop_stale_helper(5501, "x11vnc", ":93", identity)
+    assert send_signal.call_count == 1
+    assert send_signal.call_args.args[1] == signal.SIGTERM
+
+
 def _write_process_state(monkeypatch: pytest.MonkeyPatch, state_path: Path) -> None:
     proc = login_module._PROC_ROOT
     boot_file = proc / "sys/kernel/random/boot_id"
@@ -749,11 +769,23 @@ def test_display_rejects_reused_or_unverified_login_and_x11vnc(
         state_path.write_text(json.dumps(payload))
 
     monkeypatch.setattr(login_module, "is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(display_module, "get_state_dir", lambda: tmp_path / "empty-state")
+    monkeypatch.setattr(login_module, "read_vnc_listeners", lambda: [("127.0.0.1", "123")])
+    monkeypatch.setattr(login_module, "verify_vnc_listeners", lambda pid: None)
     command = Mock(side_effect=AssertionError("unexpected display command"))
     monkeypatch.setattr(subprocess, "run", command)
     stderr = io.StringIO()
     assert run_display(action, stderr=stderr) == 1
-    assert stderr.getvalue() == "login twitter is not running.\n"
+    if action == "hide":
+        expected = (
+            f"Cannot identify the x11vnc listening on {login_module.VNC_ENDPOINT}: "
+            "it does not belong to login twitter or serve.\n"
+        )
+    elif mismatch == "start":
+        expected = "Nothing to show: no login twitter or serve is running on a virtual display.\n"
+    else:
+        expected = "Cannot verify the running login twitter screen.\n"
+    assert stderr.getvalue() == expected
     command.assert_not_called()
 
 
@@ -940,7 +972,7 @@ async def test_login_stops_helpers_without_opening_unverified_vnc(
         assert pid == process.pid
         raise login_module.LoginTwitterError("Cannot verify VNC listeners.")
 
-    monkeypatch.setattr(login_module, "_verify_vnc_listeners", fail_verification)
+    monkeypatch.setattr(login_module, "verify_vnc_listeners", fail_verification)
     stderr = io.StringIO()
     assert await run_login_twitter(platform="linux", stdout=io.StringIO(), stderr=stderr) == 1
     assert stderr.getvalue() == "Cannot verify VNC listeners.\n"
@@ -967,7 +999,7 @@ async def test_cancelling_vnc_verification_waits_for_cleanup_without_opening(
         loop.call_soon_threadsafe(verifying.set)
         assert release.wait(timeout=2)
 
-    monkeypatch.setattr(login_module, "_verify_vnc_listeners", wait_for_cancel)
+    monkeypatch.setattr(login_module, "verify_vnc_listeners", wait_for_cancel)
     starting = asyncio.create_task(
         login_module._start_x11vnc_async(
             x11vnc_executable="x11vnc", display=":91", log_file=log_path, startup_timeout_sec=10
