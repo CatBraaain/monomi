@@ -1,6 +1,6 @@
 # stealthserp CLI spec
 
-コマンド `stealthserp` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `mcp` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoufox）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、Playwright server の公開、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthserp` または `uvx stealthserp` で実行する。読者は、stealthserp を実装・レビューする開発者と、stealthserp を使うコーディングエージェントである。
+コマンド `stealthserp` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `playwright-cli` / `mcp` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、常駐ブラウザの Playwright server の公開と操作、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthserp` または `uvx stealthserp` で実行する。読者は、stealthserp を実装・レビューする開発者と、stealthserp を使うコーディングエージェントである。
 
 usage:
 
@@ -10,10 +10,11 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
        stealthserp login twitter
        stealthserp display show
        stealthserp display hide
-       stealthserp serve [--port <port>] [--playwright-core <path>]
-       stealthserp serve start [--port <port>] [--playwright-core <path>]
+       stealthserp serve [--port <port>]
+       stealthserp serve start [--port <port>]
        stealthserp serve stop [--port <port>]
-       stealthserp serve restart [--port <port>] [--playwright-core <path>]
+       stealthserp serve restart [--port <port>]
+       stealthserp playwright-cli [<args>...]
        stealthserp mcp
 ```
 
@@ -25,26 +26,26 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 | 項目 | 方式 |
 | --- | --- |
-| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthserp` で実行できる。上限は、依存の一部（`camoufox` が依存する `fpgen`、`twifork` が依存する `js2py-3-13`）が Python 3.15 で動かないことによる。wheel と sdist の両方に `LICENSE` と `THIRD_PARTY_LICENSES.md` を同梱する |
-| CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。ヘルプの表示には読み込まない |
-| 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、別に起動しておく server process を必要としない |
-| ブラウザ | Camoufox。ブラウザ本体の導入とブラウザ本体の位置の解決には、Python 版の公式 launcher（パッケージ `camoufox==0.5.9`）を使う。ブラウザの起動は、stealthserp が Playwright で `camoufox-bin` を直接行い、公式 launcher による fingerprint の生成と適用は行わない。`search`・`fetch`・`login twitter`・`mcp` は、公式 launcher が要求する `playwright`（1.63 未満）を stealthserp の依存として持つ。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する |
+| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthserp` で実行できる。wheel と sdist の両方に `LICENSE` と `THIRD_PARTY_LICENSES.md` を同梱する |
+| CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。stealthserp 自身のヘルプの表示には読み込まない |
+| 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、利用者による server の事前起動を必要としない |
+| ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
 | Linux の仮想ディスプレイ | stealthserp が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
-| `serve` の server 起動 | stealthserp が生成した起動オプションを Playwright の形式へ変換して、接続元の playwright-cli と同じインストール先の `playwright-core`（Node.js）を子プロセスとして `firefox.launchServer()` で Playwright server を起動する。公式 launcher 自身の `launchServer()` が起動する server は `playwright` 1.63 未満で動き、バージョンが異なるクライアントの ws 接続を拒否する（1.62 の server に 1.64 のクライアントが接続すると 428 で拒否される）ため使わない |
+| Playwright | `serve`、`search`、`fetch`、`stealthserp playwright-cli` は Python パッケージ `playwright==1.62.0` を共用する。`serve` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthserp playwright-cli` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
 | SERP parser | openserp は `karust/openserp` の commit `0f9eefd2691b47e5e77a8251aa8256b36ce869b2` とする。その Google・DuckDuckGo・Bing の parser を Python に移植する。移植したソースファイルには openserp の著作権表示を残す |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
 | 画面共有 | Linux で `Xvfb` と `x11vnc` を使う。`x11vnc` は localhost の 5900 番ポートだけで待ち受ける |
 | MCP | 公式の Python MCP SDK（パッケージ `mcp`）を使う。transport はローカルの stdio とする。検索と取得は CLI の `search` / `fetch` と同じ処理を共有する |
-| playwright-cli への接続 | `serve` が公開する ws エンドポイントを、playwright-cli は config（`.playwright/cli.config.json`）の `browser.remoteEndpoint` に指定して接続する |
+| 外部の playwright-cli からの接続 | server と Playwright の major / minor が一致するクライアントは、config（`.playwright/cli.config.json`）の `browser.remoteEndpoint` に `serve` が公開する ws エンドポイントを指定して接続できる |
+| 常駐ブラウザへの接続 | `search`、`fetch`、`stealthserp playwright-cli` は既定ポートの `serve` が公開する ws エンドポイントに接続する |
 
 ## 前提と依存
 
-- Camoufox 本体は、公式 launcher の install 先（Linux では `~/.cache/camoufox`）へ置く。ブラウザ本体が無いときは、ブラウザを起動する最初のコマンド（`search`、Camoufox 経路の `fetch`、`login twitter`、`serve`・`serve start`・`serve restart`、`mcp` の最初のブラウザ起動）で公式 launcher がダウンロードする（約 1.2 GB）。この導入には、公式 launcher による download・検証・展開を含む
-- 同じ導入先を使う複数の `stealthserp` プロセスは、Camoufox 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
-- Linux では、Camoufox の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る
+- Camoucat 本体は配布物に同梱しない。本体が無いときは、server、`login twitter`、`mcp` のいずれかが最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
+- 同じ導入先を使う複数の `stealthserp` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
+- Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。Linux の `login twitter` は PATH に `Xvfb` と `x11vnc` を要る。macOS・Windows の `login twitter` はこれらを要しない。VNC クライアントは利用者が用意する
-- `serve` は Node.js の `playwright-core` を要する。`--playwright-core` で指定しないときは、PATH 上の `playwright-cli` と、そのインストール先の `playwright-core` を要する
 - `fetch` の YouTube は `yt-dlp` を使う。一部の動画では字幕などの解決に外部の JavaScript runtime が必要になる。PATH 上で `yt-dlp` が利用できる Deno（`deno`）、Node.js（`node`）の順に自動選択する。どちらも使えないときは、runtime が必要な動画の取得は失敗する
 - `fetch` の GitHub は、`GITHUB_TOKEN` または `GH_TOKEN` 環境変数があれば認証付きで API を呼ぶ。Discussion は token が必須で、無いときは `github` の試行は失敗する
 - `login twitter` と `fetch` の `twifork` は X のアカウントを要る。`twifork` は `login twitter` が保存した Cookie を要る
@@ -57,10 +58,12 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 - backend: `fetch` の取得方法の種別。`reddit`、`stackoverflow`、`youtube`、`fxtwitter`、`twifork`、`github`、`hackernews`、`wikipedia`、`arxiv`、`rss`、`camoufox` の 11つ
 - 段: 1つの backend の中で順に試す取得方法の各段階（例: `reddit` の RSS・embed・oEmbed）。1つの backend が 1つの取得方法だけのとき、段は 1つである
 - 経路: `fetch` で、URL のパターンに対応して試行する backend の列。「経路の選択」で定める
-- Camoufox 経路: `camoufox` backend による取得。Camoufox でページを描き、trafilatura で本文を取り出す
-- 試行: `search` では 1つの engine について、`fetch` では 1つの backend について、結果を得るまでの一連の処理。Camoufox を使う試行は、新しいブラウザコンテキストでページを開き、解析と、Google の `search` では結果 URL の解決までを行う
+- Camoucat 経路: `camoufox` backend による取得。Camoucat でページを描き、trafilatura で本文を取り出す
+- 試行: `search` では 1つの engine について、`fetch` では 1つの backend について、結果を得るまでの一連の処理。Camoucat を使う試行は、新しいブラウザコンテキストでページを開き、解析と、Google の `search` では結果 URL の解決までを行う
 - challenge / captcha ページ: 「challenge / captcha の検出」の条件に一致するページ
 - ws エンドポイント: `serve` が公開する Playwright server の接続先 URL
+- 常駐ブラウザ: 既定のポート（9379）で待ち受ける `serve` の server が起動して所有する Camoucat
+- 枠: 常駐ブラウザを同時に使える `search` と `fetch` のプロセス数。全エージェント合わせて4つ
 - VNC の接続先: Linux で `login twitter` または `serve` の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
 - state directory: OS 既定の state directory（Linux では `$XDG_STATE_HOME`、無ければ `~/.local/state`）配下の `stealthserp`。Linux 以外の置き場所は実装に委ねる
 - cache directory: OS 既定の cache directory（Linux では `$XDG_CACHE_HOME`、無ければ `~/.cache`）配下の `stealthserp`。Windows では `%LOCALAPPDATA%\stealthserp\Cache`
@@ -79,23 +82,37 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 ### ブラウザの所有
 
-ブラウザは、各コマンドと server と MCP サーバーがそれぞれ所有し、起動し、自分の終了時に閉じる。コマンド間でブラウザを共有しない。
+server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有する。`search`、`fetch`、`stealthserp playwright-cli` は常駐ブラウザを使い回し、コマンドの終了後も server と常駐ブラウザは動き続ける。
 
 | ブラウザを使う主体 | 起動するタイミング | 閉じるタイミング |
 | --- | --- | --- |
-| `search` | コマンドの開始時 | コマンドの終了時 |
-| `fetch` | Camoufox 経路を試行するとき | コマンドの終了時 |
-| `login twitter` | コマンドの開始時（Linux では `Xvfb` と `x11vnc` も一緒に） | コマンドの終了時（Linux では `Xvfb` と `x11vnc` も一緒に） |
 | `serve` / `serve start` / `serve restart` の server | server の起動時 | server の終了時 |
+| `login twitter` | コマンドの開始時（Linux では `Xvfb` と `x11vnc` も一緒に） | コマンドの終了時（Linux では `Xvfb` と `x11vnc` も一緒に） |
 | `mcp` | ブラウザを必要とするツール呼び出しを最初に受けたとき（異常終了の後の再起動も同じ） | MCP サーバーの終了時 |
 
-`search`・`fetch`・`mcp` のツール呼び出しは、試行ごとに新しいブラウザコンテキストを使う。ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗したときは、エラー 1行を stderr へ出力して終了コード 1 で終わる（`mcp` ではツールエラーで返す）。コマンドと server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
+`search`・`fetch`・`mcp` のツール呼び出しは、試行ごとに新しいブラウザコンテキストを使う。`login twitter` と `mcp` では、ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗したときは、エラー 1行を stderr へ出力して終了コード 1 で終わる（`mcp` ではツールエラーで返す）。`login twitter` と `mcp` と server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
+
+### 常駐ブラウザの利用
+
+`search` はコマンドの開始時に、`fetch` は最初に Camoucat 経路を試行するときに、次の手順で常駐ブラウザを使う。Camoucat を使わない backend の試行は、この手順を行わず、枠も使わない。
+
+1. 枠を1つ取る。コマンドがブラウザを使い終わるまで占有する。4つすべてが使われていれば、空くまで待つ
+2. `serve start` の規定で server の稼働を確認し、稼働していなければ起動する。記録された ws エンドポイントへ接続する。この間は、進捗や警告は stderr へ出力し、ws エンドポイントと `Log:` の行は出力しない
+3. 試行が終わったら、その試行のブラウザコンテキストを閉じる
+4. コマンドの終了時（成功・失敗・中止のいずれも）に、接続を閉じて枠を放す。server は動き続ける
+
+| 条件・状態 | 結果 |
+| --- | --- |
+| 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `serve start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | エラー 1行を stderr へ出力し、終了コード 1 で終わる |
+
+切断後の再試行では、手順2をもう一度行う。server の起動または再接続に失敗したら、その再試行の失敗とし、追加の再試行は行わない。失敗理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。
 
 ### タイムアウト
 
 | 対象 | 上限 |
 | --- | --- |
-| ブラウザ（仮想ディスプレイを含む）の起動（Camoufox 本体の導入を除く） | 60秒 |
+| ブラウザ（仮想ディスプレイを含む）の起動（Camoucat 本体の導入を除く） | 60秒 |
+| `search`・`fetch` の常駐ブラウザへの接続 | 60秒 |
 | 検索ページ・取得対象ページの open（`DOMContentLoaded` まで） | 30秒 |
 | 検索結果または challenge / captcha の出現待ち | 5秒（250ms 間隔で検査） |
 | `search` の Google の opaque なリンクの解決（各 HTTP 要求） | 15秒 |
@@ -107,12 +124,14 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 | `login twitter` のログイン待ち（`auth_token` の出現待ち） | 10分（5秒間隔で検査） |
 | `serve stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
 | `serve stop` の、強制終了してからのプロセスの終了待ち | 2秒 |
-| `serve start` の、バックグラウンドの server の準備完了待ち（Camoufox 本体が導入済みのとき。ブラウザの起動と状態ファイルの書き込みを含む） | 90秒 |
-| `mcp` のツール呼び出し全体（Camoufox 本体の導入、ブラウザの起動、フォールバック、再試行を含む） | 300秒 |
+| `serve start` の、バックグラウンドの server の準備完了待ち（Camoucat 本体が導入済みのとき。ブラウザの起動と状態ファイルの書き込みを含む） | 90秒 |
+| `search`・`fetch` の枠の空き待ち | 上限なし。空くまで待つ |
+| server の停止（`serve stop`・`serve restart`・foreground の `serve` の終了シグナル）の、`search`・`fetch` がその server のブラウザを使い終わるまでの待ち | 上限なし。使い終わるまで待つ |
+| `mcp` のツール呼び出し全体（Camoucat 本体の導入、ブラウザの起動、フォールバック、再試行を含む） | 300秒 |
 
 ### challenge / captcha の検出
 
-ページが次の条件のいずれかに一致するとき、そのページを challenge / captcha ページとする。HTML との照合と URL の path との照合は大文字小文字を区別しない。「HTML のテキスト」は script 要素と style 要素を除いたページの文字列を指す。`search` は対象 engine の条件と Cloudflare の条件を適用し、`fetch` の Camoufox 経路は Cloudflare の HTML 条件と Google の HTML 条件を適用する。
+ページが次の条件のいずれかに一致するとき、そのページを challenge / captcha ページとする。HTML との照合と URL の path との照合は大文字小文字を区別しない。「HTML のテキスト」は script 要素と style 要素を除いたページの文字列を指す。`search` は対象 engine の条件と Cloudflare の条件を適用し、`fetch` の Camoucat 経路は Cloudflare の HTML 条件と Google の HTML 条件を適用する。
 
 - Cloudflare: HTML が次のいずれかを含む
   - `id="challenge-running"`、`id="challenge-form"`、`id="challenge-stage"`、`id="challenge-error-text"` のいずれか
@@ -130,16 +149,16 @@ usage: stealthserp search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 ### 出力先と終了コード
 
-この表はコマンドのプロセス単位の成功・失敗に適用する。`mcp` のツール呼び出し単位の成功・失敗には適用せず、`stealthserp mcp` 節に従う。
+この節は `stealthserp playwright-cli` 以外のコマンドに適用する。`stealthserp playwright-cli` の引数・出力・終了コードは同名の節に従う。下表はプロセス単位の成功・失敗を定める。`mcp` のツール呼び出し単位の成功・失敗は「`stealthserp mcp`」節に従う。
 
 | 条件 | 結果 |
 | --- | --- |
 | 成功 | 結果（Markdown、JSON、ws エンドポイント、VNC の接続先、保存完了のメッセージ）だけを stdout へ出力し、終了コード 0 で終わる。各サブコマンドの表に stdout への出力が無いときは、stdout には何も出さない |
 | 失敗 | エラーの内容を 1行の stderr へ出力し、stdout には何も出さず、終了コード 1 で終わる |
-| 進捗や警告（Camoufox 本体のダウンロード、ブラウザの起動ログ、`login twitter` のログイン待ちの案内など） | stderr へ出力する。stdout には出さない |
+| 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログ、`login twitter` のログイン待ちの案内など） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
-| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--engine` の値が `google`・`duckduckgo`・`bing` のいずれでもない、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である、`serve stop` に `--playwright-core` を渡した | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
-| `search`・`fetch`・`login twitter`・`mcp` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、ブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
+| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--engine` の値が `google`・`duckduckgo`・`bing` のいずれでもない、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
+| `search`・`fetch`・`login twitter`・`mcp` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、`search` と `fetch` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放ち、`login twitter` と `mcp` はブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
 
@@ -155,8 +174,8 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | `--json` がある | 出力 | 単一の JSON を stdout へ出力する |
 | `--json` が無い | 出力 | Markdown を stdout へ出力する |
 | 試行が challenge / captcha ページを検出した | 検索実行 | 同じ engine を新しいコンテキストで 1回だけ再試行する。再試行でも検出したら、その engine の失敗理由を `captcha` として次の engine へ進む |
-| 試行のページ open が失敗した | 検索実行 | 同じ engine を新しいコンテキストで 1回だけ再試行する。ブラウザとの接続が切れたときはブラウザを起動し直して再試行する。再試行も失敗したら、失敗理由を `timeout`（タイムアウトのとき）または `error: <メッセージ>`（それ以外のとき）として次の engine へ進む |
-| 試行の結果待ちの間にブラウザとの接続が切れた | 検索実行 | 切断した試行の失敗理由を `error: <メッセージ>` とする。初回の試行なら、ブラウザを起動し直して同じ engine を 1回だけ再試行する。再試行も失敗したら、失敗理由を問わず追加の再試行はせず、その試行の失敗理由で次の engine へ進む |
+| 試行のページ open が失敗した | 検索実行 | 同じ engine を新しいコンテキストで 1回だけ再試行する。ブラウザとの接続が切れたときは常駐ブラウザに接続し直して再試行する。再試行も失敗したら、失敗理由を `timeout`（タイムアウトのとき）または `error: <メッセージ>`（それ以外のとき）として次の engine へ進む |
+| 試行の結果待ちの間にブラウザとの接続が切れた | 検索実行 | 切断した試行の失敗理由を `error: <メッセージ>` とする。初回の試行なら、常駐ブラウザに接続し直して同じ engine を 1回だけ再試行する。再試行も失敗したら、失敗理由を問わず追加の再試行はせず、その試行の失敗理由で次の engine へ進む |
 | 試行の結果が 0件 | 検索実行 | 再試行せず、失敗理由を `no results` として次の engine へ進む |
 | 試行で parser が例外を投げた | 検索実行 | 再試行せず、失敗理由を `error: <メッセージ>` として次の engine へ進む |
 | 検索 URL の組立に失敗した | 検索実行 | 再試行せず、失敗理由を `error: <メッセージ>` として次の engine へ進む。`fallbacks` には失敗した試行として含める |
@@ -245,7 +264,7 @@ Google は `hl` に常に `<code>` を設定し、`gl` は対応表にある lan
 
 ## `stealthserp fetch <url>`
 
-`<url>` のパターンごとに、サイト別の backend か Camoufox 経路で取得する。
+`<url>` のパターンごとに、サイト別の backend か Camoucat 経路で取得する。
 
 ### 共通の規定
 
@@ -283,7 +302,7 @@ X の機能ページの名前は、`home`、`explore`、`notifications`、`messa
 
 ### サイト別の取得方法
 
-Camoufox を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoufox 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`）では、途中の段が失敗して後の段で成功した試行でも、失敗した段を `{backend, error}` として `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい（`search` が同じ engine の再試行を `fallbacks` に並べるのと同じ規則）。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`）では、途中の段が失敗して後の段で成功した試行でも、失敗した段を `{backend, error}` として `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい（`search` が同じ engine の再試行を `fallbacks` に並べるのと同じ規則）。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
@@ -316,15 +335,15 @@ Markdown の `- URL:`・`- Permalink:` と `--json` の `url` には、経路ご
 | `rss` | 入力 URL |
 | `camoufox` | リダイレクト後の最終 URL |
 
-### Camoufox 経路
+### Camoucat 経路
 
-Camoufox 経路へは、`github` の試行が失敗したあと、`rss` の試行が HTTP 要求に失敗したあと、`rss` の試行で HTTP 要求は成功したが応答を解析できなかったあとに進む。
+Camoucat 経路へは、`github` の試行が失敗したあと、`rss` の試行が HTTP 要求に失敗したあと、`rss` の試行で HTTP 要求は成功したが応答を解析できなかったあとに進む。
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
 | 実行 | 取得 | ページを開き（`DOMContentLoaded` まで）、`load` を最大 5秒待ち、`networkidle` を最大 5秒待つ。待っている間 250ms ごとに challenge / captcha を検査し、検出したら待ちを打ち切る。取得した HTML を trafilatura に渡し、本文の Markdown を出力する |
 | challenge / captcha ページを検出した | 取得 | 新しいコンテキストで 1回だけ再試行する。再試行でも検出したら、理由 `captcha` で失敗とする |
-| ページ open が失敗した | 取得 | 新しいコンテキストで 1回だけ再試行する。ブラウザとの接続が切れたときはブラウザを起動し直して再試行する。再試行も失敗したら、理由 `timeout`（タイムアウトのとき）または `error: <メッセージ>`（それ以外のとき）で失敗とする |
+| ページ open が失敗した | 取得 | 新しいコンテキストで 1回だけ再試行する。ブラウザとの接続が切れたときは常駐ブラウザに接続し直して再試行する。再試行も失敗したら、理由 `timeout`（タイムアウトのとき）または `error: <メッセージ>`（それ以外のとき）で失敗とする |
 | ページ open 後の HTTP ステータスが 4xx・5xx | 取得 | 再試行せず、理由 `http <ステータス>` で失敗とする |
 | trafilatura が本文を返さない | 取得 | 再試行せず、理由 `no content` で失敗とする |
 | 本文の抽出で例外が送出された | 取得 | 再試行せず、理由 `error: <メッセージ>` で失敗とする |
@@ -369,7 +388,7 @@ Camoufox 経路へは、`github` の試行が失敗したあと、`rss` の試�
   - ヘッダー行は `# <feed title>`、`- URL:`、`- Entries: <n> retrieved`
   - `## Entries (<n> retrieved)` に、エントリごとに `### <番号>. <title>`、`- Author:`（あれば）、`- Published:`（あれば）、`- Link:`、本文（summary / content）を置く
 
-Camoufox 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>` を置き、空行を 1つ挟んで trafilatura が返した本文を置く。`<title>` は trafilatura が返す metadata の title とする。`title` が無いときは `# <title>` 行とその次の空行を出力せず、1行目を `- URL: <url>` にする。trafilatura が返した本文の 1行目が `# <title>` であるときは、その行とその次の空行を本文から除く。除いたあとに本文が無くなったときは、`- URL: <url>` の行で終わる。
+Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>` を置き、空行を 1つ挟んで trafilatura が返した本文を置く。`<title>` は trafilatura が返す metadata の title とする。`title` が無いときは `# <title>` 行とその次の空行を出力せず、1行目を `- URL: <url>` にする。trafilatura が返した本文の 1行目が `# <title>` であるときは、その行とその次の空行を本文から除く。除いたあとに本文が無くなったときは、`- URL: <url>` の行で終わる。
 
 ```text
 # <title>
@@ -416,7 +435,7 @@ Camoufox 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 
 ## `stealthserp login twitter`
 
-Camoufox で X のログイン画面を開き、利用者がブラウザで手動でログインしたら、その Cookie を保存する。保存した Cookie は `fetch` の `twifork` が使う。CLI は認証情報を受け取らない。Linux・macOS・Windows で動く。
+Camoucat で X のログイン画面を開き、利用者がブラウザで手動でログインしたら、その Cookie を保存する。保存した Cookie は `fetch` の `twifork` が使う。CLI は認証情報を受け取らない。Linux・macOS・Windows で動く。
 
 ### OS ごとの準備と終了
 
@@ -483,9 +502,9 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 
 - ws エンドポイント: `--port` が無ければポート 9379、あればポート `<port>` で待ち受ける。ws エンドポイントは `ws://127.0.0.1:<port>/camoufox` になる
 - 画面共有: server 起動時は非公開。共有中に server が終了したら、その画面の VNC 接続をすべて切断して待受を終了する。再起動後の画面に共有を引き継がない
-- `playwright-core`: PATH 上の `playwright-cli` の実体から、同じインストール先の `playwright-core` を探す。`--playwright-core <path>` があれば `<path>`（`playwright-core` の package root ディレクトリ）を優先する
 - 状態ファイル: server は ws エンドポイントの準備ができた時点で、自分のプロセス ID、ブラウザのプロセス ID、Playwright server（Node 子プロセス）のプロセス ID、ws エンドポイント（仮想ディスプレイを使うときは `Xvfb` のプロセス ID も）を、state directory の `serve-<port>.json` へ書く。終了するとき、ブラウザ・Playwright server・`Xvfb` の停止を確認できたら削除する。確認できなかったときは残す
 - ログファイル: `serve start` が起動した server では、server 自身と `Xvfb` と Playwright server（Node 子プロセス）の stderr を、state directory の `serve-<port>.log` へ追記する。foreground の `serve` では、これらをログファイルに書かず、stderr へそのまま出力する
+- 停止: `serve stop`、`serve restart` の停止、foreground の `serve` が終了シグナルを受けたときは、その server のブラウザを使っている `search` と `fetch` が無くなるまで待ってから server の終了を要求する。待ちの間に新たに使い始めた `search` や `fetch` も使い終わるまで待つ。強制終了は、`search` や `fetch` がその server のブラウザを使っていないときだけ行う
 
 ### `stealthserp serve`
 
@@ -493,9 +512,8 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 | --- | --- | --- |
 | 実行 | 起動 | Playwright server を起動する。準備ができたら ws エンドポイントを 1行 stdout へ出力し、終了シグナルを受けるまで待ち続ける |
 | ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗した、または状態ファイルを書けなかった | 起動 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
-| `playwright-core` を特定できない（`--playwright-core` で指定した `playwright-core` を読み込めない場合を含む） | 起動 | `playwright-core not found. Install playwright-cli or pass --playwright-core <path>.` を stderr へ出力し、終了コード 1 で終了する |
 | ポートが既に使われている | 起動 | `Port <port> is already in use. Use --port to choose another port.` を stderr へ出力し、終了コード 1 で終了する |
-| SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | Playwright server とブラウザを閉じ、`Xvfb` を止め、終了コード 0 で終了する |
+| SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから、Playwright server とブラウザを閉じ、`Xvfb` を止め、終了コード 0 で終了する |
 | ブラウザが異常終了した | 終了 | エラー 1行を stderr へ出力し、終了コード 1 で終了する。ブラウザを起動し直さない |
 
 ### `stealthserp serve start`
@@ -504,13 +522,13 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 起動 | バックグラウンドの server を起動する前に、Camoufox 本体が導入済みかを確認する（確認方法は実装に委ねる）。`stealthserp serve`（`--port` と `--playwright-core` をそのまま渡す）をバックグラウンドで起動する |
-| Camoufox 本体が導入済みである | 起動 | 状態ファイルができるか、バックグラウンドの server が終了するか、「タイムアウト」の上限に達するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
-| Camoufox 本体が未導入である | 起動 | `Log: <ログファイルの path>` と、導入に数分を要することを stderr へ出す。上限を設けずに、状態ファイルができるかバックグラウンドの server が終了するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、終了コード 0 で終わる |
+| 実行 | 起動 | バックグラウンドの server を起動する前に、Camoucat 本体が導入済みかを確認する（確認方法は実装に委ねる）。`stealthserp serve`（`--port` をそのまま渡す）をバックグラウンドで起動する |
+| Camoucat 本体が導入済みである | 起動 | 状態ファイルができるか、バックグラウンドの server が終了するか、「タイムアウト」の上限に達するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
+| Camoucat 本体が未導入である | 起動 | `Log: <ログファイルの path>` と、導入に数分を要することを stderr へ出す。上限を設けずに、状態ファイルができるかバックグラウンドの server が終了するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、終了コード 0 で終わる |
 | 状態ファイルがあり、記録されたプロセスが stealthserp の `serve` として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
 | 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthserp の `serve` でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | バックグラウンドの server が起動に失敗して終了した | 起動 | その server が stderr に出したエラー 1行を stderr へ出力し、終了コード 1 で終了する。server がエラーを出さずに終了したときは `Background server exited before it was ready.` を、server を起動できないときはそのエラーの内容を、1行の stderr へ出力し、終了コード 1 で終了する |
-| Camoufox 本体が導入済みで、待ちが「タイムアウト」の上限に達した | 起動 | バックグラウンドの server を止め、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
+| Camoucat 本体が導入済みで、待ちが「タイムアウト」の上限に達した | 起動 | バックグラウンドの server を止め、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 | 待っている間に SIGINT / SIGTERM / SIGHUP を受け取った | 起動 | 自分が起動したバックグラウンドの server があれば止める。先行の `serve start` が起動した server は止めない。終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
 
 バックグラウンドの server は、`start` の終了後も動き続ける。
@@ -519,7 +537,7 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthserp の `serve` であれば終了を要求する。プロセスの終了を 10秒待ち、終わなければ `serve` のプロセスを強制終了してから 2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
+| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthserp の `serve` であれば、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのをもう一度待ってから `serve` のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
 | 状態ファイルが無い | 停止 | 何もせず終了コード 0 で終わる |
 | 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthserp の `serve` でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | プロセスの終了を確認できない | 停止 | 状態ファイルを削除せず、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
@@ -528,8 +546,22 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 停止 → 起動 | `serve stop`（`--port` を渡す）を行う。終了コード 0 で終わったら、`serve start`（`--port` と `--playwright-core` を渡す）を行う。出力と終了コードは、それぞれの規定に従う |
+| 実行 | 停止 → 起動 | `serve stop`（`--port` を渡す）を行う。終了コード 0 で終わったら、`serve start`（`--port` を渡す）を行う。出力と終了コードは、それぞれの規定に従う |
 | `serve stop` が終了コード 1 で終わった | 実行 | 起動せず、`serve stop` の出力のまま終了コード 1 で終わる |
+
+## `stealthserp playwright-cli`
+
+`open` のブラウザ接続先を除き、`playwright-cli` より後の引数とオプションは順序と値を保って内蔵 CLI に渡す。セッションの選択（`-s=<session>` や省略時の既定セッション）を含め、その解釈は内蔵 CLI に従う。内蔵 CLI の stdout、stderr、終了コードをそのまま返す。
+
+| 条件・操作 | 結果 |
+| --- | --- |
+| `--help`、`--version` などブラウザを必要としない操作 | server の起動やブラウザの導入・接続をせずに実行する |
+| `open [url]` でセッションを開く | `serve start` の規定で稼働中の server を使い、未起動なら起動する。常駐ブラウザに自動接続し、利用者の設定に別の接続先があっても常駐ブラウザの ws エンドポイントを優先する。URL があればそのページを開く |
+| server の自動起動に失敗した | エラー 1行を stderr へ出力し、終了コード 1 で終わる |
+| 開いたセッションで `snapshot` や `click <target>` を実行する | コマンドをまたいで同じセッションのページを操作する |
+| `close` を実行する | 選択したセッションだけを閉じる。他のセッションや実行中の検索・取得は継続する |
+
+server の自動起動や稼働確認で `serve start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthserp playwright-cli` は `search` と `fetch` の枠を使わない。
 
 ## `stealthserp mcp`
 
@@ -537,14 +569,14 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 ### セッション
 
-- クライアントが `stealthserp mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoufox 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
+- クライアントが `stealthserp mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoucat 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
 - サーバー識別名は `stealthserp` とし、`tools/list` で `search` と `fetch` を返す。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
 - stdin の EOF を受けたら、受付を終え、実行中の呼び出しを中止してブラウザと `Xvfb` を閉じ、終了コード 0 で終了する。SIGINT / SIGTERM / SIGHUP を受けたときは同じく閉じて、「出力先と終了コード」の終了コードで終了する
 - ツール呼び出し単位のエラーで MCP セッションは閉じない
 
 ### ブラウザの運用
 
-ブラウザの起動と終了のタイミングは「ブラウザの所有」に従う。ブラウザを必要とするツール呼び出しを受けた時点でブラウザが稼働していなければ（初回と、異常終了の後で同じ）、その呼び出しで Camoufox を起動する。起動したブラウザは MCP サーバーの終了まで使い回す。呼び出しごとに新しいブラウザコンテキストを使い、呼び出しの完了・失敗・中止時にそのコンテキストを閉じる。ブラウザとの接続が切れたときは、CLI の `search` / `fetch` と同じくブラウザを起動し直して再試行する。
+ブラウザの起動と終了のタイミングは「ブラウザの所有」に従う。ブラウザを必要とするツール呼び出しを受けた時点でブラウザが稼働していなければ（初回と、異常終了の後で同じ）、その呼び出しで Camoucat を起動する。起動したブラウザは MCP サーバーの終了まで使い回す。呼び出しごとに新しいブラウザコンテキストを使い、呼び出しの完了・失敗・中止時にそのコンテキストを閉じる。ブラウザとの接続が切れたときは、専用のブラウザを起動し直して再試行する。
 
 同時に 1つのツール呼び出しだけを処理する。
 
@@ -581,4 +613,4 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。
 
-300 秒は、有効な呼び出しを受け付けた時点から結果を確定するまでの上限で、Camoufox 本体の初回の導入、ブラウザの起動、検索のフォールバック、取得の再試行を含む。各段階の上限（「タイムアウト」の表）が先に達したときは、CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。
+300 秒は、有効な呼び出しを受け付けた時点から結果を確定するまでの上限で、Camoucat 本体の初回の導入、ブラウザの起動、検索のフォールバック、取得の再試行を含む。各段階の上限（「タイムアウト」の表）が先に達したときは、CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。

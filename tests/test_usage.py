@@ -12,17 +12,18 @@ EXPECTED_FULL_USAGE = (
     "       stealthserp login twitter\n"
     "       stealthserp display show\n"
     "       stealthserp display hide\n"
-    "       stealthserp serve [--port <port>] [--playwright-core <path>]\n"
-    "       stealthserp serve start [--port <port>] [--playwright-core <path>]\n"
+    "       stealthserp serve [--port <port>]\n"
+    "       stealthserp serve start [--port <port>]\n"
     "       stealthserp serve stop [--port <port>]\n"
-    "       stealthserp serve restart [--port <port>] [--playwright-core <path>]\n"
+    "       stealthserp serve restart [--port <port>]\n"
+    "       stealthserp playwright-cli [<args>...]\n"
     "       stealthserp mcp"
 )
 
 
-def test_full_usage_matches_expected_ten_lines() -> None:
+def test_full_usage_matches_expected_eleven_lines() -> None:
     assert usage.FULL_USAGE == EXPECTED_FULL_USAGE
-    assert len(usage.FULL_USAGE.splitlines()) == 10
+    assert len(usage.FULL_USAGE.splitlines()) == 11
 
 
 def test_full_usage_matches_spec_markdown_block() -> None:
@@ -58,10 +59,10 @@ def test_display_usage_matches_spec() -> None:
 
 def test_serve_usage_matches_spec() -> None:
     expected = (
-        "usage: stealthserp serve [--port <port>] [--playwright-core <path>]\n"
-        "       stealthserp serve start [--port <port>] [--playwright-core <path>]\n"
+        "usage: stealthserp serve [--port <port>]\n"
+        "       stealthserp serve start [--port <port>]\n"
         "       stealthserp serve stop [--port <port>]\n"
-        "       stealthserp serve restart [--port <port>] [--playwright-core <path>]"
+        "       stealthserp serve restart [--port <port>]"
     )
     assert usage.SERVE_USAGE == expected
 

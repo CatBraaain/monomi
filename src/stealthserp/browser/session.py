@@ -2,12 +2,12 @@ import asyncio
 import sys
 import time
 from collections.abc import Coroutine
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self
 
-from camoufox.utils import attach_context_defaults, spoofs_window_dimensions
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import (
     Browser,
@@ -15,6 +15,7 @@ from playwright.async_api import (
     Playwright,
     async_playwright,
 )
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
@@ -22,13 +23,15 @@ from playwright.async_api import (
 from stealthserp.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     build_launch_options,
-    ensure_camoufox_installed,
+    prepare_camoufox_launch,
     resolve_display_mode,
 )
 from stealthserp.browser.xvfb import XvfbProcess, start_xvfb, stop_xvfb
 
 _XVFB_STARTUP_TIMEOUT_SEC = 10.0
+_BROWSER_CONNECT_TIMEOUT_SEC = 60.0
 _BROWSER_CLOSE_TIMEOUT_SEC = 35.0
+_CONTEXT_CLOSE_TIMEOUT_SEC = 5.0
 _PLAYWRIGHT_STOP_TIMEOUT_SEC = 10.0
 _MIN_LAUNCH_TIMEOUT_SEC = 0.001
 _MS_PER_SEC = 1000.0
@@ -55,8 +58,25 @@ class BrowserLaunchError(Exception):
     pass
 
 
+class BrowserConnectionError(Exception):
+    pass
+
+
 class BrowserDisconnectedError(Exception):
     pass
+
+
+PAGE_OPERATION_ERRORS = (
+    PlaywrightError,
+    TargetClosedError,
+    BrowserDisconnectedError,
+    TimeoutError,
+    OSError,
+    EOFError,
+    RuntimeError,
+    ValueError,
+    asyncio.InvalidStateError,
+)
 
 
 def is_browser_disconnect_error(exc: BaseException) -> bool:
@@ -107,11 +127,11 @@ class BrowserSession:
             _warn_cleanup(await self.close())
 
         try:
-            executable_path = await asyncio.to_thread(ensure_camoufox_installed)
+            executable_path = await asyncio.to_thread(prepare_camoufox_launch)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            raise BrowserLaunchError(f"Failed to prepare Camoufox installation: {exc}") from exc
+            raise BrowserLaunchError(f"Failed to prepare Camoucat installation: {exc}") from exc
 
         try:
             await asyncio.wait_for(
@@ -213,6 +233,80 @@ class BrowserSession:
         )
 
 
+class SharedBrowserSession:
+    def __init__(self) -> None:
+        self._slot = AsyncExitStack()
+        self._runtime: BrowserRuntime | None = None
+
+    async def ensure_started(self) -> None:
+        if self._runtime is not None:
+            browser = self._runtime.browser
+            if browser is None or not browser.is_connected():
+                await self.restart()
+            return
+
+        from stealthserp.serve import browser_slot
+
+        try:
+            await self._slot.enter_async_context(browser_slot())
+            await self._connect()
+        except (OSError, BrowserConnectionError) as exc:
+            raise BrowserLaunchError(f"Failed to access shared browser: {exc}") from exc
+
+    async def restart(self) -> None:
+        warnings, cancelled = await finish_before_cancelling(self._disconnect())
+        _warn_cleanup(warnings)
+        if cancelled is not None:
+            raise cancelled
+        await self._connect()
+
+    async def new_context(self) -> BrowserContext:
+        await self.ensure_started()
+        if self._runtime is None or self._runtime.browser is None:
+            raise BrowserDisconnectedError("Shared browser disconnected")
+        return await self._runtime.browser.new_context()
+
+    async def close(self) -> list[str]:
+        try:
+            return await self._disconnect()
+        finally:
+            await self._slot.aclose()
+
+    async def _disconnect(self) -> list[str]:
+        runtime, self._runtime = self._runtime, None
+        if runtime is None:
+            return []
+        return await runtime.close(disconnect_warnings="suppress")
+
+    async def _connect(self) -> None:
+        from stealthserp.serve import ensure_server_async
+
+        self._runtime = BrowserRuntime()
+        endpoint = None
+        try:
+            endpoint = await ensure_server_async()
+            deadline = asyncio.get_running_loop().time() + _BROWSER_CONNECT_TIMEOUT_SEC
+            starting = asyncio.wait_for(async_playwright().start(), _BROWSER_CONNECT_TIMEOUT_SEC)
+            playwright, cancelled = await finish_before_cancelling(starting)
+            self._runtime.playwright = playwright
+            if cancelled is not None:
+                raise cancelled
+            async with asyncio.timeout_at(deadline):
+                self._runtime.browser = await playwright.firefox.connect(endpoint)
+            if not self._runtime.browser.is_connected():
+                raise BrowserDisconnectedError("Shared browser disconnected during connection")
+        except (TimeoutError, PlaywrightTimeoutError) as exc:
+            raise BrowserConnectionError("timeout") from exc
+        except Exception as exc:
+            message = _single_line(str(exc))
+            if endpoint:
+                message = message.replace(endpoint, "<server>")
+            raise BrowserConnectionError(f"error: {message}") from exc
+
+
+type BrowserClient = BrowserSession | SharedBrowserSession
+
+
 @dataclass
 class BrowserRuntime:
     browser: Browser | None = None
@@ -227,6 +321,8 @@ class BrowserRuntime:
         deadline: float,
         register_browser: Literal["before_defaults", "after_defaults"],
     ) -> None:
+        from camoucat import utils as camoucat_utils
+
         launch_opts = await asyncio.to_thread(
             build_launch_options,
             headless=headless,
@@ -248,7 +344,9 @@ class BrowserRuntime:
         if register_browser == "before_defaults":
             self.browser = browser
         # Avoid Juggler viewport deadlock on 2nd page (https://github.com/daijro/camoufox/issues/666).
-        attach_context_defaults(browser, spoofs_window_dimensions(launch_opts))
+        camoucat_utils.attach_context_defaults(
+            browser, camoucat_utils.spoofs_window_dimensions(launch_opts), launch_proxy=False
+        )
         if register_browser == "after_defaults":
             self.browser = browser
 
@@ -286,6 +384,18 @@ class BrowserRuntime:
                 warnings.append(f"Failed to stop Playwright: {_single_line(str(exc))}")
 
         return warnings
+
+
+async def close_context_safely(context: BrowserContext) -> None:
+    try:
+        _, cancelled = await finish_before_cancelling(
+            asyncio.wait_for(context.close(), timeout=_CONTEXT_CLOSE_TIMEOUT_SEC)
+        )
+        if cancelled is not None:
+            raise cancelled
+    except PAGE_OPERATION_ERRORS as exc:
+        if not is_browser_disconnect_error(exc):
+            _warn_cleanup([f"failed to close browser context: {_single_line(str(exc))}"])
 
 
 async def finish_before_cancelling[T](

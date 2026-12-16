@@ -12,15 +12,21 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 
 従来の取得手段は、検索結果の解析を別プロセスのサーバーに任せ、本文の抽出に Python を使い、ブラウザ本体を別に管理するなど外部依存が多く、独立したソフトウェアとして再利用しにくい。
 
+検索やページ取得のたびにブラウザを起動すると、毎回起動待ちが発生する。複数のエージェントが同時に実行すると、ブラウザの数に応じてメモリ消費も増える。
+
+常駐ブラウザを操作する CLI を別途導入すると、サーバーと CLI が使う Playwright のバージョンが合わず、接続できないことがある。
+
 ## 目的
 
-利用者が、ロボット検出を受けにくいブラウザ（Camoufox）経由で、検索結果とページ本文をコマンドラインから取得できるようにする。サイトごとの API で得られる情報も、ブラウザで描かずに直接取得できるようにする。利用者が X に手動でログインし、そのログイン状態を使って取得できるようにする。あわせて、コーディングエージェントが Playwright クライアントから同じ Camoufox を操作でき、MCP クライアントから検索と取得を行えるようにする。
+利用者が、ロボット検出を受けにくいブラウザ（Camoucat）経由で、検索結果とページ本文をコマンドラインから取得できるようにする。サイトごとの API で得られる情報も、ブラウザで描かずに直接取得できるようにする。利用者が X に手動でログインし、そのログイン状態を使って取得できるようにする。あわせて、コーディングエージェントが検索や取得に使うのと同じ Camoucat を Playwright で操作でき、MCP クライアントから検索と取得を行えるようにする。
 
 ## 期待する成果
 
 - 利用者が `stealthserp search "<query>"` で、言語と検索エンジンを指定して検索結果を Markdown または JSON で得られる
 - 利用者が `stealthserp fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・Reddit・Stack Overflow・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
 - 利用者が `stealthserp login twitter` で X に手動でログインし、ログイン状態を保存できる。保存したログイン状態で `stealthserp fetch` がログインを要る情報を取得できる。ログイン中の画面は `stealthserp display show` / `stealthserp display hide` で共有・非公開にできる
+- 複数のエージェントが `search` と `fetch` で `serve` の常駐ブラウザを使い回せる。あらかじめ起動しておけば初回から利用でき、未起動ならブラウザが必要になった時点で自動起動する
+- コーディングエージェントが `stealthserp playwright-cli` で接続先を指定せずに同じ常駐ブラウザを操作し、複数のコマンドにわたって同じページで作業を続けられる
 - コーディングエージェントが `stealthserp serve` の ws エンドポイントに playwright-cli で接続し、ブラウザを操作できる
 - 自動操作を一時中断し、`stealthserp display show` で `serve` の画面を共有して利用者が手動操作できる。`stealthserp display hide` で共有を終了した後、エージェントは手動操作の結果を保った同じセッションで自動操作を再開できる
 - コーディングエージェントが MCP クライアントから、検索結果とページ本文を取得できる
@@ -28,9 +34,13 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 ## 制約
 
 - 検索と取得は、検索エンジンや取得対象のサイトの API キーを必須としない。GitHub は、利用者が token を環境変数で渡せば認証付きで使う
-- Python で実装し、`uv` で管理されるパッケージとして配布する。Python 3.12 から 3.14 で動き、`uvx stealthserp` で実行できる。Go の runtime や、別に起動しておく server process を必要としない
-- Camoufox は公式 launcher（Python パッケージ `camoufox`）を使う。ブラウザ本体は配布物に同梱せず、実行時に公式 launcher が利用者の環境へ導入する
-- ブラウザは、それを起動したコマンド・server・MCP サーバーが所有し、それぞれの終了時に閉じる。コマンド間でブラウザを共有しない
+- Python で実装し、`uv` で管理されるパッケージとして配布する。Python 3.12 から 3.14 で動き、`uvx stealthserp` で実行できる。Go の runtime や、利用者によるサーバーの事前起動を必要としない
+- Camoucat は公式 launcher（Python パッケージ `camoucat`）を使う。ブラウザ本体は配布物に同梱せず、実行時に公式 launcher が利用者の環境へ導入する
+- `serve`、`search`、`fetch`、`stealthserp playwright-cli` は同じ Python 版 Playwright を使い、ブラウザ操作用の CLI はそのパッケージの内蔵 CLI を使う。Node.js、npm、外部の `playwright-cli` の別途導入を必要としない
+- 常駐ブラウザは `serve` が所有し、`search`、`fetch` やブラウザ操作用の CLI が終了しても維持する。`search` と `fetch` のブラウザコンテキストはリクエストごとに分離する
+- 常駐ブラウザを使う `search` と `fetch` は、全エージェント合わせて最大4件を同時に処理し、超過分は空きを待つ。API だけで完結する取得はこの制限を受けない
+- 常駐ブラウザの停止・再起動は、実行中の検索・取得がブラウザを使い終わるまで待つ
+- `login twitter` と MCP サーバーはそれぞれ専用のブラウザを所有し、自身の終了時に閉じる
 - ページ本文の抽出は Python の `trafilatura` を使う
 - 検索結果の解析は、openserp（MIT）の実装を移植した内蔵 parser で行う。対象は Google・DuckDuckGo・Bing の 3 engine で、organic の結果（タイトル・URL・スニペット）の取り出しに限る
 - openserp は MIT ライセンスであり、移植した部分には元の著作権表示を残す

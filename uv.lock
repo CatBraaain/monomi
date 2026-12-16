@@ -151,15 +151,27 @@ wheels = [
 ]
 
 [[package]]
-name = "camoufox"
-version = "0.5.9"
+name = "camoucat"
+version = "0.5.12"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "camoucore" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/05/39/54d39acd5a34ca91a503173ada1c4faf873d5bb082e92a945dbbb18c588b/camoucat-0.5.12.tar.gz", hash = "sha256:673822690c992afcfa8028d62c53ac2a8bb02bf08e0f5f0f90f9fb76d170d105", size = 40710, upload-time = "2026-12-14T18:25:34.684Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b3/2c/aefc3cd51aa6dc729742696eaca9de5a7b5a43184dc85a5739f70232bee9/camoucat-0.5.12-py3-none-any.whl", hash = "sha256:931ec4b556df20d887709d41767f205e335b8eb6ee21c34d573eaa9705271191", size = 23910, upload-time = "2026-12-14T18:25:33.542Z" },
+]
+
+[[package]]
+name = "camoucore"
+version = "0.8.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fpgen" },
     { name = "inquirer" },
     { name = "language-tags" },
+    { name = "myuri" },
     { name = "numpy" },
-    { name = "orjson" },
     { name = "platformdirs" },
     { name = "playwright" },
     { name = "pysocks" },
@@ -171,9 +183,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "ua-parser" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f6/aa/d0a0a3eb95a5b22c4b2148cff5bf5eae76acad06bca36958ab1713fba9f2/camoufox-0.5.9.tar.gz", hash = "sha256:8d71f1c8d36323ee0d2ea1fd4c6de3ee4a7cdf95bf296b90b96d9096dc2f802c", size = 212904, upload-time = "2026-11-01T06:22:06.491Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/86/20/9372c91cb25adbafe5039f18ae4d84dd9a55e0e1c7b31ff0f434a5383a82/camoucore-0.8.3.tar.gz", hash = "sha256:6ca197e2ec391143d2caa093929bdf680760b9fd5bc6da4b1aaf507ae509119b", size = 365873, upload-time = "2026-12-14T15:54:02.493Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/80/3f/1fb0d652df9a8541bddf032f2c73e7d7a3034093913da10aed344981e3db/camoufox-0.5.9-py3-none-any.whl", hash = "sha256:9f063e2c0356491221a53dc93148174f5fe854382eda9570e30572f10759f577", size = 222658, upload-time = "2026-11-01T06:22:04.653Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/91/03dc260c2d06dd2dbf10e87d42e99bc370adec0a8396f421a7ad3e5d3838/camoucore-0.8.3-py3-none-any.whl", hash = "sha256:d4da5f482b399e8f240e62a6166896d487e4dc26760a0591ccdbb89ab60cf5b2", size = 403633, upload-time = "2026-12-14T15:54:00.893Z" },
 ]
 
 [[package]]
@@ -445,6 +457,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/e3/73/6503028a2105194d139a463e6b9c5586ace65ba6fb8120852e444a1a1c15/cryptography-51.0.1-pp312-pypy312_pp80-manylinux_2_34_aarch64.whl", hash = "sha256:113c0b44fd338759c34f3abeb13e702f1eafba3208ab17657a837871ce6be955", size = 4841127, upload-time = "2026-12-04T04:10:33.062Z" },
     { url = "https://files.pythonhosted.org/packages/76/4c/828e5e5b73593ed694896aaaa5ee532883529090932f6e1704169b56da0b/cryptography-51.0.1-pp312-pypy312_pp80-manylinux_2_34_x86_64.whl", hash = "sha256:1f4ade0139eedcecb3777744c75b200b1886ca5d039f817030f5b6f49fdc40b8", size = 4878349, upload-time = "2026-12-04T04:10:34.726Z" },
     { url = "https://files.pythonhosted.org/packages/e5/b7/c528a77e13748c9cca7c23a270e5bd7400ef3697cf0951b768ffab254d3a/cryptography-51.0.1-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:8d0835ab911560fe3f05a7788962702100bdc7a0673448f9079fe1daf5218a80", size = 3930455, upload-time = "2026-12-04T04:10:36.457Z" },
+]
+
+[[package]]
+name = "cursory"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/00/c3/7b2165024b32f7e69a98d9db2445e206727be4064369c94135364e4ddbaf/cursory-2.1.0.tar.gz", hash = "sha256:1de26d373fc3f844b383a97e5a472f433c9878b3c934aa804146803e4c26686f", size = 658486, upload-time = "2026-10-17T15:48:45.061Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/45/a7/3029510f9c09cd2727f026ed0d1a98d2ed525b435996db0279968fdcc599/cursory-2.1.0-py3-none-any.whl", hash = "sha256:eee566900a6f0356c5fe0cb972fb3bf91bece6a118e7700e576ec50d974c811e", size = 651730, upload-time = "2026-10-17T15:48:42.997Z" },
 ]
 
 [[package]]
@@ -943,6 +967,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/df/70/1675da133ea92227da41bf5b24e1c66be597ff736a1533ade41da986852f/mutagen-1.48.1.tar.gz", hash = "sha256:8f95637ab9f6f305cec6bd1294e197debe207998e3e068596563c74f86b0a173", size = 1276978, upload-time = "2026-06-25T09:47:32.443Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/47/d8/a29e4e3991765e7ce4ed1f7e4074fe1ba9da03e0048639734de60f9cadb9/mutagen-1.48.1-py3-none-any.whl", hash = "sha256:4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7", size = 195706, upload-time = "2026-06-25T09:47:30.296Z" },
+]
+
+[[package]]
+name = "myuri"
+version = "5.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cursory" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/08/b7/aed4c2d6d5717a2f77dba820771d5acaf77ebe8989ace82176a047a4d3b3/myuri-5.1.1.tar.gz", hash = "sha256:fb54d60589f9aaa8a544c6bb386375b5150eab19343a35dc1dd0366e390334e0", size = 84473, upload-time = "2026-12-12T00:50:54.114Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a0/b9/286c57e6fec7576817a1165aa4b4132073121f850b6a54653a021702a987/myuri-5.1.1-py3-none-any.whl", hash = "sha256:0af74093f7ff8866f33f342bed95791fb79c6adee3a9c692856e5ce81f2f2b56", size = 82653, upload-time = "2026-12-12T00:50:52.817Z" },
 ]
 
 [[package]]
@@ -1765,7 +1801,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anyio" },
     { name = "beautifulsoup4" },
-    { name = "camoufox" },
+    { name = "camoucat" },
     { name = "httpx" },
     { name = "idna" },
     { name = "lxml" },
@@ -1790,12 +1826,12 @@ dev = [
 requires-dist = [
     { name = "anyio" },
     { name = "beautifulsoup4" },
-    { name = "camoufox", specifier = "==0.5.9" },
+    { name = "camoucat", specifier = "==0.5.12" },
     { name = "httpx" },
     { name = "idna" },
     { name = "lxml" },
     { name = "mcp", specifier = ">=2,<3" },
-    { name = "playwright", specifier = "<1.63" },
+    { name = "playwright", specifier = "==1.62.0" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "soupsieve" },
     { name = "trafilatura" },

@@ -3,7 +3,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping
 
-from stealthserp.browser.session import BrowserLaunchError, BrowserSession
+from stealthserp.browser.session import BrowserClient, BrowserLaunchError, BrowserSession
 from stealthserp.fetch.camoufox_backend import CamoufoxOutcome, fetch_via_camoufox
 from stealthserp.fetch.format import extract_title_from_markdown
 from stealthserp.fetch.router import route_url, validate_fetch_url
@@ -21,7 +21,7 @@ from stealthserp.fetch.types import (
 )
 from stealthserp.signals import DeadlineExceededError, check_deadline, current_deadline
 
-BackendHandler = Callable[[RouteMatch, BrowserSession | None], Awaitable[BackendOutcome]]
+BackendHandler = Callable[[RouteMatch, BrowserClient | None], Awaitable[BackendOutcome]]
 
 _MS_PER_SEC = 1000.0
 _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
@@ -41,7 +41,7 @@ _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
 async def execute_fetch(
     url: str,
     *,
-    session: BrowserSession | None = None,
+    session: BrowserClient | None = None,
     backend_overrides: Mapping[BackendName, BackendHandler] | None = None,
     deadline: float | None = None,
 ) -> FetchResponse:
@@ -132,7 +132,7 @@ def _load_backend_handler(backend: BackendName) -> BackendHandler:
 
 async def _camoufox_backend_handler(
     route: RouteMatch,
-    session: BrowserSession | None,
+    session: BrowserClient | None,
 ) -> BackendOutcome:
     if session is None:
         raise RuntimeError("BrowserSession is required for camoufox backend")

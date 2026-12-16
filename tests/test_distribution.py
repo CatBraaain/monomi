@@ -2,6 +2,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from email.parser import BytesParser
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,10 @@ def test_distribution_licenses_and_wheel_startup(
     (wheel,) = tmp_path.glob("*.whl")
     package = sdist.name.removesuffix(".tar.gz")
     with tarfile.open(sdist) as source, zipfile.ZipFile(wheel) as binary:
+        metadata = BytesParser().parsebytes(binary.read(f"{package}.dist-info/METADATA"))
+        dependencies = metadata.get_all("Requires-Dist", [])
+        assert "camoucat==0.5.12" in dependencies
+        assert "playwright==1.62.0" in dependencies
         for name in ("LICENSE", "THIRD_PARTY_LICENSES.md"):
             expected = (root / name).read_bytes()
             entry = source.extractfile(f"{package}/{name}")

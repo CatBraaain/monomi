@@ -1,27 +1,33 @@
+import asyncio
+import math
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
-from contextlib import ExitStack, suppress
-from dataclasses import dataclass
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, ExitStack, suppress
 from pathlib import Path
 from typing import Literal, TextIO
 
 from stealthserp.args import DEFAULT_SERVE_PORT, ServeCommand
-from stealthserp.browser.camoufox import is_camoufox_installed
+from stealthserp.browser.camoufox import CamoufoxError, is_camoufox_installed
 from stealthserp.paths import get_serve_log_path, get_serve_state_path
+from stealthserp.serve.playwright_node import PlaywrightLaunchInterruptedError, run_launch_step
 from stealthserp.serve.server import (
     SERVE_LAUNCH_ID_ENV,
     SERVE_LOG_FILE_ENV,
     SERVE_STARTUP_ERROR_FILE_ENV,
+    STARTUP_TIMEOUT_PREFIX,
+    ServeError,
     run_serve,
 )
+from stealthserp.serve.slots import client_slot, idle_browser, is_closing
 from stealthserp.serve.state import (
     CorruptState,
     MissingState,
-    RecordedChildPids,
     ServeState,
     ServeStateError,
     ValidState,
@@ -32,17 +38,18 @@ from stealthserp.serve.state import (
     remove_serve_state,
     windows_stop_path,
 )
-from stealthserp.signals import exit_code_for_signal, managed_signals
+from stealthserp.signals import SignalInterrupted, managed_signals
 from stealthserp.startup_lock import open_startup_lock, try_lock
 
 SERVE_START_READY_TIMEOUT_SEC = 90.0
+_CRASH_CLEANUP_TIMEOUT_SEC = 5.0
 SERVE_STOP_GRACEFUL_TIMEOUT_SEC = 10.0
 SERVE_STOP_FORCE_TIMEOUT_SEC = 2.0
 SERVE_POLL_INTERVAL_SEC = 0.05
 BACKGROUND_EXITED_MESSAGE = "Background server exited before it was ready."
 
 _SERVER_MODULE = "stealthserp.serve.server"
-_CAMOUFOX_INSTALL_NOTICE = "Camoufox is not installed yet; downloading and setting up the browser may take several minutes."
+_CAMOUFOX_INSTALL_NOTICE = "Camoucat is not installed yet; downloading and setting up the browser may take several minutes."
 _WINDOWS_DETACHED_PROCESS = 0x00000008
 _WINDOWS_CREATE_NEW_PROCESS_GROUP = 0x00000200
 
@@ -57,14 +64,12 @@ def dispatch_serve(
         case "run":
             return run_serve(
                 port=cmd.port,
-                playwright_core=cmd.playwright_core,
                 stdout=stdout,
                 stderr=stderr,
             )
         case "start":
             return run_serve_start(
                 port=cmd.port,
-                playwright_core=cmd.playwright_core,
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -76,7 +81,6 @@ def dispatch_serve(
         case "restart":
             return run_serve_restart(
                 port=cmd.port,
-                playwright_core=cmd.playwright_core,
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -85,108 +89,190 @@ def dispatch_serve(
 def run_serve_start(
     *,
     port: int = DEFAULT_SERVE_PORT,
-    playwright_core: str | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     ready_timeout_sec: float = SERVE_START_READY_TIMEOUT_SEC,
 ) -> int:
-    out_stream = stdout if stdout is not None else sys.stdout
     err_stream = stderr if stderr is not None else sys.stderr
-    state_path = get_serve_state_path(port)
-    log_path = get_serve_log_path(port)
+    try:
+        _start_with_signals(
+            port=port,
+            stderr=err_stream,
+            stdout=stdout if stdout is not None else sys.stdout,
+            ready_timeout_sec=ready_timeout_sec,
+        )
+        return 0
+    except SignalInterrupted as exc:
+        return exc.exit_code
+    except (ServeError, TimeoutError) as exc:
+        _write_error(err_stream, str(exc))
+        return 1
 
+
+def browser_slot(*, port: int = DEFAULT_SERVE_PORT) -> AbstractAsyncContextManager[None]:
+    return client_slot(get_serve_state_path(port))
+
+
+def ensure_server(*, port: int = DEFAULT_SERVE_PORT, stderr: TextIO | None = None) -> str:
+    return _start_with_signals(port=port, stderr=stderr if stderr is not None else sys.stderr)
+
+
+async def ensure_server_async(
+    *, port: int = DEFAULT_SERVE_PORT, stderr: TextIO | None = None
+) -> str:
+    cancelled = threading.Event()
+
+    worker = asyncio.create_task(
+        asyncio.to_thread(
+            _ensure_server,
+            port=port,
+            stderr=stderr if stderr is not None else sys.stderr,
+            cancelled=cancelled,
+            verify_children=True,
+        )
+    )
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancelled.set()
+        with suppress(PlaywrightLaunchInterruptedError, ServeError, TimeoutError):
+            await worker
+        raise
+
+
+def _start_with_signals(
+    *,
+    port: int,
+    stderr: TextIO,
+    stdout: TextIO | None = None,
+    ready_timeout_sec: float = SERVE_START_READY_TIMEOUT_SEC,
+) -> str:
+    cancelled = threading.Event()
     interrupted_signums: list[int] = []
 
     def handle_signal(signum: int) -> None:
-        if not interrupted_signums:
-            interrupted_signums.append(signum)
+        interrupted_signums.append(signum)
+        cancelled.set()
 
-    with managed_signals(on_signal=handle_signal), ExitStack() as stack:
+    with managed_signals(on_signal=handle_signal):
+        try:
+            return _ensure_server(
+                port=port,
+                stderr=stderr,
+                stdout=stdout,
+                ready_timeout_sec=ready_timeout_sec,
+                cancelled=cancelled,
+            )
+        except PlaywrightLaunchInterruptedError:
+            raise SignalInterrupted(interrupted_signums[0]) from None
+
+
+def _ensure_server(
+    *,
+    port: int,
+    stderr: TextIO,
+    cancelled: threading.Event,
+    verify_children: bool = False,
+    stdout: TextIO | None = None,
+    ready_timeout_sec: float = SERVE_START_READY_TIMEOUT_SEC,
+) -> str:
+    def check_cancelled() -> None:
+        if cancelled.is_set():
+            raise PlaywrightLaunchInterruptedError("Server startup interrupted.")
+
+    state_path = get_serve_state_path(port)
+    log_path = get_serve_log_path(port)
+    with ExitStack() as stack:
         try:
             lock = stack.enter_context(open_startup_lock(state_path))
-            while not interrupted_signums and not try_lock(lock):
+            while not try_lock(lock):
+                check_cancelled()
+                time.sleep(SERVE_POLL_INTERVAL_SEC)
+            while is_closing(state_path):
+                check_cancelled()
                 time.sleep(SERVE_POLL_INTERVAL_SEC)
         except OSError as exc:
-            _write_error(err_stream, f"Failed to lock serve startup for port {port}: {exc}")
-            return 1
-        if interrupted_signums:
-            return exit_code_for_signal(interrupted_signums[0])
+            raise ServeError(f"Failed to lock serve startup for port {port}: {exc}") from exc
 
-        existing_result = _prepare_existing_state_for_start(
-            port=port,
-            state_path=state_path,
-            log_path=log_path,
-            out_stream=out_stream,
-            err_stream=err_stream,
-        )
-        if existing_result is not None:
-            return existing_result
-
-        if interrupted_signums:
-            return exit_code_for_signal(interrupted_signums[0])
-
-        camoufox_installed = is_camoufox_installed()
-        startup_error_path = _build_startup_error_path(state_path)
-        launch_id = uuid.uuid4().hex
-        deadline = time.monotonic() + ready_timeout_sec if camoufox_installed else None
-
+        check_cancelled()
         try:
-            child = _spawn_background_server(
-                port=port,
-                playwright_core=playwright_core,
-                log_path=log_path,
-                startup_error_path=startup_error_path,
-                launch_id=launch_id,
-            )
-        except OSError as exc:
-            _write_error(err_stream, f"Failed to start background server: {exc}")
-            return 1
-
-        if not camoufox_installed:
-            print(f"Log: {log_path}", file=err_stream, flush=True)
-            print(_CAMOUFOX_INSTALL_NOTICE, file=err_stream, flush=True)
-
-        should_stop_child = True
-        try:
-            outcome = _wait_for_background_ready(
-                child=child,
+            endpoint = _prepare_existing_state_for_start(
                 port=port,
                 state_path=state_path,
-                deadline=deadline,
-                interrupted_signums=interrupted_signums,
-                launch_id=launch_id,
+                check_cleanup_wait=check_cancelled if verify_children else None,
             )
-
-            if outcome.kind == "ready":
-                should_stop_child = False
-                print(outcome.ws_endpoint, file=out_stream, flush=True)
-                if camoufox_installed:
-                    print(f"Log: {log_path}", file=err_stream, flush=True)
-                return 0
-
-            if outcome.kind == "interrupted":
-                return exit_code_for_signal(interrupted_signums[0])
-
-            if outcome.kind == "timeout":
-                _write_error(
-                    err_stream,
-                    f"Timed out waiting for background server after {ready_timeout_sec:g}s.",
+            check_cancelled()
+            needs_install = False
+            if endpoint is None:
+                needs_install = not run_launch_step(is_camoufox_installed, math.inf, cancelled)
+                check_cancelled()
+                endpoint = _start_background_server(
+                    port=port,
+                    state_path=state_path,
+                    log_path=log_path,
+                    ready_timeout_sec=None if needs_install else ready_timeout_sec,
+                    log_stream=stderr if stdout is not None else None,
+                    check_cancelled=check_cancelled,
+                    stderr=stderr,
                 )
-                return 1
+        except (ServeStateError, CamoufoxError) as exc:
+            raise ServeError(_single_line(str(exc))) from exc
 
-            error_message = _read_background_startup_error(startup_error_path)
-            _write_error(err_stream, error_message)
-            return 1
-        except ServeStateError as exc:
-            _write_error(err_stream, str(exc))
-            return 1
-        finally:
-            if should_stop_child:
-                _stop_background_child(
-                    child, port=port, state_path=state_path, launch_id=launch_id, stderr=err_stream
-                )
-            with suppress(OSError):
-                startup_error_path.unlink(missing_ok=True)
+        if stdout is not None:
+            print(endpoint, file=stdout, flush=True)
+            if not needs_install:
+                print(f"Log: {log_path}", file=stderr, flush=True)
+        return endpoint
+
+
+def _start_background_server(
+    *,
+    port: int,
+    state_path: Path,
+    log_path: Path,
+    ready_timeout_sec: float | None,
+    log_stream: TextIO | None,
+    check_cancelled: Callable[[], None],
+    stderr: TextIO,
+) -> str:
+    startup_error_path = _build_startup_error_path(state_path)
+    launch_id = uuid.uuid4().hex
+    deadline = time.monotonic() + ready_timeout_sec if ready_timeout_sec is not None else None
+    try:
+        child = _spawn_background_server(
+            port=port,
+            log_path=log_path,
+            startup_error_path=startup_error_path,
+            launch_id=launch_id,
+        )
+    except OSError as exc:
+        raise ServeError(f"Failed to start background server: {exc}") from exc
+
+    try:
+        if ready_timeout_sec is None:
+            if log_stream is not None:
+                print(f"Log: {log_path}", file=log_stream, flush=True)
+            print(_CAMOUFOX_INSTALL_NOTICE, file=stderr, flush=True)
+        return _wait_for_background_ready(
+            child=child,
+            port=port,
+            state_path=state_path,
+            deadline=deadline,
+            ready_timeout_sec=ready_timeout_sec,
+            check_cancelled=check_cancelled,
+            launch_id=launch_id,
+            startup_error_path=startup_error_path,
+        )
+    except BaseException:
+        with suppress(OSError):
+            startup_error_path.touch()
+        _stop_background_child(
+            child, port=port, state_path=state_path, launch_id=launch_id, stderr=stderr
+        )
+        raise
+    finally:
+        with suppress(OSError):
+            startup_error_path.unlink(missing_ok=True)
 
 
 def run_serve_stop(
@@ -212,18 +298,20 @@ def run_serve_stop(
     if isinstance(inspection, ValidState):
         state = inspection.state
         try:
-            if is_stealthserp_serve_process(state, port) and not _stop_serve_process(
-                state=state,
-                port=port,
-                state_path=state_path,
-                graceful_timeout_sec=graceful_timeout_sec,
-                force_timeout_sec=force_timeout_sec,
-            ):
-                unstopped.append(f"serve (pid {state.pid})")
+            with ExitStack() as client_guard:
+                if is_stealthserp_serve_process(state, port) and not _stop_serve_process(
+                    state=state,
+                    port=port,
+                    state_path=state_path,
+                    graceful_timeout_sec=graceful_timeout_sec,
+                    force_timeout_sec=force_timeout_sec,
+                    client_guard=client_guard,
+                ):
+                    unstopped.append(f"serve (pid {state.pid})")
+                unstopped.extend(cleanup_recorded_processes(state))
         except (ServeStateError, OSError) as exc:
             _write_error(err_stream, str(exc))
             return 1
-        unstopped.extend(cleanup_recorded_processes(state))
     else:
         unstopped.extend(cleanup_recorded_processes(inspection.recorded_pids))
 
@@ -241,7 +329,6 @@ def run_serve_stop(
 def run_serve_restart(
     *,
     port: int = DEFAULT_SERVE_PORT,
-    playwright_core: str | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
@@ -250,103 +337,60 @@ def run_serve_restart(
         return stop_code
     return run_serve_start(
         port=port,
-        playwright_core=playwright_core,
         stdout=stdout,
         stderr=stderr,
     )
 
 
-@dataclass(frozen=True)
-class _WaitOutcome:
-    kind: Literal["ready", "interrupted", "timeout", "exited"]
-    ws_endpoint: str = ""
-
-
 def _prepare_existing_state_for_start(
-    *,
-    port: int,
-    state_path: Path,
-    log_path: Path,
-    out_stream: TextIO,
-    err_stream: TextIO,
-) -> int | None:
-    try:
+    *, port: int, state_path: Path, check_cleanup_wait: Callable[[], None] | None
+) -> str | None:
+    inspection = inspect_serve_state(port, state_path)
+    deadline = None
+    while isinstance(inspection, ValidState) and is_stealthserp_serve_process(
+        inspection.state, port
+    ):
+        if check_cleanup_wait is None or _server_children_alive(inspection.state):
+            return inspection.state.ws_endpoint
+        if deadline is None:
+            deadline = time.monotonic() + _CRASH_CLEANUP_TIMEOUT_SEC
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Timed out waiting for crashed server on port {port} to exit.")
+        time.sleep(min(SERVE_POLL_INTERVAL_SEC, remaining))
+        check_cleanup_wait()
         inspection = inspect_serve_state(port, state_path)
-    except ServeStateError as exc:
-        _write_error(err_stream, str(exc))
-        return 1
 
-    match inspection:
-        case MissingState():
-            return None
-        case ValidState(state=state, raw_contents=raw_contents):
-            try:
-                running = is_stealthserp_serve_process(state, port)
-            except ServeStateError as exc:
-                _write_error(err_stream, str(exc))
-                return 1
-            if running:
-                print(state.ws_endpoint, file=out_stream, flush=True)
-                print(f"Log: {log_path}", file=err_stream, flush=True)
-                return 0
-            return _cleanup_stale_state_for_start(
-                recorded=state,
-                port=port,
-                state_path=state_path,
-                expected_contents=raw_contents,
-                err_stream=err_stream,
-            )
-        case CorruptState(raw_contents=raw_contents, recorded_pids=recorded_pids):
-            return _cleanup_stale_state_for_start(
-                recorded=recorded_pids,
-                port=port,
-                state_path=state_path,
-                expected_contents=raw_contents,
-                err_stream=err_stream,
-            )
-
-
-def _cleanup_stale_state_for_start(
-    *,
-    recorded: ServeState | RecordedChildPids,
-    port: int,
-    state_path: Path,
-    expected_contents: str,
-    err_stream: TextIO,
-) -> int | None:
+    if isinstance(inspection, MissingState):
+        return None
+    recorded = inspection.state if isinstance(inspection, ValidState) else inspection.recorded_pids
     unstopped = cleanup_recorded_processes(recorded)
     if unstopped:
-        _write_error(
-            err_stream,
-            f"Could not stop stale serve process(es): {', '.join(unstopped)}.",
-        )
-        return 1
-    remove_code = _remove_state_or_error(
-        port=port,
-        state_path=state_path,
-        expected_contents=expected_contents,
-        err_stream=err_stream,
+        raise ServeError(f"Could not stop stale serve process(es): {', '.join(unstopped)}.")
+    try:
+        remove_serve_state(port, state_path, expected_contents=inspection.raw_contents)
+    except OSError as exc:
+        raise ServeError(f"Failed to remove serve state file {state_path}: {exc}") from exc
+    return None
+
+
+def _server_children_alive(state: ServeState) -> bool:
+    return (
+        state.browser_pid is not None
+        and is_same_process_alive(state.browser_pid, state.browser_started_at)
+        and is_same_process_alive(state.playwright_server_pid, state.playwright_server_started_at)
     )
-    return None if remove_code == 0 else remove_code
-
-
-def _build_background_command(port: int, playwright_core: str | None) -> list[str]:
-    command = [sys.executable, "-m", _SERVER_MODULE, "--port", str(port)]
-    if playwright_core is not None:
-        command.extend(["--playwright-core", playwright_core])
-    return command
 
 
 def _spawn_background_server(
     *,
     port: int,
-    playwright_core: str | None,
     log_path: Path,
     startup_error_path: Path,
     launch_id: str | None = None,
 ) -> subprocess.Popen[bytes]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    command = _build_background_command(port, playwright_core)
+    command = [sys.executable, "-m", _SERVER_MODULE, "--port", str(port)]
     env = dict(os.environ)
     env[SERVE_LOG_FILE_ENV] = str(log_path)
     env[SERVE_STARTUP_ERROR_FILE_ENV] = str(startup_error_path)
@@ -379,36 +423,33 @@ def _wait_for_background_ready(
     port: int,
     state_path: Path,
     deadline: float | None,
-    interrupted_signums: list[int],
-    launch_id: str | None = None,
-) -> _WaitOutcome:
-    while True:
-        if interrupted_signums:
-            return _WaitOutcome("interrupted")
-
+    ready_timeout_sec: float | None,
+    check_cancelled: Callable[[], None],
+    launch_id: str,
+    startup_error_path: Path,
+) -> str:
+    def check_interruption() -> None:
+        check_cancelled()
         if deadline is not None and time.monotonic() >= deadline:
-            return _WaitOutcome("timeout")
+            raise TimeoutError(
+                f"Timed out waiting for background server after {ready_timeout_sec:g}s."
+            )
+
+    while True:
+        check_interruption()
         inspection = inspect_serve_state(port, state_path)
         exited = child.poll() is not None
-        if interrupted_signums:
-            return _WaitOutcome("interrupted")
-        if deadline is not None and time.monotonic() >= deadline:
-            return _WaitOutcome("timeout")
+        check_interruption()
         if exited:
-            return _WaitOutcome("exited")
+            raise _read_background_startup_error(startup_error_path)
         if isinstance(inspection, ValidState) and _state_matches_background_child(
             inspection.state, child, launch_id
         ):
-            return _WaitOutcome("ready", inspection.state.ws_endpoint)
+            return inspection.state.ws_endpoint
 
+        wait_sec = SERVE_POLL_INTERVAL_SEC
         if deadline is not None:
-            remaining_sec = deadline - time.monotonic()
-            if remaining_sec <= 0:
-                return _WaitOutcome("timeout")
-            wait_sec = min(SERVE_POLL_INTERVAL_SEC, remaining_sec)
-        else:
-            wait_sec = SERVE_POLL_INTERVAL_SEC
-
+            wait_sec = min(wait_sec, max(0.0, deadline - time.monotonic()))
         time.sleep(wait_sec)
 
 
@@ -531,6 +572,7 @@ def _ensure_background_body_stopped(
                 state_path=state_path,
                 graceful_timeout_sec=SERVE_STOP_GRACEFUL_TIMEOUT_SEC,
                 force_timeout_sec=SERVE_STOP_FORCE_TIMEOUT_SEC,
+                client_guard=None,
             )
         return not is_same_process_alive(state.pid, state.started_at)
     except (ServeStateError, OSError):
@@ -554,13 +596,28 @@ def _stop_serve_process(
     state_path: Path,
     graceful_timeout_sec: float,
     force_timeout_sec: float,
+    client_guard: ExitStack | None,
 ) -> bool:
+    def still_running() -> bool:
+        return is_stealthserp_serve_process(state, port)
+
+    def acquire_idle_server() -> bool:
+        if client_guard is not None:
+            idle = client_guard.enter_context(idle_browser(state_path, still_running=still_running))
+            if not idle:
+                return False
+        return still_running()
+
+    if not acquire_idle_server():
+        return not is_same_process_alive(state.pid, state.started_at)
     request = windows_stop_path(state, port, state_path) if sys.platform == "win32" else None
     if request is not None:
         request.touch()
     elif not _send_signal_to_pid(state.pid, signal.SIGTERM):
         return not is_same_process_alive(state.pid, state.started_at)
 
+    if client_guard is not None:
+        client_guard.close()
     try:
         if _wait_for_process_exit(state.pid, state.started_at, graceful_timeout_sec):
             return True
@@ -568,13 +625,12 @@ def _stop_serve_process(
         if request is not None:
             request.unlink(missing_ok=True)
 
-    if not is_stealthserp_serve_process(state, port):
+    if not acquire_idle_server():
         return not is_same_process_alive(state.pid, state.started_at)
 
     sigkill = (
         signal.SIGTERM if sys.platform == "win32" else getattr(signal, "SIGKILL", signal.SIGTERM)
     )
-
     if not _send_signal_to_pid(state.pid, sigkill):
         return not is_same_process_alive(state.pid, state.started_at)
     return _wait_for_process_exit(state.pid, state.started_at, force_timeout_sec)
@@ -604,12 +660,14 @@ def _send_signal_to_pid(pid: int, sig: int) -> bool:
         return False
 
 
-def _read_background_startup_error(startup_error_path: Path) -> str:
+def _read_background_startup_error(startup_error_path: Path) -> ServeError | TimeoutError:
     try:
         recorded_error = startup_error_path.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
-        return BACKGROUND_EXITED_MESSAGE
-    return _single_line(recorded_error) if recorded_error else BACKGROUND_EXITED_MESSAGE
+        return ServeError(BACKGROUND_EXITED_MESSAGE)
+    if recorded_error.startswith(STARTUP_TIMEOUT_PREFIX):
+        return TimeoutError(_single_line(recorded_error.removeprefix(STARTUP_TIMEOUT_PREFIX)))
+    return ServeError(_single_line(recorded_error) if recorded_error else BACKGROUND_EXITED_MESSAGE)
 
 
 def _build_startup_error_path(state_path: Path) -> Path:

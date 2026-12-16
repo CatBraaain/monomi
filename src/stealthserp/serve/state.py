@@ -77,7 +77,7 @@ class ServeState:
             self.pid,
             self.playwright_server_pid,
         ):
-            raise ServeStateError("Could not determine the Camoufox process ID.")
+            raise ServeStateError("Could not determine the Camoucat process ID.")
         payload: dict[str, Any] = {
             "pid": self.pid,
             "browserPid": self.browser_pid,

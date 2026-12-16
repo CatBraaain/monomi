@@ -12,6 +12,7 @@ from stealthserp.args import (
     LoginTwitterCommand,
     McpCommand,
     ParsedCommand,
+    PlaywrightCliCommand,
     SearchCommand,
     ServeCommand,
     UsageError,
@@ -20,7 +21,7 @@ from stealthserp.args import (
 from stealthserp.usage import FULL_USAGE
 
 if TYPE_CHECKING:
-    from stealthserp.browser.session import BrowserSession
+    from stealthserp.browser.session import SharedBrowserSession
     from stealthserp.fetch.types import FetchResponse
     from stealthserp.search import SearchResponse
 
@@ -59,6 +60,10 @@ def _dispatch(command: ParsedCommand) -> int:
             from stealthserp.serve.commands import dispatch_serve
 
             return dispatch_serve(command)
+        case PlaywrightCliCommand(args=args):
+            from stealthserp.playwright_cli import run_playwright_cli
+
+            return run_playwright_cli(args)
 
     import asyncio
 
@@ -83,11 +88,11 @@ async def _run_search(
     engine: EngineName | None,
     json_output: bool,
 ) -> int:
-    from stealthserp.browser.session import BrowserLaunchError, BrowserSession
+    from stealthserp.browser.session import BrowserLaunchError, SharedBrowserSession
     from stealthserp.search import SearchFailedError, format_search_json, format_search_markdown
     from stealthserp.signals import SignalInterrupted, run_with_signal_handling
 
-    session = BrowserSession()
+    session = SharedBrowserSession()
     try:
         response = await run_with_signal_handling(_search_then_close(session, query, lang, engine))
     except SignalInterrupted as interrupted:
@@ -104,12 +109,12 @@ async def _run_search(
 
 
 async def _run_fetch(url: str, json_output: bool) -> int:
-    from stealthserp.browser.session import BrowserLaunchError, BrowserSession
+    from stealthserp.browser.session import BrowserLaunchError, SharedBrowserSession
     from stealthserp.fetch.format import format_fetch_json
     from stealthserp.fetch.types import FetchFailedError, InvalidFetchUrlError
     from stealthserp.signals import SignalInterrupted, run_with_signal_handling
 
-    session = BrowserSession()
+    session = SharedBrowserSession()
     try:
         response = await run_with_signal_handling(_fetch_then_close(session, url))
     except SignalInterrupted as interrupted:
@@ -126,7 +131,7 @@ async def _run_fetch(url: str, json_output: bool) -> int:
 
 
 async def _search_then_close(
-    session: BrowserSession,
+    session: SharedBrowserSession,
     query: str,
     lang: str | None,
     engine: EngineName | None,
@@ -139,7 +144,7 @@ async def _search_then_close(
         await _close_session(session)
 
 
-async def _fetch_then_close(session: BrowserSession, url: str) -> FetchResponse:
+async def _fetch_then_close(session: SharedBrowserSession, url: str) -> FetchResponse:
     from stealthserp.fetch.runner import execute_fetch
 
     try:
@@ -148,7 +153,7 @@ async def _fetch_then_close(session: BrowserSession, url: str) -> FetchResponse:
         await _close_session(session)
 
 
-async def _close_session(session: BrowserSession) -> None:
+async def _close_session(session: SharedBrowserSession) -> None:
     import asyncio
 
     close_task = asyncio.create_task(_close_and_report(session))
@@ -159,7 +164,7 @@ async def _close_session(session: BrowserSession) -> None:
         raise
 
 
-async def _close_and_report(session: BrowserSession) -> None:
+async def _close_and_report(session: SharedBrowserSession) -> None:
     warnings = await session.close()
     for warning in warnings:
         _write_error(sys.stderr, f"Warning: {warning}")

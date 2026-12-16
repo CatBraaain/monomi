@@ -73,7 +73,7 @@ def fake_sessions(monkeypatch: pytest.MonkeyPatch) -> Generator[list[_FakeSessio
     monkeypatch.setattr(_FakeSession, "closed", [])
     monkeypatch.setattr(_FakeSession, "warnings_on_close", [])
     monkeypatch.setattr(_FakeSession, "on_close", None)
-    monkeypatch.setattr("stealthserp.browser.session.BrowserSession", _FakeSession)
+    monkeypatch.setattr("stealthserp.browser.session.SharedBrowserSession", _FakeSession)
     yield _FakeSession.instances
 
 
@@ -146,7 +146,7 @@ import sys
 from stealthserp.cli import main
 
 exit_code = main(["--help"])
-for name in ("browser", "display", "fetch", "login", "mcp_server", "search", "serve"):
+for name in ("browser", "display", "fetch", "login", "mcp_server", "playwright_cli", "search", "serve"):
     if f"stealthserp.{name}" in sys.modules:
         sys.exit(f"Unexpected import: stealthserp.{name}")
 sys.exit(exit_code)
@@ -272,14 +272,14 @@ def test_close_warning_goes_to_stderr_without_changing_exit_code(
     monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
     _stub_execute_search(monkeypatch, _search_response())
-    monkeypatch.setattr(_FakeSession, "warnings_on_close", ["could not confirm Xvfb stopped"])
+    monkeypatch.setattr(_FakeSession, "warnings_on_close", ["could not close browser connection"])
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["search", "query"])
 
     assert exit_code == 0
     assert stdout.getvalue().startswith("# query (duckduckgo)\n")
-    assert stderr.getvalue() == "Warning: could not confirm Xvfb stopped\n"
+    assert stderr.getvalue() == "Warning: could not close browser connection\n"
 
 
 def _signal_cases() -> list[pytest.ParameterSet]:
@@ -292,7 +292,7 @@ def _signal_cases() -> list[pytest.ParameterSet]:
 
 
 @pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
-def test_search_signal_closes_browser_and_exits_with_signal_code(
+def test_search_signal_closes_connection_and_exits_with_signal_code(
     monkeypatch: pytest.MonkeyPatch,
     fake_sessions: list[_FakeSession],
     signum: int,
@@ -322,7 +322,7 @@ def test_search_signal_closes_browser_and_exits_with_signal_code(
 
 
 @pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
-def test_search_signal_during_final_close_still_closes_browser(
+def test_search_signal_during_final_close_still_closes_connection(
     monkeypatch: pytest.MonkeyPatch,
     fake_sessions: list[_FakeSession],
     signum: int,
@@ -416,7 +416,7 @@ def test_fetch_failure_prints_fetch_failed_line(
 
 
 @pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
-def test_fetch_signal_closes_browser_and_exits_with_signal_code(
+def test_fetch_signal_closes_connection_and_exits_with_signal_code(
     monkeypatch: pytest.MonkeyPatch,
     fake_sessions: list[_FakeSession],
     signum: int,
@@ -439,7 +439,7 @@ def test_fetch_signal_closes_browser_and_exits_with_signal_code(
 
 
 @pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())
-def test_fetch_signal_during_final_close_still_closes_browser(
+def test_fetch_signal_during_final_close_still_closes_connection(
     monkeypatch: pytest.MonkeyPatch,
     fake_sessions: list[_FakeSession],
     signum: int,

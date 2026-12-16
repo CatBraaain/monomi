@@ -1,7 +1,6 @@
 import json
 import os
 import queue
-import shutil
 import subprocess
 import sys
 import threading
@@ -11,17 +10,18 @@ from contextlib import suppress
 from pathlib import Path
 from typing import IO, Any, Literal, TextIO, cast
 
+import playwright
+
 from stealthserp.browser.camoufox import CamoufoxError
 from stealthserp.browser.xvfb import XvfbError
 
 SERVE_HOST = "127.0.0.1"
 SERVE_WS_PATH = "camoufox"
-PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE = (
-    "playwright-core not found. Install playwright-cli or pass --playwright-core <path>."
-)
+PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE = "Could not load playwright-core bundled with Python Playwright."
 DEFAULT_CLOSE_TIMEOUT_SEC = 5.0
 DEFAULT_KILL_TIMEOUT_SEC = 2.0
 
+_DRIVER_DIR = Path(playwright.__file__).resolve().parent / "driver"
 _PROTO_PREFIX = "__STEALTHSERP_SERVE__:"
 _POLL_INTERVAL_SEC = 0.05
 _CLOSE_GRACE_BUFFER_SEC = 1.0
@@ -48,8 +48,6 @@ _LAUNCH_STEP_ERRORS = (
 )
 
 _NODE_RUNNER_SCRIPT = """
-const fs = require("node:fs");
-const { pathToFileURL } = require("node:url");
 const readline = require("node:readline");
 
 const PROTO_PREFIX = "__STEALTHSERP_SERVE__:";
@@ -63,42 +61,6 @@ let activeServer = null;
 let shutdownRequested = false;
 let closingPromise = null;
 let started = false;
-
-function hasLaunchServer(mod) {
-  return (
-    mod &&
-    typeof mod === "object" &&
-    mod.firefox &&
-    typeof mod.firefox.launchServer === "function"
-  );
-}
-
-async function loadFirefox(entryPath) {
-  let mod;
-  try {
-    const resolved = fs.realpathSync(entryPath);
-    try {
-      mod = require(resolved);
-    } catch (err) {
-      if (err && err.code === "ERR_REQUIRE_ESM") {
-        mod = await import(pathToFileURL(resolved).href);
-      } else {
-        throw err;
-      }
-    }
-  } catch (err) {
-    const error = new Error(err && err.message ? err.message : String(err));
-    error.kind = "core_not_found";
-    throw error;
-  }
-  if (hasLaunchServer(mod)) return mod.firefox;
-  if (mod && typeof mod === "object" && hasLaunchServer(mod.default)) {
-    return mod.default.firefox;
-  }
-  const error = new Error("playwright-core does not export firefox.launchServer");
-  error.kind = "core_not_found";
-  throw error;
-}
 
 function settleWithTimeout(action, timeoutMs, timeoutMessage) {
   return new Promise((resolve) => {
@@ -170,7 +132,10 @@ process.on("SIGTERM", () => requestShutdown(5000, 2000));
 async function start(config) {
   let firefox;
   try {
-    firefox = await loadFirefox(config.playwrightCoreEntry);
+    firefox = require(config.playwrightCoreEntry).firefox;
+    if (typeof firefox?.launchServer !== "function") {
+      throw new Error("playwright-core does not export firefox.launchServer");
+    }
   } catch (err) {
     writeProto({
       type: "error",
@@ -199,7 +164,7 @@ async function start(config) {
     const isPortInUse = code === "EADDRINUSE" || message.includes("EADDRINUSE");
     writeProto({
       type: "error",
-      kind: isPortInUse ? "port_in_use" : "launch_failed",
+      kind: isPortInUse ? "port_in_use" : err?.name === "TimeoutError" ? "timeout" : "launch_failed",
       code,
       message,
     });
@@ -222,7 +187,7 @@ async function start(config) {
       type: "error",
       kind: "browser_exited",
       code: null,
-      message: "Camoufox browser exited unexpectedly.",
+      message: "Camoucat browser exited unexpectedly.",
     });
     process.exit(1);
   }
@@ -237,7 +202,7 @@ async function start(config) {
       type: "closed",
       reason: "unexpected",
       closed: true,
-      error: "Camoufox browser exited unexpectedly.",
+      error: "Camoucat browser exited unexpectedly.",
     });
     process.exit(1);
   });
@@ -424,26 +389,17 @@ def build_ws_endpoint(port: int) -> str:
 
 
 def resolve_node_executable() -> str:
-    node_executable = shutil.which("node")
-    if node_executable is None:
-        raise PlaywrightNodeError("Node.js ('node') was not found in PATH.")
-    return node_executable
+    executable = _DRIVER_DIR / ("node.exe" if sys.platform == "win32" else "node")
+    if not executable.is_file():
+        raise PlaywrightNodeError(f"Node.js bundled with Python Playwright not found: {executable}")
+    return str(executable)
 
 
-def resolve_playwright_core(
-    explicit_path: str | None = None,
-    *,
-    path_env: str | None = None,
-    platform: str | None = None,
-) -> Path:
-    if explicit_path is not None:
-        if not explicit_path.strip():
-            raise PlaywrightCoreNotFoundError(PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE)
-        return _resolve_explicit_playwright_core(Path(explicit_path).expanduser().resolve())
-
-    resolved_platform = platform if platform is not None else sys.platform
-    resolved_path_env = path_env if path_env is not None else os.environ.get("PATH", "")
-    return _locate_playwright_core_from_path(resolved_path_env, resolved_platform)
+def resolve_playwright_core() -> Path:
+    entry = _DRIVER_DIR / "package" / "index.js"
+    if not entry.is_file():
+        raise PlaywrightCoreNotFoundError(f"{PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE} Missing: {entry}")
+    return entry
 
 
 def run_launch_step[T](
@@ -539,6 +495,7 @@ def launch_playwright_server(
     launch_options: Mapping[str, Any],
     timeout_sec: float,
     log_file: Path | None = None,
+    start_new_session: bool = False,
     stop_event: threading.Event | None = None,
     stderr: TextIO | None = None,
 ) -> PlaywrightServerHandle:
@@ -555,6 +512,10 @@ def launch_playwright_server(
             stdout=subprocess.PIPE,
             stderr=stderr_target,
             env=_build_node_env(),
+            start_new_session=start_new_session and os.name != "nt",
+            creationflags=(
+                subprocess.CREATE_NEW_PROCESS_GROUP if start_new_session and os.name == "nt" else 0
+            ),
         )
 
     err_stream = stderr if stderr is not None else sys.stderr
@@ -620,7 +581,7 @@ def launch_playwright_server(
             or not 1 < raw_browser_pid <= 0x7FFFFFFF
             or raw_browser_pid in (os.getpid(), process.pid)
         ):
-            raise PlaywrightNodeError("Could not determine the Camoufox process ID.")
+            raise PlaywrightNodeError("Could not determine the Camoucat process ID.")
     except BaseException as exc:
         if not _abort_launch_process(process, log_handle, config_phase):
             warn_node_exit()
@@ -643,90 +604,6 @@ def launch_playwright_server(
         closed_event=closed_event,
         log_handle=log_handle,
     )
-
-
-def _resolve_explicit_playwright_core(package_root: Path) -> Path:
-    entry = _validate_playwright_core_root(package_root)
-    if entry is None:
-        raise PlaywrightCoreNotFoundError(PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE)
-    return entry
-
-
-def _locate_playwright_core_from_path(path_env: str, platform: str) -> Path:
-    cli_names = (
-        ("playwright-cli", "playwright-cli.cmd") if platform == "win32" else ("playwright-cli",)
-    )
-
-    for raw_directory in path_env.split(os.pathsep):
-        if not raw_directory:
-            continue
-        directory = Path(raw_directory)
-        for cli_name in cli_names:
-            candidate = directory / cli_name
-            if not _is_executable_file(candidate, platform):
-                continue
-            real_cli = Path(os.path.realpath(candidate))
-            entry = _search_playwright_core_ancestors(real_cli.parent)
-            if entry is not None:
-                return entry
-            raise PlaywrightCoreNotFoundError(PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE)
-
-    raise PlaywrightCoreNotFoundError(PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE)
-
-
-def _search_playwright_core_ancestors(start_dir: Path) -> Path | None:
-    current = start_dir
-    while True:
-        candidates = _playwright_core_candidates_in_dir(current)
-        for candidate_root in candidates:
-            entry = _validate_playwright_core_root(candidate_root)
-            if entry is not None:
-                return entry
-        if current.parent == current:
-            return None
-        current = current.parent
-
-
-def _playwright_core_candidates_in_dir(directory: Path) -> tuple[Path, ...]:
-    if directory.name == "node_modules":
-        return (directory / "playwright-core",)
-    return (
-        directory / "node_modules" / "@playwright" / "cli" / "node_modules" / "playwright-core",
-        directory / "node_modules" / "playwright-core",
-    )
-
-
-def _validate_playwright_core_root(package_root: Path) -> Path | None:
-    manifest_path = package_root / "package.json"
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(manifest, dict) or manifest.get("name") != "playwright-core":
-        return None
-
-    index_entry = package_root / "index.js"
-    if index_entry.is_file():
-        return index_entry
-
-    main_field = manifest.get("main")
-    if isinstance(main_field, str) and main_field:
-        main_entry = package_root / main_field
-        if main_entry.is_file():
-            return main_entry
-
-    return None
-
-
-def _is_executable_file(candidate: Path, platform: str) -> bool:
-    try:
-        if not candidate.is_file():
-            return False
-    except OSError:
-        return False
-    if platform == "win32":
-        return True
-    return os.access(candidate, os.X_OK)
 
 
 def _build_node_env() -> dict[str, str]:
@@ -841,15 +718,17 @@ def _await_ready_event(
         if event_type == "error":
             raise _build_error_from_event(event, port)
         if event_type == "closed":
-            raise PlaywrightNodeError("Camoufox browser exited unexpectedly.")
+            raise PlaywrightNodeError("Camoucat browser exited unexpectedly.")
 
 
 def _build_error_from_event(event: Mapping[str, Any], port: int) -> PlaywrightNodeError:
     kind = event.get("kind")
     raw_message = event.get("message")
     message = str(raw_message) if raw_message else "Failed to start Playwright server."
+    if kind == "timeout":
+        return PlaywrightLaunchTimeoutError(message)
     if kind == "core_not_found":
-        return PlaywrightCoreNotFoundError(PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE)
+        return PlaywrightCoreNotFoundError(f"{PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE} {message}")
     if kind == "port_in_use" or event.get("code") == "EADDRINUSE":
         return PortInUseError(f"Port {port} is already in use. Use --port to choose another port.")
     return PlaywrightNodeError(message)

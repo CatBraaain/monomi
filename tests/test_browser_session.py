@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import subprocess
 import threading
 import time
@@ -10,6 +11,7 @@ from playwright._impl._errors import TargetClosedError
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from stealthserp.browser import camoufox as camoufox_module
 from stealthserp.browser import session as session_module
 from stealthserp.browser.camoufox import CamoufoxError
 from stealthserp.browser.session import (
@@ -19,6 +21,11 @@ from stealthserp.browser.session import (
     is_browser_disconnect_error,
 )
 from stealthserp.browser.xvfb import XvfbProcess
+
+
+@pytest.fixture(autouse=True, scope="session")
+def load_camoucat_utils() -> None:
+    importlib.import_module("camoucat.utils")
 
 
 class FakeProcess:
@@ -149,7 +156,7 @@ async def test_session_start_launches_xvfb_and_browser(
     build_calls: list[dict[str, Any]] = []
     log_path = tmp_path / "xvfb.log"
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: "/opt/camoufox-bin")
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: "/opt/camoufox-bin")
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (False, True)
     )
@@ -206,7 +213,7 @@ async def test_session_start_excludes_install_time_from_launch_timeout(
         time.sleep(0.12)
         return None
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", slow_install)
+    monkeypatch.setattr(camoufox_module, "ensure_camoufox_installed", slow_install)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (True, False)
     )
@@ -242,7 +249,7 @@ async def test_session_start_times_out_and_cleans_up_resources(
 
     fake_playwright = FakePlaywright(launch_impl=hanging_launch)
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (False, True)
     )
@@ -289,7 +296,7 @@ async def test_session_start_cleans_up_on_browser_launch_failure(
         launch_impl=failing_launch, stop_error=RuntimeError("driver stuck")
     )
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (False, True)
     )
@@ -337,7 +344,7 @@ async def test_session_start_reraises_cancelled_error_after_cleanup(
 
     fake_playwright = FakePlaywright(launch_impl=waiting_launch)
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (False, True)
     )
@@ -376,7 +383,7 @@ async def test_session_start_raises_browser_launch_error_when_install_fails(
     def fail_install() -> str | None:
         raise CamoufoxError("missing configured binary")
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", fail_install)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", fail_install)
 
     session = BrowserSession()
 
@@ -399,7 +406,7 @@ async def test_session_new_context_starts_lazily_and_restarts_after_disconnect(
         playwrights.append(pw)
         return pw
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (True, False)
     )
@@ -443,7 +450,7 @@ async def test_session_close_collects_warnings_from_all_cleanup_steps(
         stop_error=RuntimeError("playwright stop failed"),
     )
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (False, True)
     )
@@ -482,7 +489,7 @@ async def test_session_context_manager_writes_close_warnings_to_stderr(
     fake_browser = FakeBrowser()
     fake_playwright = FakePlaywright(launch_impl=lambda _kw: _async_return(fake_browser))
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (False, True)
     )
@@ -516,7 +523,7 @@ async def test_session_start_cleans_up_xvfb_when_build_launch_options_fails(
     fake_xvfb = _make_xvfb(display_number=97, pid=9700)
     stopped_xvfbs: list[XvfbProcess] = []
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (False, True)
     )
@@ -555,7 +562,7 @@ async def test_session_ensure_started_is_noop_when_running_and_restart_replaces_
         launch_count += 1
         return FakePlaywright(launch_impl=lambda _kw: _async_return(next(browsers)))
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module, "resolve_display_mode", lambda *, force_headed: (True, False)
     )
@@ -606,7 +613,7 @@ async def test_cancelled_close_finishes_all_steps_before_propagating_cancellatio
         return False
 
     monkeypatch.setattr(browser, "close", close_browser)
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(session_module, "resolve_display_mode", lambda **kw: (False, True))
     monkeypatch.setattr(session_module, "start_xvfb", lambda **kw: xvfb)
     monkeypatch.setattr(session_module, "stop_xvfb", stop_display)
@@ -650,7 +657,7 @@ async def test_cancelling_while_xvfb_starts_stops_late_process_and_warns(
         assert release.wait(timeout=3)
         return xvfb
 
-    monkeypatch.setattr(session_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(session_module, "resolve_display_mode", lambda **kw: (False, True))
     monkeypatch.setattr(session_module, "start_xvfb", start_display)
     monkeypatch.setattr(session_module, "stop_xvfb", lambda display: False)

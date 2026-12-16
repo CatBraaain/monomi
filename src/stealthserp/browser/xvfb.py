@@ -85,6 +85,7 @@ def start_xvfb(
     *,
     log_file: Path | None = None,
     stderr_to_devnull: bool = True,
+    start_new_session: bool = False,
     startup_timeout_sec: float = 10.0,
     stop_event: threading.Event | None = None,
     stderr: TextIO | None = None,
@@ -121,6 +122,7 @@ def start_xvfb(
                 display=display,
                 log_handle=log_handle,
                 stderr_to_devnull=stderr_to_devnull,
+                start_new_session=start_new_session,
             )
 
             xvfb = XvfbProcess(
@@ -336,6 +338,7 @@ def _spawn_xvfb_process(
     display: str,
     log_handle: IO[bytes] | None,
     stderr_to_devnull: bool,
+    start_new_session: bool,
 ) -> subprocess.Popen[bytes]:
     stdout_target: int | IO[bytes] = log_handle if log_handle is not None else subprocess.DEVNULL
     if log_handle is not None:
@@ -360,6 +363,7 @@ def _spawn_xvfb_process(
             stdin=subprocess.DEVNULL,
             stdout=stdout_target,
             stderr=stderr_target,
+            start_new_session=start_new_session,
         )
     except OSError as exc:
         if log_handle is not None:

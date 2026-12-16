@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -33,6 +33,7 @@ from stealthserp.serve.playwright_node import (
     resolve_playwright_core,
     run_launch_step,
 )
+from stealthserp.serve.slots import closing_browser
 from stealthserp.serve.state import (
     RecordedChildPids,
     ServeState,
@@ -49,11 +50,12 @@ from stealthserp.signals import managed_signals
 SERVE_LOG_FILE_ENV = "STEALTHSERP_SERVE_LOG_FILE"
 SERVE_STARTUP_ERROR_FILE_ENV = "STEALTHSERP_SERVE_STARTUP_ERROR_FILE"
 SERVE_LAUNCH_ID_ENV = "STEALTHSERP_SERVE_LAUNCH_ID"
+STARTUP_TIMEOUT_PREFIX = "timeout\n"
 
 _STOP_POLL_INTERVAL_SEC = 0.05
 _STOP_WATCHER_JOIN_TIMEOUT_SEC = 1.0
 _SOCKET_PROBE_TIMEOUT_SEC = 0.5
-_BROWSER_EXITED_MESSAGE = "Camoufox browser exited unexpectedly."
+_BROWSER_EXITED_MESSAGE = "Camoucat browser exited unexpectedly."
 _ADDR_IN_USE_ERRNOS = frozenset(
     {errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)}
 )
@@ -83,7 +85,6 @@ def check_port_available(port: int, host: str = SERVE_HOST) -> None:
 def run_serve(
     *,
     port: int = DEFAULT_SERVE_PORT,
-    playwright_core: str | None = None,
     log_file: Path | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
@@ -103,12 +104,11 @@ def run_serve(
         if not stop_requested:
             stop_requested.append(signum)
 
-    with managed_signals(on_signal=handle_signal):
+    with managed_signals(on_signal=handle_signal), ExitStack() as shutdown:
         try:
             with _watch_stop_trigger(lambda: bool(stop_requested), stop_event):
-                return _execute_serve_lifecycle(
+                exit_code = _execute_serve_lifecycle(
                     port=port,
-                    playwright_core=playwright_core,
                     log_file=log_file,
                     state_path=state_path,
                     launch_timeout_sec=launch_timeout_sec,
@@ -117,6 +117,17 @@ def run_serve(
                     out_stream=out_stream,
                     err_stream=err_stream,
                 )
+            handle = resources.server_handle
+            if resources.published_contents is not None and handle is not None:
+
+                def still_running() -> bool:
+                    startup_aborted = startup_error_file is not None and startup_error_file.exists()
+                    return not startup_aborted and handle.is_running()
+
+                shutdown.enter_context(closing_browser(state_path, still_running=still_running))
+                if not handle.is_running():
+                    raise ServeError(_BROWSER_EXITED_MESSAGE)
+            return exit_code
         except PlaywrightLaunchInterruptedError:
             return 0
         except (
@@ -127,11 +138,13 @@ def run_serve(
             ServeError,
             OSError,
         ) as exc:
-            if stop_event.is_set() or stop_requested:
+            if resources.published_contents is None and (stop_event.is_set() or stop_requested):
                 return 0
             message = _single_line(str(exc))
             if resources.published_contents is None and startup_error_file is not None:
-                _write_startup_error_file(startup_error_file, message)
+                timed_out = isinstance(exc, (PlaywrightLaunchTimeoutError, TimeoutError))
+                prefix = STARTUP_TIMEOUT_PREFIX if timed_out else ""
+                _write_startup_error_file(startup_error_file, prefix + message)
             _write_error(err_stream, message)
             return 1
         finally:
@@ -143,7 +156,6 @@ def run_serve(
 def _execute_serve_lifecycle(
     *,
     port: int,
-    playwright_core: str | None,
     log_file: Path | None,
     state_path: Path,
     launch_timeout_sec: float,
@@ -155,7 +167,6 @@ def _execute_serve_lifecycle(
     try:
         return _run_serve_lifecycle(
             port=port,
-            playwright_core=playwright_core,
             log_file=log_file,
             state_path=state_path,
             launch_timeout_sec=launch_timeout_sec,
@@ -185,7 +196,6 @@ def _execute_serve_lifecycle(
 def _run_serve_lifecycle(
     *,
     port: int,
-    playwright_core: str | None,
     log_file: Path | None,
     state_path: Path,
     launch_timeout_sec: float,
@@ -194,7 +204,7 @@ def _run_serve_lifecycle(
     out_stream: TextIO,
     err_stream: TextIO,
 ) -> int:
-    playwright_core_entry = resolve_playwright_core(playwright_core)
+    playwright_core_entry = resolve_playwright_core()
     if stop_event.is_set():
         return 0
 
@@ -211,6 +221,7 @@ def _run_serve_lifecycle(
         return 0
 
     launch_deadline = time.monotonic() + launch_timeout_sec
+    foreground = log_file is None
     headless, use_xvfb = resolve_display_mode(force_headed=False)
     virtual_display: str | None = None
 
@@ -224,6 +235,7 @@ def _run_serve_lifecycle(
             lambda: start_xvfb(
                 log_file=log_file,
                 stderr_to_devnull=False,
+                start_new_session=foreground,
                 startup_timeout_sec=remaining_for_xvfb,
                 stop_event=stop_event,
                 stderr=err_stream,
@@ -252,7 +264,7 @@ def _run_serve_lifecycle(
         discard=_discard_launch_options,
     )
     if not isinstance(launch_options, Mapping):
-        raise ServeError("Failed to build Camoufox launch options.")
+        raise ServeError("Failed to build Camoucat launch options.")
     remaining_launch_sec = launch_deadline - time.monotonic()
     if remaining_launch_sec <= 0:
         raise PlaywrightLaunchTimeoutError(
@@ -266,6 +278,7 @@ def _run_serve_lifecycle(
         launch_options=launch_options,
         timeout_sec=remaining_launch_sec,
         log_file=log_file,
+        start_new_session=foreground,
         stop_event=stop_event,
         stderr=err_stream,
     )
@@ -275,7 +288,7 @@ def _run_serve_lifecycle(
             f"Browser launch timed out after {launch_timeout_sec:g}s."
         )
     if server_handle.browser_pid is None:
-        raise ServeError("Could not determine the Camoufox process ID.")
+        raise ServeError("Could not determine the Camoucat process ID.")
     resources.playwright_server_started_at = process_start_time(server_handle.pid)
     resources.browser_started_at = process_start_time(server_handle.browser_pid)
 
@@ -491,7 +504,6 @@ def _main(argv: Sequence[str] | None = None) -> int:
         return 1
     return run_serve(
         port=cmd.port,
-        playwright_core=cmd.playwright_core,
         log_file=_resolve_env_path(SERVE_LOG_FILE_ENV),
     )
 

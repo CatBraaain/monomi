@@ -1,7 +1,7 @@
+import asyncio
 import io
 import json
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -10,8 +10,9 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -22,9 +23,13 @@ from stealthserp.browser.xvfb import XvfbProcess
 from stealthserp.serve import commands as commands_module
 from stealthserp.serve import playwright_node as node_module
 from stealthserp.serve import server as server_module
+from stealthserp.serve import slots as slots_module
 from stealthserp.serve import state as state_module
 from stealthserp.serve.commands import (
+    browser_slot,
     dispatch_serve,
+    ensure_server,
+    ensure_server_async,
     run_serve_restart,
     run_serve_start,
     run_serve_stop,
@@ -49,9 +54,7 @@ from stealthserp.serve.state import (
     write_serve_state,
 )
 
-PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE = (
-    "playwright-core not found. Install playwright-cli or pass --playwright-core <path>."
-)
+PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE = "Could not load playwright-core bundled with Python Playwright."
 
 
 class FakeServerHandle:
@@ -192,7 +195,7 @@ def _patch_foreground_happy_deps(
     monkeypatch.setattr(
         server_module,
         "resolve_playwright_core",
-        lambda _explicit=None: Path("/fake/playwright-core/index.js"),
+        lambda: Path("/fake/playwright-core/index.js"),
     )
     monkeypatch.setattr(server_module, "resolve_node_executable", lambda: "/usr/bin/node")
     monkeypatch.setattr(server_module, "check_port_available", lambda _port: None)
@@ -235,6 +238,97 @@ def _patch_foreground_happy_deps(
     return chosen_handle, chosen_xvfb
 
 
+async def test_slots_are_shared_across_processes_and_released_on_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    script = f"""
+import asyncio, os, sys
+from contextlib import AsyncExitStack
+from pathlib import Path
+from stealthserp.serve import browser_slot, commands
+commands.get_serve_state_path = lambda port: Path({str(state_path)!r})
+
+async def hold_slots():
+    async with AsyncExitStack() as stack:
+        for _ in range(4):
+            await stack.enter_async_context(browser_slot())
+        print("ready", flush=True)
+        sys.stdin.read(1)
+        os._exit(0)
+
+asyncio.run(hold_slots())
+"""
+    holder = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", script, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
+    )
+    assert holder.stdout is not None and holder.stdin is not None
+    try:
+        ready = await asyncio.wait_for(holder.stdout.readline(), timeout=5)
+        assert ready.strip() == b"ready"
+        async with AsyncExitStack() as stack:
+            fifth = asyncio.create_task(stack.enter_async_context(browser_slot()))
+            await asyncio.sleep(0)
+            assert not fifth.done()
+            fifth.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await fifth
+            async with asyncio.timeout(2):
+                async with browser_slot(port=9380):
+                    pass
+            holder.stdin.close()
+            async with asyncio.timeout(5):
+                assert await holder.wait() == 0
+                for _ in range(4):
+                    await stack.enter_async_context(browser_slot())
+    finally:
+        if holder.returncode is None:
+            holder.kill()
+            await holder.wait()
+
+
+async def test_foreground_shutdown_waits_for_clients_and_blocks_new_use_during_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    waiting, closing, finish = threading.Event(), threading.Event(), threading.Event()
+
+    def on_close() -> None:
+        closing.set()
+        assert finish.wait(timeout=5)
+
+    handle = FakeServerHandle(on_close=on_close)
+    _patch_foreground_happy_deps(monkeypatch, handle=handle)
+    monkeypatch.setattr(server_module, "managed_signals", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(slots_module, "time", SimpleNamespace(sleep=lambda _: waiting.set()))
+    async with browser_slot():
+        server = asyncio.create_task(asyncio.to_thread(run_serve))
+        assert await asyncio.to_thread(waiting.wait, 5)
+        assert not closing.is_set() and state_path.exists()
+    try:
+        assert await asyncio.to_thread(closing.wait, 5)
+        async with AsyncExitStack() as stack:
+            arrival = asyncio.create_task(stack.enter_async_context(browser_slot()))
+            await asyncio.sleep(0)
+            assert not arrival.done()
+            finish.set()
+            await asyncio.wait_for(arrival, timeout=5)
+            assert not state_path.exists()
+    finally:
+        finish.set()
+    assert await server == 0
+
+
+async def test_crashed_browser_does_not_wait_for_client_reconnection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    _patch_foreground_happy_deps(monkeypatch, handle=FakeServerHandle(wait_outcome="closed"))
+    monkeypatch.setattr(slots_module, "time", SimpleNamespace(sleep=lambda _: pytest.fail("wait")))
+    async with browser_slot():
+        assert run_serve() == 1
+
+
 def test_run_serve_foreground_starts_with_xvfb_prints_endpoint_and_cleans_up_on_signal(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -273,7 +367,9 @@ def test_run_serve_foreground_starts_with_xvfb_prints_endpoint_and_cleans_up_on_
     assert log_path.exists() is False
     assert xvfb_calls[0]["log_file"] is None
     assert xvfb_calls[0]["stderr_to_devnull"] is False
+    assert xvfb_calls[0]["start_new_session"] is True
     assert launch_calls[0]["log_file"] is None
+    assert launch_calls[0]["start_new_session"] is True
 
     running_state = observed_state_while_running[0]
     assert running_state is not None
@@ -457,7 +553,7 @@ def test_run_serve_returns_error_when_playwright_core_missing(
     startup_err_file = tmp_path / "startup.error"
     monkeypatch.setenv(SERVE_STARTUP_ERROR_FILE_ENV, str(startup_err_file))
 
-    def fail_resolve(_explicit: str | None = None) -> Path:
+    def fail_resolve() -> Path:
         raise PlaywrightCoreNotFoundError(PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE)
 
     monkeypatch.setattr(server_module, "resolve_playwright_core", fail_resolve)
@@ -480,7 +576,7 @@ def test_run_serve_returns_error_when_port_is_in_use(
     monkeypatch.setattr(
         server_module,
         "resolve_playwright_core",
-        lambda _explicit=None: Path("/fake/index.js"),
+        lambda: Path("/fake/index.js"),
     )
     monkeypatch.setattr(server_module, "resolve_node_executable", lambda: "/usr/bin/node")
 
@@ -550,7 +646,7 @@ def test_run_serve_exits_with_code_1_and_does_not_restart_when_browser_crashes(
     assert exit_code == 1
     assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
     assert len(launch_calls) == 1
-    assert err_stream.getvalue() == "Camoufox browser exited unexpectedly.\n"
+    assert err_stream.getvalue() == "Camoucat browser exited unexpectedly.\n"
     assert handle.closed_called is True
     assert state_path.exists() is False
 
@@ -576,6 +672,225 @@ def test_run_serve_preserves_state_file_and_warns_when_cleanup_cannot_confirm_st
     assert state_path.exists() is True
     assert "Warning:" in err_stream.getvalue()
     assert "Xvfb" in err_stream.getvalue()
+
+
+async def test_automatic_start_returns_endpoint_and_only_reports_install_progress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: False)
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda *_: True)
+
+    def spawn(**kwargs: Any) -> FakeBackgroundPopen:
+        _write_sample_state(state_path)
+        return FakeBackgroundPopen(pid=9000)
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    monkeypatch.setattr(commands_module, "is_same_process_alive", lambda *_: True)
+    stderr = io.StringIO()
+    async with AsyncExitStack() as stack:
+        for _ in range(4):
+            await stack.enter_async_context(browser_slot())
+        endpoint = await ensure_server_async(stderr=stderr)
+        assert endpoint == "ws://127.0.0.1:9379/camoufox"
+        assert await ensure_server_async(stderr=stderr) == endpoint
+        assert ensure_server(stderr=stderr) == endpoint
+    assert capsys.readouterr() == ("", "")
+    assert len(stderr.getvalue().splitlines()) == 1
+    assert "several minutes" in stderr.getvalue() and "Log:" not in stderr.getvalue()
+
+
+@pytest.mark.parametrize(("dead_pid", "state_removed"), [(9002, True), (9001, False)])
+async def test_reconnect_waits_for_crashed_server_cleanup_before_starting_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dead_pid: int, state_removed: bool
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    state = ServeState(
+        pid=9000,
+        started_at="parent",
+        ws_endpoint="ws://127.0.0.1:9379/camoufox",
+        playwright_server_pid=9001,
+        playwright_server_started_at="node",
+        browser_pid=9002,
+        browser_started_at="browser",
+    )
+    write_serve_state(state, 9379, state_path)
+    cleanup_finished = False
+    launches = []
+
+    def is_alive(pid: int, started_at: str) -> bool:
+        assert started_at == {9001: "node", 9002: "browser"}[pid]
+        return pid != dead_pid
+
+    def finish_cleanup(_seconds: float) -> None:
+        nonlocal cleanup_finished
+        cleanup_finished = True
+        if state_removed:
+            state_path.unlink()
+
+    def spawn(**kwargs: Any) -> FakeBackgroundPopen:
+        assert cleanup_finished and not state_path.exists()
+        launches.append(kwargs["port"])
+        _write_sample_state(state_path)
+        return FakeBackgroundPopen(pid=9000)
+
+    monkeypatch.setattr(
+        commands_module, "time", SimpleNamespace(monotonic=time.monotonic, sleep=finish_cleanup)
+    )
+    monkeypatch.setattr(
+        commands_module,
+        "is_stealthserp_serve_process",
+        lambda *_: state_removed or not cleanup_finished,
+    )
+    monkeypatch.setattr(commands_module, "is_same_process_alive", is_alive)
+    monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda _: [])
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    async with browser_slot():
+        assert await ensure_server_async() == state.ws_endpoint
+    assert launches == [9379]
+
+
+async def test_crash_cleanup_wait_is_bounded_and_does_not_change_explicit_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    state = _write_sample_state(state_path)
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_same_process_alive", lambda *_: False)
+    monkeypatch.setattr(commands_module, "_CRASH_CLEANUP_TIMEOUT_SEC", 0.01)
+    with pytest.raises(TimeoutError, match="crashed server"):
+        await ensure_server_async()
+    assert read_serve_state(9379, state_path) == state
+    out = io.StringIO()
+    assert run_serve_start(stdout=out) == 0
+    assert out.getvalue().strip() == state.ws_endpoint
+
+
+async def test_cancelling_crash_cleanup_wait_releases_startup_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    state = _write_sample_state(state_path)
+    waiting = threading.Event()
+
+    def dead_child(*args: Any) -> bool:
+        waiting.set()
+        return False
+
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_same_process_alive", dead_child)
+    async with browser_slot():
+        start = asyncio.create_task(ensure_server_async())
+        assert await asyncio.to_thread(waiting.wait, 2)
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(start, timeout=1)
+        with commands_module.open_startup_lock(state_path) as lock:
+            assert commands_module.try_lock(lock)
+        assert read_serve_state(9379, state_path) == state
+
+
+async def test_cancelling_installation_probe_releases_startup_lock_without_spawning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    probing, release = threading.Event(), threading.Event()
+
+    def probe() -> bool:
+        probing.set()
+        release.wait(timeout=5)
+        return True
+
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", probe)
+    monkeypatch.setattr(
+        commands_module, "_spawn_background_server", lambda **kw: pytest.fail("spawn")
+    )
+    try:
+        start = asyncio.create_task(ensure_server_async())
+        assert await asyncio.to_thread(probing.wait, 5)
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(start, timeout=2)
+        with commands_module.open_startup_lock(state_path) as lock:
+            assert commands_module.try_lock(lock)
+    finally:
+        release.set()
+
+
+async def test_cancelled_start_stops_its_child_before_releasing_startup_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: False)
+    started, blocked = threading.Event(), threading.Event()
+    child = FakeBackgroundPopen(on_poll=lambda _: started.set())
+    monkeypatch.setattr(commands_module, "_spawn_background_server", lambda **kwargs: child)
+    try_lock = commands_module.try_lock
+
+    def observe_lock(handle: Any) -> bool:
+        if try_lock(handle):
+            return True
+        blocked.set()
+        return False
+
+    monkeypatch.setattr(commands_module, "try_lock", observe_lock)
+
+    async with browser_slot():
+        start = asyncio.create_task(ensure_server_async())
+        assert await asyncio.to_thread(started.wait, 5)
+        follower = asyncio.create_task(ensure_server_async())
+        assert await asyncio.to_thread(blocked.wait, 5)
+        follower.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(follower, timeout=5)
+        assert not child.terminated
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(start, timeout=5)
+        assert child.terminated
+        with commands_module.open_startup_lock(state_path) as lock:
+            assert commands_module.try_lock(lock)
+
+
+async def test_aborted_launch_does_not_wait_for_slots_held_by_its_own_start_and_followers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(server_module, "managed_signals", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+    monkeypatch.setattr(slots_module, "time", SimpleNamespace(sleep=lambda _: pytest.fail("wait")))
+    started, terminate = threading.Event(), threading.Event()
+
+    def wait_for_termination(_stop: threading.Event) -> Literal["stopped"]:
+        started.set()
+        assert terminate.wait(timeout=5)
+        return "stopped"
+
+    handle = FakeServerHandle(on_wait=wait_for_termination)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=False, handle=handle)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+
+        def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+            monkeypatch.setenv(SERVE_STARTUP_ERROR_FILE_ENV, str(startup_error_path))
+            server = executor.submit(run_serve, log_file=log_path, stdout=io.StringIO())
+
+            class Child(FakeBackgroundPopen):
+                def terminate(self) -> None:
+                    terminate.set()
+                    assert server.result(timeout=5) == 0
+                    super().terminate()
+
+            return Child(pid=os.getpid() + 1)
+
+        monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+        async with browser_slot(), browser_slot():
+            start = asyncio.create_task(ensure_server_async())
+            assert await asyncio.to_thread(started.wait, 5)
+            start.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(start, timeout=5)
+            assert handle.closed_called and not state_path.exists()
 
 
 @pytest.mark.parametrize("first_succeeds", [True, False])
@@ -717,7 +1032,6 @@ def test_run_serve_start_cleans_stale_state_and_starts_new_server(
     err_stream = io.StringIO()
     exit_code = run_serve_start(
         port=9379,
-        playwright_core="/custom/pw",
         stdout=out_stream,
         stderr=err_stream,
     )
@@ -725,7 +1039,6 @@ def test_run_serve_start_cleans_stale_state_and_starts_new_server(
     assert exit_code == 0
     assert len(cleaned_records) == 1
     assert spawn_calls[0]["port"] == 9379
-    assert spawn_calls[0]["playwright_core"] == "/custom/pw"
     assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
     assert err_stream.getvalue() == f"Log: {log_path}\n"
 
@@ -858,6 +1171,30 @@ def test_run_serve_start_reports_startup_error_file_when_background_exits(
     assert exit_code == 1
     assert out_stream.getvalue() == ""
     assert err_stream.getvalue() == f"{PLAYWRIGHT_CORE_NOT_FOUND_MESSAGE}\n"
+
+
+async def test_automatic_start_preserves_browser_launch_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=False)
+    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
+    monkeypatch.setattr(server_module, "managed_signals", lambda **kwargs: nullcontext())
+
+    def timeout(**kwargs: Any) -> None:
+        raise PlaywrightLaunchTimeoutError("Browser launch timed out.")
+
+    def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+        monkeypatch.setenv(SERVE_STARTUP_ERROR_FILE_ENV, str(startup_error_path))
+        assert run_serve(log_file=log_path, stderr=io.StringIO()) == 1
+        return FakeBackgroundPopen(poll_results=[1])
+
+    monkeypatch.setattr(server_module, "launch_playwright_server", timeout)
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    stderr = io.StringIO()
+    with pytest.raises(TimeoutError, match="Browser launch timed out"):
+        await ensure_server_async(stderr=stderr)
+    assert not stderr.getvalue()
 
 
 def test_start_does_not_report_old_or_new_log_warnings_as_startup_errors(
@@ -1031,6 +1368,59 @@ def test_interrupted_start_warns_when_cleanup_is_unconfirmed(
     assert expected_warning in err.getvalue()
     if failure in ("browser", "corrupt"):
         assert state_path.exists()
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+async def test_stop_waits_for_late_clients_before_request_and_force(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str
+) -> None:
+    state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
+    state = _write_sample_state(state_path)
+    request = state_module.windows_stop_path(state, 9379, state_path)
+    waiting, graceful, expire = threading.Event(), threading.Event(), threading.Event()
+    signals: list[int] = []
+
+    def wait_for_exit(_pid: int, _start: str, seconds: float) -> bool:
+        if seconds == 10:
+            graceful.set()
+            assert expire.wait(timeout=5)
+            return False
+        assert seconds == 2
+        return True
+
+    def send(_pid: int, sig: int) -> bool:
+        signals.append(sig)
+        return True
+
+    monkeypatch.setattr(commands_module.sys, "platform", platform)
+    monkeypatch.setattr(commands_module, "is_stealthserp_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda _: [])
+    monkeypatch.setattr(commands_module, "_send_signal_to_pid", send)
+    monkeypatch.setattr(commands_module, "_wait_for_process_exit", wait_for_exit)
+    monkeypatch.setattr(slots_module, "time", SimpleNamespace(sleep=lambda _: waiting.set()))
+
+    async with AsyncExitStack() as late:
+        async with browser_slot():
+            stop = asyncio.create_task(asyncio.to_thread(run_serve_stop))
+            assert await asyncio.to_thread(waiting.wait, 5)
+            await late.enter_async_context(browser_slot())
+        waiting.clear()
+        assert await asyncio.to_thread(waiting.wait, 5)
+        assert not graceful.is_set() and not signals and not request.exists()
+
+    assert await asyncio.to_thread(graceful.wait, 5)
+    assert request.exists() == (platform == "win32")
+    assert signals == ([] if platform == "win32" else [signal.SIGTERM])
+    async with browser_slot():
+        waiting.clear()
+        expire.set()
+        assert await asyncio.to_thread(waiting.wait, 5)
+        assert not stop.done()
+        assert signals == ([] if platform == "win32" else [signal.SIGTERM])
+    assert await asyncio.wait_for(stop, timeout=5) == 0
+    force = getattr(signal, "SIGKILL", signal.SIGTERM)
+    assert signals == ([signal.SIGTERM] if platform == "win32" else [signal.SIGTERM, force])
+    assert not state_path.exists()
 
 
 def test_run_serve_stop_returns_zero_silently_when_state_file_missing(
@@ -1258,7 +1648,6 @@ def test_run_serve_restart_runs_stop_then_start_with_forwarded_options(
     err_stream = io.StringIO()
     exit_code = run_serve_restart(
         port=9455,
-        playwright_core="/opt/pw",
         stdout=out_stream,
         stderr=err_stream,
     )
@@ -1267,7 +1656,6 @@ def test_run_serve_restart_runs_stop_then_start_with_forwarded_options(
     assert [name for name, _ in call_order] == ["stop", "start"]
     assert call_order[0][1]["port"] == 9455
     assert call_order[1][1]["port"] == 9455
-    assert call_order[1][1]["playwright_core"] == "/opt/pw"
 
 
 def test_run_serve_restart_aborts_when_stop_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1321,7 +1709,6 @@ def test_dispatch_serve_routes_each_action(
     cmd = ServeCommand(
         action=action,
         port=9500,
-        playwright_core=None if action == "stop" else "/pw/core",
     )
     expected_codes = {"run": 11, "start": 12, "stop": 13, "restart": 14}
 
@@ -1331,8 +1718,7 @@ def test_dispatch_serve_routes_each_action(
     assert len(recorded) == 1
     assert recorded[0][0] == action
     assert recorded[0][1]["port"] == 9500
-    if action != "stop":
-        assert recorded[0][1]["playwright_core"] == "/pw/core"
+    assert "playwright_core" not in recorded[0][1]
 
 
 def test_check_port_available_detects_listening_socket_and_allows_free_port() -> None:
@@ -1462,20 +1848,13 @@ def test_spawn_background_server_uses_detached_session_and_log_file(
 
     commands_module._spawn_background_server(
         port=9411,
-        playwright_core="/opt/pw",
         log_path=log_path,
         startup_error_path=err_path,
     )
 
     assert len(captured) == 1
     cmd, kwargs = captured[0]
-    assert cmd[-5:] == [
-        "stealthserp.serve.server",
-        "--port",
-        "9411",
-        "--playwright-core",
-        "/opt/pw",
-    ]
+    assert cmd == [sys.executable, "-m", "stealthserp.serve.server", "--port", "9411"]
     assert kwargs["start_new_session"] is True
     assert kwargs["stdin"] == subprocess.DEVNULL
     assert kwargs["stdout"] == subprocess.DEVNULL
@@ -1508,20 +1887,12 @@ def test_run_serve_stop_preserves_corrupt_state_when_child_cannot_be_stopped(
 
 
 def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_path: Path) -> None:
-    from stealthserp.browser.camoufox import is_camoufox_installed, resolve_executable_path
-    from stealthserp.serve.playwright_node import resolve_playwright_core
+    from stealthserp.browser.camoufox import resolve_executable_path
+    from stealthserp.serve.playwright_node import resolve_node_executable, resolve_playwright_core
 
-    if (
-        not shutil.which("node")
-        or not shutil.which("playwright-cli")
-        or not is_camoufox_installed()
-    ):
-        pytest.skip("Requires installed Camoufox, node and playwright-cli")
     binary = resolve_executable_path()
     if not binary:
-        from camoufox import pkgman
-
-        binary = str(pkgman.launch_path(pkgman.camoufox_path(download_if_missing=False)))
+        pytest.skip("Requires installed Camoucat")
     core = resolve_playwright_core()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -1571,6 +1942,10 @@ def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_pat
         record = json.loads(state.read_text())
         assert record["browserPid"] > 0
         assert record["wsEndpoint"] == endpoint
+        if os.name == "posix":
+            assert os.getpgid(record["playwrightServerPid"]) == record["pid"]
+            if "xvfbPid" in record:
+                assert os.getpgid(record["xvfbPid"]) == record["pid"]
         clients = """
         const {firefox} = require(process.argv[1]);
         async function inspect(browser) {
@@ -1590,7 +1965,7 @@ def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_pat
         run().catch(error => { console.error(error); process.exit(1); });
         """
         connected = subprocess.run(
-            ["node", "-e", clients, str(core), endpoint],
+            [resolve_node_executable(), "-e", clients, str(core), endpoint],
             cwd=tmp_path,
             env=env,
             timeout=45,
@@ -2103,7 +2478,7 @@ def test_foreground_process_exit_zero_not_delayed_by_blocked_options_thread(
     script = f"""
 import pathlib, time
 from stealthserp.serve import server as server_module
-server_module.resolve_playwright_core = lambda _p=None: pathlib.Path("/fake/index.js")
+server_module.resolve_playwright_core = lambda: pathlib.Path("/fake/index.js")
 server_module.resolve_node_executable = lambda: "/usr/bin/node"
 server_module.check_port_available = lambda _port: None
 server_module.ensure_camoufox_installed = lambda: "/fake/camoufox"
@@ -2456,7 +2831,6 @@ def test_spawn_background_server_passes_launch_id_and_run_serve_persists_it_only
     monkeypatch.setattr(commands_module.subprocess, "Popen", fake_popen)
     commands_module._spawn_background_server(
         port=9379,
-        playwright_core=None,
         log_path=log_path,
         startup_error_path=tmp_path / "startup.error",
         launch_id="launch-abc",
@@ -2480,6 +2854,9 @@ def test_spawn_background_server_passes_launch_id_and_run_serve_persists_it_only
     assert captured_states[0] is not None
     assert captured_states[0].launch_id is None
 
+    _patch_foreground_happy_deps(
+        monkeypatch, use_xvfb=False, handle=FakeServerHandle(on_wait=capture_state)
+    )
     assert run_serve(port=9379, log_file=log_path, stdout=io.StringIO(), stderr=io.StringIO()) == 0
     assert captured_states[1] is not None
     assert captured_states[1].launch_id == "launch-abc"

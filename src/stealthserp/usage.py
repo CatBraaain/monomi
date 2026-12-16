@@ -9,11 +9,12 @@ _DISPLAY_LINES = (
     "stealthserp display hide",
 )
 _SERVE_LINES = (
-    "stealthserp serve [--port <port>] [--playwright-core <path>]",
-    "stealthserp serve start [--port <port>] [--playwright-core <path>]",
+    "stealthserp serve [--port <port>]",
+    "stealthserp serve start [--port <port>]",
     "stealthserp serve stop [--port <port>]",
-    "stealthserp serve restart [--port <port>] [--playwright-core <path>]",
+    "stealthserp serve restart [--port <port>]",
 )
+_PLAYWRIGHT_CLI_LINES = ("stealthserp playwright-cli [<args>...]",)
 _MCP_LINES = ("stealthserp mcp",)
 
 
@@ -39,6 +40,7 @@ FULL_USAGE = _format_usage(
         *_LOGIN_LINES,
         *_DISPLAY_LINES,
         *_SERVE_LINES,
+        *_PLAYWRIGHT_CLI_LINES,
         *_MCP_LINES,
     )
 )

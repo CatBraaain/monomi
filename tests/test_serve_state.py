@@ -179,11 +179,7 @@ def test_remove_serve_state_respects_expected_contents(tmp_path: Path) -> None:
     [
         (["/venv/bin/python", "/venv/bin/stealthserp", "serve"], 9379, True),
         (["/venv/bin/python", "/venv/bin/stealthserp", "serve"], 9380, False),
-        (
-            ["/venv/bin/stealthserp", "serve", "--port", "9400", "--playwright-core", "/tmp/pw"],
-            9400,
-            True,
-        ),
+        (["/venv/bin/stealthserp", "serve", "--port", "9400"], 9400, True),
         (["/usr/bin/python", "-m", "stealthserp", "serve", "--port", "9400"], 9400, True),
         (
             ["/usr/bin/python", "-m", "stealthserp.serve.server", "--port", "9400"],

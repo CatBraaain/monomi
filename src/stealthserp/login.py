@@ -27,7 +27,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from stealthserp.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     PAGE_OPEN_TIMEOUT_SEC,
-    ensure_camoufox_installed,
+    prepare_camoufox_launch,
 )
 from stealthserp.browser.session import (
     BrowserRuntime,
@@ -590,11 +590,11 @@ def stop_x11vnc_sharing(xvfb: XvfbProcess, started_at: str, *, log_path: Path) -
 
 async def _install_camoufox() -> str | None:
     try:
-        return await asyncio.to_thread(ensure_camoufox_installed)
+        return await asyncio.to_thread(prepare_camoufox_launch)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        raise LoginTwitterError(f"Failed to prepare Camoufox installation: {exc}") from exc
+        raise LoginTwitterError(f"Failed to prepare Camoucat installation: {exc}") from exc
 
 
 async def _start_xvfb_async(log_path: Path, startup_timeout_sec: float) -> XvfbProcess:

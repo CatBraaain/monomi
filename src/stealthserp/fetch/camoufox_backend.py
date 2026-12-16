@@ -1,21 +1,20 @@
 import asyncio
 import re
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import trafilatura
-from playwright._impl._errors import TargetClosedError
-from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthserp.browser.camoufox import PAGE_OPEN_TIMEOUT_SEC
 from stealthserp.browser.session import (
-    BrowserDisconnectedError,
+    PAGE_OPERATION_ERRORS,
+    BrowserClient,
+    BrowserConnectionError,
     BrowserLaunchError,
-    BrowserSession,
+    close_context_safely,
     is_browser_disconnect_error,
 )
 from stealthserp.detect import is_fetch_challenge
@@ -32,20 +31,8 @@ _MS_PER_SEC = 1000.0
 _MAX_ATTEMPTS = 2
 _HTTP_ERROR_MIN = 400
 _HTTP_ERROR_MAX = 599
-_CONTEXT_CLOSE_TIMEOUT_SEC = 5.0
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
 
-_PAGE_OPERATION_ERRORS = (
-    PlaywrightError,
-    TargetClosedError,
-    BrowserDisconnectedError,
-    TimeoutError,
-    OSError,
-    EOFError,
-    RuntimeError,
-    ValueError,
-    asyncio.InvalidStateError,
-)
 _EXTRACT_ERRORS = (
     ValueError,
     TypeError,
@@ -106,7 +93,7 @@ def extract_html_markdown(html: str, url: str) -> tuple[str | None, str | None]:
 
 
 async def fetch_via_camoufox(
-    session: BrowserSession | Any,
+    session: BrowserClient | Any,
     url: str,
     *,
     challenge_checker: Callable[[str], bool] | None = None,
@@ -119,14 +106,18 @@ async def fetch_via_camoufox(
 
     for attempt_index in range(_MAX_ATTEMPTS):
         check_deadline(current_deadline.get())
-        if needs_restart:
-            await session.restart()
-            needs_restart = False
-        else:
-            await session.ensure_started()
+        try:
+            if needs_restart:
+                await session.restart()
+            else:
+                await session.ensure_started()
 
-        attempt_started_at = time.monotonic()
-        outcome = await _run_camoufox_attempt(session, url, checker, extract_fn)
+            attempt_started_at = time.monotonic()
+            outcome = await _run_camoufox_attempt(session, url, checker, extract_fn)
+        except BrowserConnectionError as exc:
+            reason = str(exc)
+            raise BackendFailedError(reason, stage_failures=(*stage_failures, reason)) from exc
+
         if outcome.kind == "success":
             return CamoufoxOutcome(
                 attempt_started_at=attempt_started_at,
@@ -147,7 +138,7 @@ async def fetch_via_camoufox(
 
 
 async def _run_camoufox_attempt(
-    session: BrowserSession | Any,
+    session: BrowserClient | Any,
     url: str,
     challenge_checker: Callable[[str], bool],
     extractor: Callable[[str, str], tuple[str | None, str | None]],
@@ -168,7 +159,7 @@ async def _run_camoufox_attempt(
                 raise TimeoutError
         except (BrowserLaunchError, DeadlineExceededError):
             raise
-        except _PAGE_OPERATION_ERRORS as exc:
+        except PAGE_OPERATION_ERRORS as exc:
             return _open_failure(exc)
 
         status_code = response.status if response is not None else None
@@ -178,7 +169,7 @@ async def _run_camoufox_attempt(
         return await _wait_and_extract(page, challenge_checker, extractor)
     finally:
         if context is not None:
-            await _close_context_safely(context)
+            await close_context_safely(context)
 
 
 async def _wait_and_extract(
@@ -255,7 +246,7 @@ async def _wait_for_stage(
                 read_tick = pending.pop(read)
                 try:
                     snapshot = read.result()
-                except _PAGE_OPERATION_ERRORS as exc:
+                except PAGE_OPERATION_ERRORS as exc:
                     if is_browser_disconnect_error(exc):
                         return _StageResult(snapshot=None, failure=_open_failure(exc))
                     if result.snapshot is None:
@@ -288,17 +279,6 @@ async def _read_snapshot(page: Any, deadline: float) -> tuple[str, str] | None:
     url = page.url
     html = await page.content()
     return (url, html) if page.url == url else None
-
-
-async def _close_context_safely(context: Any) -> None:
-    try:
-        await asyncio.wait_for(context.close(), timeout=_CONTEXT_CLOSE_TIMEOUT_SEC)
-    except _PAGE_OPERATION_ERRORS as exc:
-        if not is_browser_disconnect_error(exc):
-            print(
-                f"Warning: failed to close browser context: {_single_line(str(exc))}",
-                file=sys.stderr,
-            )
 
 
 def _open_failure(exc: BaseException) -> _CamoufoxFailure:

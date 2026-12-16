@@ -40,6 +40,11 @@ from stealthserp.login import (
 )
 
 
+@pytest.fixture(autouse=True, scope="session")
+def load_camoucat_utils() -> None:
+    importlib.import_module("camoucat.utils")
+
+
 class FakePopen:
     def __init__(
         self,
@@ -261,7 +266,7 @@ def _install_linux_fakes(
     monkeypatch.setattr(
         login_module, "is_vnc_port_in_use", lambda port=VNC_PORT, host=VNC_HOST: False
     )
-    monkeypatch.setattr(login_module, "ensure_camoufox_installed", lambda: "/opt/camoufox")
+    monkeypatch.setattr(login_module, "prepare_camoufox_launch", lambda: "/opt/camoufox")
 
     def fake_start_xvfb(**kwargs: Any) -> XvfbProcess:
         recorded["xvfb_start_calls"].append(kwargs)
@@ -1036,7 +1041,7 @@ async def test_run_login_twitter_excludes_camoufox_install_from_launch_timeout(
         time.sleep(0.12)
         return "/opt/camoufox"
 
-    monkeypatch.setattr(login_module, "ensure_camoufox_installed", slow_install)
+    monkeypatch.setattr(login_module, "prepare_camoufox_launch", slow_install)
 
     out_stream = io.StringIO()
     err_stream = io.StringIO()
@@ -1316,7 +1321,7 @@ async def test_run_login_twitter_desktop_skips_xvfb_x11vnc_state_and_log(
     browser = FakeBrowser(context)
     fake_pw = FakePlaywright(launch_impl=lambda _kw: browser)
 
-    monkeypatch.setattr(login_module, "ensure_camoufox_installed", lambda: "/Applications/Camoufox")
+    monkeypatch.setattr(login_module, "prepare_camoufox_launch", lambda: "/Applications/Camoufox")
     monkeypatch.setattr(
         session_module,
         "build_launch_options",
@@ -1477,7 +1482,7 @@ async def test_run_login_twitter_desktop_warns_when_browser_close_fails(
     browser = FakeBrowser(context, close_error=RuntimeError("close failed"))
     fake_pw = FakePlaywright(launch_impl=lambda _kw: browser)
 
-    monkeypatch.setattr(login_module, "ensure_camoufox_installed", lambda: None)
+    monkeypatch.setattr(login_module, "prepare_camoufox_launch", lambda: None)
     monkeypatch.setattr(
         session_module,
         "build_launch_options",

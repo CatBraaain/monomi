@@ -50,8 +50,13 @@ class DisplayCommand:
 class ServeCommand:
     action: Literal["run", "start", "stop", "restart"]
     port: int = DEFAULT_SERVE_PORT
-    playwright_core: str | None = None
     kind: Literal["serve"] = "serve"
+
+
+@dataclass(frozen=True)
+class PlaywrightCliCommand:
+    args: tuple[str, ...]
+    kind: Literal["playwright-cli"] = "playwright-cli"
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ ParsedCommand = (
     | LoginTwitterCommand
     | DisplayCommand
     | ServeCommand
+    | PlaywrightCliCommand
     | McpCommand
 )
 
@@ -93,6 +99,8 @@ def parse_args(argv: Sequence[str]) -> ParsedCommand:
             return _parse_display(rest)
         case "serve":
             return _parse_serve(rest)
+        case "playwright-cli":
+            return PlaywrightCliCommand(tuple(rest))
         case "mcp":
             return _parse_mcp(rest)
         case _:
@@ -152,43 +160,19 @@ def _parse_display(rest: Sequence[str]) -> DisplayCommand:
 
 
 def _parse_serve(rest: Sequence[str]) -> ServeCommand:
-    if not rest or rest[0].startswith(_FLAG_PREFIX):
-        return _parse_serve_run("run", rest)
-    action, *rest_after_action = rest
-    match action:
-        case "start" | "restart":
-            return _parse_serve_run(action, rest_after_action)
-        case "stop":
-            return _parse_serve_stop(rest_after_action)
+    match rest:
+        case ["start" | "stop" | "restart" as action, *_]:
+            options = rest[1:]
         case _:
-            raise UsageError(usage.SERVE_USAGE)
-
-
-def _parse_serve_run(
-    action: Literal["run", "start", "restart"],
-    rest: Sequence[str],
-) -> ServeCommand:
-    tokens = _tokenize(rest, value_flags=("--port", "--playwright-core"), boolean_flags=())
+            action = "run"
+            options = rest
+    tokens = _tokenize(options, value_flags=("--port",), boolean_flags=())
     if tokens is None or tokens.positionals:
         raise UsageError(usage.SERVE_USAGE)
     port = _resolve_port(tokens)
     if port is None:
         raise UsageError(usage.SERVE_USAGE)
-    return ServeCommand(
-        action=action,
-        port=port,
-        playwright_core=tokens.values.get("--playwright-core"),
-    )
-
-
-def _parse_serve_stop(rest: Sequence[str]) -> ServeCommand:
-    tokens = _tokenize(rest, value_flags=("--port",), boolean_flags=())
-    if tokens is None or tokens.positionals:
-        raise UsageError(usage.SERVE_USAGE)
-    port = _resolve_port(tokens)
-    if port is None:
-        raise UsageError(usage.SERVE_USAGE)
-    return ServeCommand(action="stop", port=port)
+    return ServeCommand(action=action, port=port)
 
 
 def _parse_mcp(rest: Sequence[str]) -> McpCommand:

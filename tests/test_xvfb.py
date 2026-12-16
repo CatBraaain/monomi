@@ -263,6 +263,7 @@ def test_start_xvfb_launches_and_detects_file_socket_readiness(
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
+        "start_new_session": False,
     }
 
 

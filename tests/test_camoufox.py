@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from camoufox import pkgman, utils
+from camoucat import pkgman, utils
 
 from stealthserp.browser import camoufox as camoufox_module
 from stealthserp.browser import session as session_module
@@ -19,6 +19,7 @@ from stealthserp.browser.camoufox import (
     build_launch_options,
     ensure_camoufox_installed,
     is_camoufox_installed,
+    prepare_camoufox_launch,
     resolve_display_mode,
     resolve_executable_path,
 )
@@ -28,9 +29,31 @@ from stealthserp.browser.xvfb import XvfbProcess
 
 @pytest.fixture(autouse=True)
 def isolated_install_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    install_dir = tmp_path / "camoufox"
+    install_dir = tmp_path / "camoucat"
+    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
     monkeypatch.setattr(pkgman, "INSTALL_DIR", install_dir)
+    monkeypatch.setattr(
+        pkgman, "selected_launch_path", lambda spec: str(install_dir / "camoucat-bin")
+    )
+    monkeypatch.setattr(pkgman, "tagged_versions", lambda *_: pytest.fail("Unexpected download"))
     return install_dir
+
+
+def _mock_download(monkeypatch: pytest.MonkeyPatch, install: Callable[[], None]) -> None:
+    def versions(repo: Any, tag: str) -> list[Any]:
+        assert repo.name == "Official"
+        assert tag == "v159.0-beta.48"
+        return [
+            pkgman.AvailableVersion(pkgman.Version("beta.41", "158.0.1"), "old", False),
+            pkgman.AvailableVersion(pkgman.Version("beta.48", "159.0"), "paired", True),
+        ]
+
+    def install_selected(fetcher: Any) -> None:
+        assert fetcher.url == "paired"
+        install()
+
+    monkeypatch.setattr(pkgman, "tagged_versions", versions)
+    monkeypatch.setattr(pkgman.CamoucatFetcher, "install", install_selected)
 
 
 def test_timeout_constants_match_spec() -> None:
@@ -42,7 +65,7 @@ def test_resolve_executable_path_prefers_env_var(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    custom_binary = tmp_path / "camoufox-bin"
+    custom_binary = tmp_path / "camoucat-bin"
     custom_binary.write_bytes(b"binary")
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", f"  {custom_binary}  ")
 
@@ -68,66 +91,55 @@ def test_resolve_executable_path_ignores_blank_env_var(
     raw_env: str,
 ) -> None:
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", raw_env)
-    monkeypatch.setattr(
-        pkgman,
-        "camoufox_path",
-        lambda download_if_missing=True: (_ for _ in ()).throw(pkgman.CamoufoxNotInstalled()),
-    )
-
     assert resolve_executable_path() is None
 
 
-def test_resolve_executable_path_resolves_legacy_cache_symlink(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+def test_resolve_executable_path_resolves_paired_binary_symlink(
+    isolated_install_dir: Path, tmp_path: Path
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    real_dir = tmp_path / "browsers" / "official" / "152.0.4-beta.30"
-    real_dir.mkdir(parents=True)
-    real_binary = real_dir / "camoufox-bin"
-    real_binary.write_bytes(b"binary")
-
-    legacy_link = tmp_path / "camoufox-bin"
-    legacy_link.symlink_to(real_binary)
-
-    monkeypatch.setattr(pkgman, "camoufox_path", lambda download_if_missing=True: tmp_path)
-    monkeypatch.setattr(pkgman, "launch_path", lambda browser_path=None: str(legacy_link))
-
-    resolved = resolve_executable_path()
-
-    assert resolved == os.path.realpath(real_binary)
+    binary = tmp_path / "camoucat-bin"
+    binary.touch()
+    isolated_install_dir.mkdir()
+    (isolated_install_dir / "camoucat-bin").symlink_to(binary)
+    assert resolve_executable_path() == os.path.realpath(binary)
 
 
-def test_resolve_executable_path_returns_regular_versioned_install_binary(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+def test_paired_binary_takes_precedence_over_an_old_active_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    version_dir = tmp_path / "browsers" / "official" / "158.0.1-beta.41"
-    version_dir.mkdir(parents=True)
-    regular_binary = version_dir / "camoufox-bin"
-    regular_binary.write_bytes(b"binary")
+    active = tmp_path / "158.0.1-beta.41" / "camoufox-bin"
+    paired = tmp_path / "159.0-beta.48" / "camoucat-bin"
+    for binary in (active, paired):
+        binary.parent.mkdir()
+        binary.touch()
 
-    monkeypatch.setattr(pkgman, "camoufox_path", lambda download_if_missing=True: version_dir)
-    monkeypatch.setattr(pkgman, "launch_path", lambda browser_path=None: str(regular_binary))
+    monkeypatch.setattr(pkgman, "camoucat_path", lambda download_if_missing: active.parent)
+    monkeypatch.setattr(pkgman, "launch_path", lambda root: str(active))
 
-    assert resolve_executable_path() == os.path.realpath(regular_binary)
+    def select(specifier: str) -> str:
+        assert specifier == "official/159.0-beta.48"
+        return str(paired)
+
+    monkeypatch.setattr(pkgman, "selected_launch_path", select)
+    assert resolve_executable_path() == str(paired)
+    assert ensure_camoufox_installed() == str(paired)
 
 
 def test_is_camoufox_installed_uses_env_var_without_touching_pkgman(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    existing_binary = tmp_path / "camoufox-bin"
+    existing_binary = tmp_path / "camoucat-bin"
     existing_binary.write_bytes(b"binary")
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", str(existing_binary))
 
     def fail_if_called(*_args: Any, **_kwargs: Any) -> Path:
-        raise AssertionError("camoufox_path should not be called")
+        raise AssertionError("An explicit path must not use the package pin")
 
-    monkeypatch.setattr(pkgman, "camoufox_path", fail_if_called)
+    monkeypatch.setattr(pkgman.PINS, "load_pin", fail_if_called)
 
     assert is_camoufox_installed() is True
+    assert ensure_camoufox_installed() == str(existing_binary)
 
 
 def test_is_camoufox_installed_returns_false_for_missing_env_var_target(
@@ -139,99 +151,79 @@ def test_is_camoufox_installed_returns_false_for_missing_env_var_target(
     assert is_camoufox_installed() is False
 
 
-def test_is_camoufox_installed_checks_pkgman_without_downloading(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    observed_flags: list[bool] = []
-
-    def fake_camoufox_path(*, download_if_missing: bool = True) -> Path:
-        observed_flags.append(download_if_missing)
-        return tmp_path
-
-    monkeypatch.setattr(pkgman, "camoufox_path", fake_camoufox_path)
-    binary = tmp_path / "browser"
+def test_installed_paired_binary_needs_no_download(isolated_install_dir: Path) -> None:
+    isolated_install_dir.mkdir()
+    binary = isolated_install_dir / "camoucat-bin"
     binary.touch()
-    monkeypatch.setattr(pkgman, "launch_path", lambda active: str(active / "browser"))
-
     assert is_camoufox_installed() is True
-    assert observed_flags == [False]
+    assert ensure_camoufox_installed() == os.path.realpath(binary)
 
 
 def test_incomplete_managed_install_is_not_reported_as_ready(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    probes: list[bool] = []
-
-    def resolve(*, download_if_missing: bool) -> Path:
-        probes.append(download_if_missing)
-        return tmp_path
-
-    monkeypatch.setattr(pkgman, "camoufox_path", resolve)
-    monkeypatch.setattr(pkgman, "launch_path", lambda active: str(active / "missing"))
     assert is_camoufox_installed() is False
-    assert probes == [False]
-    with pytest.raises(CamoufoxError, match="missing"):
+    _mock_download(monkeypatch, lambda: None)
+    with pytest.raises(CamoufoxError, match="missing after installation"):
         ensure_camoufox_installed()
-    assert probes[-1] is True
 
 
-def test_is_camoufox_installed_returns_false_when_not_installed(
+def test_missing_package_pin_does_not_use_the_active_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    observed_flags: list[bool] = []
+    monkeypatch.setattr(pkgman.PINS, "load_pin", lambda: None)
+    with pytest.raises(CamoufoxError, match="no browser pin"):
+        ensure_camoufox_installed()
 
-    def fake_camoufox_path(*, download_if_missing: bool = True) -> Path:
-        observed_flags.append(download_if_missing)
-        raise pkgman.CamoufoxNotInstalled("not installed")
 
-    monkeypatch.setattr(pkgman, "camoufox_path", fake_camoufox_path)
+def test_unavailable_paired_release_does_not_install_another_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = pkgman.AvailableVersion(pkgman.Version("beta.41", "158.0.1"), "old", False)
+    monkeypatch.setattr(pkgman, "tagged_versions", lambda *_: [old])
+    monkeypatch.setattr(pkgman.CamoucatFetcher, "install", lambda _: pytest.fail("Wrong build"))
+    with pytest.raises(CamoufoxError, match="v159.0-beta.48"):
+        ensure_camoufox_installed()
 
+
+def test_uninstalled_paired_binary_is_not_downloaded_during_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(specifier: str) -> str:
+        assert specifier == "official/159.0-beta.48"
+        raise ValueError("not installed")
+
+    monkeypatch.setattr(pkgman, "selected_launch_path", missing)
     assert is_camoufox_installed() is False
-    assert observed_flags == [False]
+    assert resolve_executable_path() is None
 
 
-def test_ensure_camoufox_installed_skips_download_when_already_installed(
+def test_prepare_camoufox_launch_loads_utils_and_ensures_installation(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    regular_binary = tmp_path / "camoufox-bin"
-    regular_binary.write_bytes(b"binary")
+    binary = "/opt/camoufox-bin"
+    imported: list[str] = []
+    monkeypatch.setattr(camoufox_module, "import_module", imported.append)
+    monkeypatch.setattr(camoufox_module, "ensure_camoufox_installed", lambda: binary)
 
-    observed_flags: list[bool] = []
-
-    def fake_camoufox_path(*, download_if_missing: bool = True) -> Path:
-        observed_flags.append(download_if_missing)
-        return tmp_path
-
-    monkeypatch.setattr(pkgman, "camoufox_path", fake_camoufox_path)
-    monkeypatch.setattr(pkgman, "launch_path", lambda browser_path=None: str(regular_binary))
-
-    result = ensure_camoufox_installed()
-
-    assert result == os.path.realpath(regular_binary)
-    assert observed_flags == [False, False]
+    assert prepare_camoufox_launch() == binary
+    assert imported == ["camoucat.utils"]
 
 
 def _check_in_second_process(
     install_dir: Path, check: Callable[[], object], ready: Event, probed: Event
 ) -> None:
-    binary = install_dir / "camoufox-bin"
+    binary = install_dir / "camoucat-bin"
 
-    def probe(*, download_if_missing: bool) -> Path:
+    def probe(specifier: str) -> str:
         probed.set()
-        assert not download_if_missing, "The second process must reuse the installation"
-        return install_dir
+        assert specifier == "official/159.0-beta.48"
+        return str(binary)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pkgman, "INSTALL_DIR", install_dir)
-        patch.setattr(pkgman, "camoufox_path", probe)
-        patch.setattr(pkgman, "launch_path", lambda active: str(binary))
+        patch.setattr(pkgman, "selected_launch_path", probe)
+        patch.setattr(pkgman, "tagged_versions", lambda *_: pytest.fail("Unexpected download"))
         ready.set()
         result = check()
         if check is is_camoufox_installed:
@@ -255,30 +247,31 @@ def test_second_process_waits_for_camoufox_installation(
     check: Callable[[], object],
     via_symlink: bool,
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
     install_dir = isolated_install_dir
     second_dir = install_dir
     if via_symlink:
         second_dir = install_dir.with_name("alias")
         second_dir.symlink_to(install_dir, target_is_directory=True)
-    binary = install_dir / "camoufox-bin"
+    binary = install_dir / "camoucat-bin"
     ctx = multiprocessing.get_context("spawn")
     ready, probed = ctx.Event(), ctx.Event()
     second = ctx.Process(target=_check_in_second_process, args=(second_dir, check, ready, probed))
 
-    def install(*, download_if_missing: bool) -> Path:
-        if download_if_missing:
-            install_dir.mkdir()
-            second.start()
-            assert ready.wait(15)
-            assert not probed.wait(0.3), "The second process probed a partial installation"
-            binary.touch()
-        elif binary.exists():
-            assert not probed.wait(0.3), "The second process probed during the final check"
-        return install_dir
+    def install() -> None:
+        install_dir.mkdir()
+        second.start()
+        assert ready.wait(15)
+        assert not probed.wait(0.3), "The second process probed a partial installation"
+        binary.touch()
 
-    monkeypatch.setattr(pkgman, "camoufox_path", install)
-    monkeypatch.setattr(pkgman, "launch_path", lambda active: str(binary))
+    def probe(specifier: str) -> str:
+        assert specifier == "official/159.0-beta.48"
+        if binary.exists():
+            assert not probed.wait(0.3), "The second process probed during the final check"
+        return str(binary)
+
+    monkeypatch.setattr(pkgman, "selected_launch_path", probe)
+    _mock_download(monkeypatch, install)
     try:
         assert ensure_camoufox_installed() == os.path.realpath(binary)
         second.join(15)
@@ -293,47 +286,34 @@ def test_second_process_waits_for_camoufox_installation(
 def test_ensure_camoufox_installed_downloads_and_redirects_stdout_to_stderr(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
+    isolated_install_dir: Path,
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-    installed = False
-    installed_binary = tmp_path / "camoufox-bin"
-    installed_binary.write_bytes(b"binary")
+    binary = isolated_install_dir / "camoucat-bin"
 
-    def fake_camoufox_path(*, download_if_missing: bool = True) -> Path:
-        nonlocal installed
-        if not installed:
-            if not download_if_missing:
-                raise pkgman.CamoufoxNotInstalled("missing")
-            print("Downloading Camoufox via print...")
-            pkgman.rprint("Extracting Camoufox via rprint...")
-            installed = True
-        return tmp_path
+    def install() -> None:
+        print("Downloading Camoucat via print...")
+        pkgman.rprint("Extracting Camoucat via rprint...")
+        isolated_install_dir.mkdir()
+        binary.touch()
 
-    monkeypatch.setattr(pkgman, "camoufox_path", fake_camoufox_path)
-    monkeypatch.setattr(pkgman, "launch_path", lambda browser_path=None: str(installed_binary))
-
-    ensure_camoufox_installed()
+    _mock_download(monkeypatch, install)
+    assert ensure_camoufox_installed() == os.path.realpath(binary)
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "Downloading Camoufox via print..." in captured.err
-    assert "Extracting Camoufox via rprint..." in captured.err
+    assert "Downloading Camoucat via print..." in captured.err
+    assert "Extracting Camoucat via rprint..." in captured.err
 
 
 def test_ensure_camoufox_installed_wraps_download_error_and_restores_stdout(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.delenv("CAMOUFOX_EXECUTABLE_PATH", raising=False)
-
-    def fake_camoufox_path(*, download_if_missing: bool = True) -> Path:
-        if not download_if_missing:
-            raise pkgman.CamoufoxNotInstalled("missing")
+    def install() -> None:
         print("starting download")
         raise RuntimeError("network failed")
 
-    monkeypatch.setattr(pkgman, "camoufox_path", fake_camoufox_path)
+    _mock_download(monkeypatch, install)
 
     with pytest.raises(CamoufoxError, match="network failed"):
         ensure_camoufox_installed()
@@ -503,9 +483,9 @@ def test_build_launch_options_respects_explicit_executable_path_argument(
         lambda: pytest.fail("resolve_executable_path must not be called"),
     )
 
-    options = build_launch_options(headless=True, executable_path="/explicit/camoufox-bin")
+    options = build_launch_options(headless=True, executable_path="/explicit/camoucat-bin")
 
-    assert options["executable_path"] == "/explicit/camoufox-bin"
+    assert options["executable_path"] == "/explicit/camoucat-bin"
 
 
 def test_build_launch_options_does_not_call_official_launcher(
@@ -574,7 +554,7 @@ class _CapturingPlaywrightStarter:
 
 
 def _set_fake_camoufox_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    fake_binary = tmp_path / "camoufox-bin"
+    fake_binary = tmp_path / "camoucat-bin"
     fake_binary.write_bytes(b"binary")
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", str(fake_binary))
     return fake_binary

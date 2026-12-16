@@ -8,14 +8,14 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from bs4 import BeautifulSoup
-from playwright._impl._errors import TargetClosedError
-from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthserp.browser.session import (
-    BrowserDisconnectedError,
+    PAGE_OPERATION_ERRORS,
+    BrowserClient,
+    BrowserConnectionError,
     BrowserLaunchError,
-    BrowserSession,
+    close_context_safely,
     is_browser_disconnect_error,
 )
 from stealthserp.detect import is_search_challenge
@@ -34,22 +34,9 @@ RESULT_POLL_INTERVAL_SEC = 0.25
 
 _MS_PER_SEC = 1000.0
 _MAX_ATTEMPTS_PER_ENGINE = 2
-_CONTEXT_CLOSE_TIMEOUT_SEC = 5.0
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
 _MARKDOWN_ESCAPE_RE = re.compile(r"([`*_[\]])")
 _MARKDOWN_ANGLE_URL_RE = re.compile(r"[()\s]")
-
-_PAGE_OPERATION_ERRORS = (
-    PlaywrightError,
-    TargetClosedError,
-    BrowserDisconnectedError,
-    TimeoutError,
-    OSError,
-    EOFError,
-    RuntimeError,
-    ValueError,
-    asyncio.InvalidStateError,
-)
 
 
 class _EngineError(Exception):
@@ -122,7 +109,7 @@ def format_search_json(response: SearchResponse) -> dict[str, Any]:
 
 
 async def execute_search(
-    session: BrowserSession | Any,
+    session: BrowserClient | Any,
     query: str,
     *,
     lang: str | None = None,
@@ -152,11 +139,15 @@ async def execute_search(
         last_failure: _AttemptFailure | None = None
         for _ in range(_MAX_ATTEMPTS_PER_ENGINE):
             check_deadline(deadline)
-            if needs_restart:
-                await session.restart()
-                needs_restart = False
+            try:
+                if needs_restart:
+                    await session.restart()
+                outcome = await _run_search_attempt(session, engine_spec, search_url, checker)
+            except BrowserConnectionError as exc:
+                outcome = _AttemptFailure(
+                    kind="failure", reason=str(exc), retryable=False, disconnected=True
+                )
 
-            outcome = await _run_search_attempt(session, engine_spec, search_url, checker)
             if outcome.kind == "success":
                 return SearchResponse(
                     query=query,
@@ -186,7 +177,7 @@ def _call_engine[T, **P](operation: Callable[P, T], *args: P.args, **kwargs: P.k
 
 
 async def _run_search_attempt(
-    session: BrowserSession | Any,
+    session: BrowserClient | Any,
     engine: EngineSpec,
     search_url: str,
     challenge_checker: Callable[[EngineName, str, str], bool],
@@ -200,7 +191,7 @@ async def _run_search_attempt(
             await page.goto(search_url, wait_until="domcontentloaded", timeout=PAGE_OPEN_TIMEOUT_MS)
         except BrowserLaunchError:
             raise
-        except _PAGE_OPERATION_ERRORS as exc:
+        except PAGE_OPERATION_ERRORS as exc:
             return _open_failure(exc)
 
         outcome = await _wait_for_results(
@@ -216,7 +207,7 @@ async def _run_search_attempt(
         )
     finally:
         if context is not None:
-            await _close_context_safely(context)
+            await close_context_safely(context)
 
 
 async def _resolve_result_urls(
@@ -345,17 +336,6 @@ def _has_ready_element(html: str, selectors: tuple[str, ...]) -> bool:
         return False
     soup = BeautifulSoup(html, "html.parser")
     return any(soup.select_one(selector) is not None for selector in selectors)
-
-
-async def _close_context_safely(context: Any) -> None:
-    try:
-        await asyncio.wait_for(context.close(), timeout=_CONTEXT_CLOSE_TIMEOUT_SEC)
-    except _PAGE_OPERATION_ERRORS as exc:
-        if not is_browser_disconnect_error(exc):
-            print(
-                f"Warning: failed to close browser context: {_single_line(str(exc))}",
-                file=sys.stderr,
-            )
 
 
 def _open_failure(exc: Exception) -> _AttemptFailure:
