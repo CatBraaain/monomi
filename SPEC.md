@@ -1,6 +1,6 @@
 # stealthweb CLI spec
 
-コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `browse` / `mcp` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、常駐ブラウザの Playwright server の公開と操作、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、常駐ブラウザの Playwright server の公開と操作、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
 
 usage:
 
@@ -16,6 +16,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
        stealthweb serve restart [--port <port>]
        stealthweb browse [<args>...]
        stealthweb mcp
+       stealthweb setup
 ```
 
 ## 記載粒度
@@ -30,6 +31,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
 | CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。stealthweb 自身のヘルプの表示には読み込まない |
 | 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、利用者による server の事前起動を必要としない |
 | ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
+| Linux の共有ライブラリ | 不足の検出には、Camoucat 本体の導入先の `camoucat-bin` と `libxul.so` を `ldd` に渡し、`not found` になる共有ライブラリを不足とする。導入には Python パッケージ `playwright==1.62.0` の `install-deps firefox`（同パッケージが Firefox のために導入する package の一覧）を使う。package 名の対応表は持たない |
 | Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
 | Playwright | `serve`、`search`、`fetch`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`serve` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
@@ -42,9 +44,9 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 ## 前提と依存
 
-- Camoucat 本体は配布物に同梱しない。本体が無いときは、server、`login twitter`、`mcp` のいずれかが最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
+- Camoucat 本体は配布物に同梱しない。本体が無いときは、`setup`、または server、`login twitter`、`mcp` のいずれかが最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
 - 同じ導入先を使う複数の `stealthweb` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
-- Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る
+- Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る。共有ライブラリの導入は、利用者が `stealthweb setup` を実行したときに限る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。Linux の `login twitter` は PATH に `Xvfb` と `x11vnc` を要る。macOS・Windows の `login twitter` はこれらを要しない。VNC クライアントは利用者が用意する
 - `fetch` の YouTube は `yt-dlp` を使う。一部の動画では字幕などの解決に外部の JavaScript runtime が必要になる。PATH 上で `yt-dlp` が利用できる Deno（`deno`）、Node.js（`node`）の順に自動選択する。どちらも使えないときは、runtime が必要な動画の取得は失敗する
 - `fetch` の GitHub は、`GITHUB_TOKEN` または `GH_TOKEN` 環境変数があれば認証付きで API を呼ぶ。Discussion は token が必須で、無いときは `github` の試行は失敗する
@@ -90,7 +92,7 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 | `login twitter` | コマンドの開始時（Linux では `Xvfb` と `x11vnc` も一緒に） | コマンドの終了時（Linux では `Xvfb` と `x11vnc` も一緒に） |
 | `mcp` | ブラウザを必要とするツール呼び出しを最初に受けたとき（異常終了の後の再起動も同じ） | MCP サーバーの終了時 |
 
-`search`・`fetch`・`mcp` のツール呼び出しは、試行ごとに新しいブラウザコンテキストを使う。`login twitter` と `mcp` では、ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗したときは、エラー 1行を stderr へ出力して終了コード 1 で終わる（`mcp` ではツールエラーで返す）。`login twitter` と `mcp` と server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
+`search`・`fetch`・`mcp` のツール呼び出しは、試行ごとに新しいブラウザコンテキストを使う。`login twitter` と `mcp` では、ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗したときは、エラー 1行を stderr へ出力して終了コード 1 で終わる（`mcp` ではツールエラーで返す）。Linux で共有ライブラリの不足によりブラウザを起動できないときは、そのエラーの行（`mcp` ではツールエラー）に `stealthweb setup` を実行する案内を添える。`login twitter` と `mcp` と server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
 
 ### 常駐ブラウザの利用
 
@@ -128,6 +130,7 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 | `search`・`fetch` の枠の空き待ち | 上限なし。空くまで待つ |
 | server の停止（`serve stop`・`serve restart`・foreground の `serve` の終了シグナル）の、`search`・`fetch` がその server のブラウザを使い終わるまでの待ち | 上限なし。使い終わるまで待つ |
 | `mcp` のツール呼び出し全体（Camoucat 本体の導入、ブラウザの起動、フォールバック、再試行を含む） | 300秒 |
+| `setup` の Camoucat 本体の導入と共有ライブラリの導入 | 上限なし。完了まで待つ |
 
 ### challenge / captcha の検出
 
@@ -158,7 +161,7 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログ、`login twitter` のログイン待ちの案内など） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
 | 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--engine` の値が `google`・`duckduckgo`・`bing` のいずれでもない、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
-| `search`・`fetch`・`login twitter`・`mcp` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、`search` と `fetch` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放ち、`login twitter` と `mcp` はブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
+| `search`・`fetch`・`login twitter`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、`search` と `fetch` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放ち、`login twitter` と `mcp` はブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
 
@@ -614,3 +617,20 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。
 
 300 秒は、有効な呼び出しを受け付けた時点から結果を確定するまでの上限で、Camoucat 本体の初回の導入、ブラウザの起動、検索のフォールバック、取得の再試行を含む。各段階の上限（「タイムアウト」の表）が先に達したときは、CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。
+
+## `stealthweb setup`
+
+Camoucat 本体を導入し、Linux では Camoucat の起動に必要な共有ライブラリを導入する。共有ライブラリの導入は Debian / Ubuntu 系 Linux で行え、root または sudo を必要とする。それ以外の Linux で不足があるときは、導入に失敗したものとして扱う。導入には `Xvfb` と font も含まれ、導入後の Linux は「ブラウザの表示モード」の `Xvfb` がある行に従う。
+
+| 条件・状態 | 操作 | 結果 |
+| --- | --- | --- |
+| `CAMOUFOX_EXECUTABLE_PATH` があり、その path がファイルである | 確認 | その path を Camoucat 本体の path として使い、公式 launcher による導入は行わない |
+| `CAMOUFOX_EXECUTABLE_PATH` があり、その path がファイルでない | 実行 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
+| `CAMOUFOX_EXECUTABLE_PATH` が無い | 導入 | 「前提と依存」の直列化に従って公式 launcher が Camoucat 本体を確認し、無ければダウンロード・検証・展開する。進捗は stderr へ出力する。導入に失敗したらエラー 1行を stderr へ出力し、終了コード 1 で終了する |
+| macOS・Windows | 出力 | `Camoucat is ready at <path>` を 1行 stdout へ出力し、終了コード 0 で終了する |
+| Linux で、Camoucat 本体の共有ライブラリがすべて解決できる | 出力 | `Camoucat is ready at <path>` を 1行 stdout へ出力し、終了コード 0 で終了する |
+| Linux で、共有ライブラリの不足を判定できない | 実行 | 理由を記したエラー 1行を stderr へ出力し、終了コード 1 で終了する |
+| Debian / Ubuntu 系 Linux で、解決できない共有ライブラリがある | 導入 | Playwright の `install-deps firefox` を実行し、その出力を stderr へ出す。sudo の prompt はそのまま出す。成功したら `Camoucat is ready at <path>` を 1行 stdout へ出力し、終了コード 0 で終了する |
+| 共有ライブラリの導入に失敗した | 実行 | 不足している共有ライブラリ名を記したエラー 1行を stderr へ出力し、終了コード 1 で終了する |
+
+`<path>` は Camoucat 本体の実行ファイルの path とする。

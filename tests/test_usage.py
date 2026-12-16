@@ -17,13 +17,14 @@ EXPECTED_FULL_USAGE = (
     "       stealthweb serve stop [--port <port>]\n"
     "       stealthweb serve restart [--port <port>]\n"
     "       stealthweb browse [<args>...]\n"
-    "       stealthweb mcp"
+    "       stealthweb mcp\n"
+    "       stealthweb setup"
 )
 
 
-def test_full_usage_matches_expected_eleven_lines() -> None:
+def test_full_usage_matches_expected_twelve_lines() -> None:
     assert usage.FULL_USAGE == EXPECTED_FULL_USAGE
-    assert len(usage.FULL_USAGE.splitlines()) == 11
+    assert len(usage.FULL_USAGE.splitlines()) == 12
 
 
 def test_full_usage_matches_spec_markdown_block() -> None:
@@ -69,6 +70,10 @@ def test_mcp_usage_matches_spec() -> None:
     assert usage.MCP_USAGE == "usage: stealthweb mcp"
 
 
+def test_setup_usage_matches_spec() -> None:
+    assert usage.SETUP_USAGE == "usage: stealthweb setup"
+
+
 @pytest.mark.parametrize(
     "subcommand_usage",
     [
@@ -78,6 +83,7 @@ def test_mcp_usage_matches_spec() -> None:
         usage.DISPLAY_USAGE,
         usage.SERVE_USAGE,
         usage.MCP_USAGE,
+        usage.SETUP_USAGE,
     ],
 )
 def test_subcommand_usage_lines_come_from_full_usage(subcommand_usage: str) -> None:

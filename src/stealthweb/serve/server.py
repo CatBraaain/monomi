@@ -15,6 +15,7 @@ from stealthweb.args import DEFAULT_SERVE_PORT, ServeCommand, UsageError, parse_
 from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     CamoufoxError,
+    add_setup_hint,
     build_launch_options,
     ensure_camoufox_installed,
     resolve_display_mode,
@@ -140,7 +141,7 @@ def run_serve(
         ) as exc:
             if resources.published_contents is None and (stop_event.is_set() or stop_requested):
                 return 0
-            message = _single_line(str(exc))
+            message = _single_line(add_setup_hint(str(exc)))
             if resources.published_contents is None and startup_error_file is not None:
                 timed_out = isinstance(exc, (PlaywrightLaunchTimeoutError, TimeoutError))
                 prefix = STARTUP_TIMEOUT_PREFIX if timed_out else ""

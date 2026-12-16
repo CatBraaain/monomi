@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -679,3 +680,34 @@ async def test_cancelling_while_xvfb_starts_stops_late_process_and_warns(
 
 async def _async_return(value: Any) -> Any:
     return value
+
+
+async def test_session_start_adds_setup_hint_when_shared_libraries_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing_launch(_kwargs: dict[str, Any]) -> FakeBrowser:
+        raise PlaywrightError(
+            "Failed to launch: error while loading shared libraries: libgtk-3.so.0:"
+            " cannot open shared object file"
+        )
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(session_module, "prepare_camoufox_launch", lambda: None)
+    monkeypatch.setattr(
+        session_module, "resolve_display_mode", lambda *, force_headed: (True, False)
+    )
+    monkeypatch.setattr(
+        session_module, "build_launch_options", lambda **_kwargs: {"headless": True, "env": {}}
+    )
+    monkeypatch.setattr(
+        session_module,
+        "async_playwright",
+        lambda: FakePlaywrightStarter(lambda: FakePlaywright(launch_impl=failing_launch)),
+    )
+
+    with pytest.raises(BrowserLaunchError, match=r"libgtk-3\.so\.0") as exc_info:
+        await BrowserSession().start()
+
+    assert str(exc_info.value).endswith(
+        " Run 'stealthweb setup' to install the missing shared libraries."
+    )

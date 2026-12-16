@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 import pytest
 
 from stealthweb import cli
+from stealthweb.browser.camoufox import CamoufoxError
 from stealthweb.browser.session import BrowserLaunchError
 from stealthweb.engines.common import SearchResult
 from stealthweb.fetch.types import FetchFailedError, FetchFallback, FetchResponse
@@ -146,7 +147,7 @@ import sys
 from stealthweb.cli import main
 
 exit_code = main(["--help"])
-for name in ("browse", "browser", "display", "fetch", "login", "mcp_server", "search", "serve"):
+for name in ("browse", "browser", "display", "fetch", "login", "mcp_server", "search", "serve", "setup"):
     if f"stealthweb.{name}" in sys.modules:
         sys.exit(f"Unexpected import: stealthweb.{name}")
 sys.exit(exit_code)
@@ -613,3 +614,31 @@ def test_main_reconfigures_stdio_before_dispatching_subcommand(
 
     assert exit_code == 0
     assert observed_streams == [("utf-8", "utf-8", "backslashreplace")]
+
+
+def test_setup_prints_ready_line_to_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "stealthweb.setup.prepare_camoufox_launch", lambda: "/cache/camoucat/camoucat-bin"
+    )
+    monkeypatch.setattr("stealthweb.setup._missing_shared_libraries", lambda _path: [])
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["setup"])
+
+    assert exit_code == 0
+    assert stdout.getvalue() == "Camoucat is ready at /cache/camoucat/camoucat-bin\n"
+    assert stderr.getvalue() == ""
+
+
+def test_setup_failure_prints_one_line_to_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_prepare() -> str:
+        raise CamoufoxError("Failed to install Camoucat 159.0.\nsecond line")
+
+    monkeypatch.setattr("stealthweb.setup.prepare_camoufox_launch", failing_prepare)
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["setup"])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == "Failed to install Camoucat 159.0. second line\n"

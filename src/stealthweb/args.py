@@ -64,6 +64,11 @@ class McpCommand:
     kind: Literal["mcp"] = "mcp"
 
 
+@dataclass(frozen=True)
+class SetupCommand:
+    kind: Literal["setup"] = "setup"
+
+
 ParsedCommand = (
     HelpCommand
     | SearchCommand
@@ -73,6 +78,7 @@ ParsedCommand = (
     | ServeCommand
     | BrowseCommand
     | McpCommand
+    | SetupCommand
 )
 
 
@@ -103,6 +109,8 @@ def parse_args(argv: Sequence[str]) -> ParsedCommand:
             return BrowseCommand(tuple(rest))
         case "mcp":
             return _parse_mcp(rest)
+        case "setup":
+            return _parse_setup(rest)
         case _:
             raise UsageError(usage.FULL_USAGE)
 
@@ -179,6 +187,12 @@ def _parse_mcp(rest: Sequence[str]) -> McpCommand:
     if rest:
         raise UsageError(usage.MCP_USAGE)
     return McpCommand()
+
+
+def _parse_setup(rest: Sequence[str]) -> SetupCommand:
+    if rest:
+        raise UsageError(usage.SETUP_USAGE)
+    return SetupCommand()
 
 
 @dataclass(frozen=True)

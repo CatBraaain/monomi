@@ -15,6 +15,7 @@ from stealthweb.args import (
     ParsedCommand,
     SearchCommand,
     ServeCommand,
+    SetupCommand,
     UsageError,
     parse_args,
 )
@@ -64,6 +65,10 @@ def _dispatch(command: ParsedCommand) -> int:
             from stealthweb.browse import run_browse
 
             return run_browse(args)
+        case SetupCommand():
+            from stealthweb.setup import run_setup
+
+            return run_setup()
 
     import asyncio
 

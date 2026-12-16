@@ -16,6 +16,7 @@ from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     PAGE_OPEN_TIMEOUT_SEC,
     CamoufoxError,
+    add_setup_hint,
     build_launch_options,
     ensure_camoufox_installed,
     is_camoufox_installed,
@@ -558,3 +559,31 @@ def _set_fake_camoufox_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     fake_binary.write_bytes(b"binary")
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", str(fake_binary))
     return fake_binary
+
+
+def test_add_setup_hint_appends_hint_on_linux_for_missing_shared_libraries() -> None:
+    message = "Failed to launch browser: error while loading shared libraries: libgtk-3.so.0"
+
+    hinted = add_setup_hint(message, platform="linux")
+
+    assert hinted == (message + " Run 'stealthweb setup' to install the missing shared libraries.")
+
+
+@pytest.mark.parametrize(
+    ("platform", "message"),
+    [
+        ("linux", "Failed to launch browser: firefox crashed on launch"),
+        (
+            "darwin",
+            "Failed to launch browser: error while loading shared libraries: libgtk-3.so.0",
+        ),
+        (
+            "win32",
+            "Failed to launch browser: error while loading shared libraries: libgtk-3.so.0",
+        ),
+    ],
+)
+def test_add_setup_hint_keeps_message_when_not_linux_or_not_missing_libraries(
+    platform: str, message: str
+) -> None:
+    assert add_setup_hint(message, platform=platform) == message

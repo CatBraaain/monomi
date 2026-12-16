@@ -27,6 +27,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     PAGE_OPEN_TIMEOUT_SEC,
+    add_setup_hint,
     prepare_camoufox_launch,
 )
 from stealthweb.browser.session import (
@@ -976,7 +977,7 @@ async def _launch_browser_into_resources(
     except LoginTwitterError:
         raise
     except Exception as exc:
-        raise LoginTwitterError(f"Failed to launch browser: {exc}") from exc
+        raise LoginTwitterError(add_setup_hint(f"Failed to launch browser: {exc}")) from exc
 
 
 async def _open_login_page(browser: Browser) -> BrowserContext:

@@ -18,6 +18,8 @@ BROWSER_LAUNCH_TIMEOUT_SEC = 60.0
 PAGE_OPEN_TIMEOUT_SEC = 30.0
 
 _EXECUTABLE_PATH_ENV = "CAMOUFOX_EXECUTABLE_PATH"
+_MISSING_SHARED_LIBRARY_MARKER = "error while loading shared libraries"
+_SETUP_HINT = " Run 'stealthweb setup' to install the missing shared libraries."
 
 _stdout_redirect_lock = threading.Lock()
 _stdout_redirect_depth = 0
@@ -59,6 +61,13 @@ def ensure_camoufox_installed() -> str | None:
 def prepare_camoufox_launch() -> str | None:
     import_module("camoucat.utils")
     return ensure_camoufox_installed()
+
+
+def add_setup_hint(message: str, *, platform: str | None = None) -> str:
+    resolved_platform = sys.platform if platform is None else platform
+    if resolved_platform == "linux" and _MISSING_SHARED_LIBRARY_MARKER in message:
+        return f"{message}{_SETUP_HINT}"
+    return message
 
 
 def _resolve_managed_executable(*, install_if_missing: bool) -> str | None:

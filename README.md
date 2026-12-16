@@ -9,11 +9,12 @@ stealthweb is a CLI that searches the web and fetches page content with [Camoufo
 - `serve`: Start a local Playwright server that tools such as `playwright-cli` can connect to.
 - `browse`: Control the `serve` browser with the Playwright CLI bundled with stealthweb. For example, run `stealthweb browse open https://example.com/`. You do not need to install `playwright-cli`.
 - `mcp`: Start an MCP server over stdio that provides `search` and `fetch` to MCP clients.
+- `setup`: Download the Camoufox browser and, on Linux, install the shared libraries it needs when they are missing.
 
 ## Requirements
 
 - Python 3.12 to 3.14 and [`uv`](https://docs.astral.sh/uv/). You can run the commands with `uvx stealthweb`.
-- Linux: GTK3, Pango, NSS, dbus, ALSA, and the X11 shared libraries (`libXcomposite`, `libXdamage`, `libXrandr`).
+- Linux: Camoufox is a Firefox build, so it uses the GTK 3, Pango, dbus, ALSA, and X11 shared libraries of the system. Desktop distributions already have them. On a minimal server or container, `stealthweb setup` installs them (Debian / Ubuntu; it asks for sudo unless you run it as root).
 - `login twitter` and `display` on Linux: `Xvfb` and `x11vnc` in `PATH`. Bring your own VNC client.
 - `serve`: Node.js `playwright-core`. Unless you pass `--playwright-core`, `playwright-cli` in `PATH` and the `playwright-core` installed with it.
 - Some YouTube videos in `fetch`: `yt-dlp` needs a JavaScript runtime. It looks for Deno (`deno`) first, then Node.js (`node`) in `PATH`. If neither is available, fetching those videos fails.
@@ -184,14 +185,22 @@ Register `stealthweb mcp` as the stdio server command in the configuration of yo
 }
 ```
 
-The server provides two tools, `search` and `fetch`. Their input and output use the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`. The browser starts on the first tool call and is reused until the server exits. Each tool call has a limit of 300 seconds. This limit includes the first download of the Camoufox browser. Set the tool call timeout of the client to longer than 300 seconds.
+The server provides two tools, `search` and `fetch`. Their input and output use the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`. The browser starts on the first tool call and is reused until the server exits. Each tool call has a limit of 300 seconds. This limit includes the first download of the Camoufox browser. Set the tool call timeout of the client to longer than 300 seconds. Run `stealthweb setup` before you start the MCP server, so that the first tool call does not download the browser.
+
+### Set up the browser: `setup`
+
+```sh
+stealthweb setup
+```
+
+Downloads and verifies the Camoufox browser, and on Linux installs the shared libraries when they are missing. Run it once on a new machine. On macOS and Windows, it only sets up the browser. When it succeeds, it prints `Camoucat is ready at <path>`. In a Dockerfile, write `RUN uvx stealthweb setup`. On Debian / Ubuntu it also installs `Xvfb`, so `Xvfb` is in `PATH` and the browser runs headed on a virtual display, as described in Requirements. Without `setup`, the first command that needs the browser downloads it.
 
 ## Output and exit codes
 
 - On success, commands exit with code `0` and write only the result to stdout. `display hide` and `serve stop` print nothing on success.
 - On failure, commands exit with code `1`, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write the applicable usage to stderr.
 - Progress messages and warnings go to stderr. This includes cleanup warnings when `search`, `fetch`, or foreground `serve` cannot confirm that the browser or `Xvfb` stopped. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
-- `search`, `fetch`, `login twitter`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. They close the browser and `Xvfb` (`x11vnc` too for `login twitter` on Linux) before they exit. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
+- `search`, `fetch`, `login twitter`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. They close the browser and `Xvfb` (`x11vnc` too for `login twitter` on Linux) before they exit. `setup` exits with the same codes and stops the download or the installation. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
 
 ## License
 

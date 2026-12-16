@@ -13,6 +13,7 @@ from stealthweb.args import (
     ParsedCommand,
     SearchCommand,
     ServeCommand,
+    SetupCommand,
     UsageError,
     parse_args,
 )
@@ -82,6 +83,7 @@ def test_constants_match_spec() -> None:
             BrowseCommand(("-s=test", "open", "--help")),
         ),
         (["mcp"], McpCommand()),
+        (["setup"], SetupCommand()),
     ],
 )
 def test_parse_args_accepts_valid_commands(argv: list[str], expected: ParsedCommand) -> None:
@@ -172,6 +174,8 @@ def test_parse_args_accepts_valid_commands(argv: list[str], expected: ParsedComm
         (["mcp", "extra"], usage.MCP_USAGE),
         (["mcp", "--json"], usage.MCP_USAGE),
         (["mcp", "--help"], usage.MCP_USAGE),
+        (["setup", "extra"], usage.SETUP_USAGE),
+        (["setup", "--help"], usage.SETUP_USAGE),
     ],
 )
 def test_parse_args_raises_usage_error_with_matching_usage(

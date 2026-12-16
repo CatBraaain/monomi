@@ -16,6 +16,7 @@ _SERVE_LINES = (
 )
 _BROWSE_LINES = ("stealthweb browse [<args>...]",)
 _MCP_LINES = ("stealthweb mcp",)
+_SETUP_LINES = ("stealthweb setup",)
 
 
 def _format_usage(lines: tuple[str, ...]) -> str:
@@ -33,6 +34,7 @@ LOGIN_USAGE = _format_usage(_LOGIN_LINES)
 DISPLAY_USAGE = _format_usage(_DISPLAY_LINES)
 SERVE_USAGE = _format_usage(_SERVE_LINES)
 MCP_USAGE = _format_usage(_MCP_LINES)
+SETUP_USAGE = _format_usage(_SETUP_LINES)
 FULL_USAGE = _format_usage(
     (
         *_SEARCH_LINES,
@@ -42,5 +44,6 @@ FULL_USAGE = _format_usage(
         *_SERVE_LINES,
         *_BROWSE_LINES,
         *_MCP_LINES,
+        *_SETUP_LINES,
     )
 )

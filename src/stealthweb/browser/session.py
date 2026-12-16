@@ -22,6 +22,7 @@ from playwright.async_api import (
 
 from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
+    add_setup_hint,
     build_launch_options,
     prepare_camoufox_launch,
     resolve_display_mode,
@@ -146,7 +147,7 @@ class BrowserSession:
                 raise BrowserLaunchError(
                     f"Browser launch timed out after {self._launch_timeout_sec:g}s"
                 ) from exc
-            raise BrowserLaunchError(f"Failed to launch browser: {exc}") from exc
+            raise BrowserLaunchError(add_setup_hint(f"Failed to launch browser: {exc}")) from exc
 
     async def ensure_started(self) -> None:
         if self.is_running:
