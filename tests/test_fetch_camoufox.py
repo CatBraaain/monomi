@@ -233,7 +233,7 @@ async def test_passes_rendered_html_and_final_url_to_trafilatura(
 
     outcome = await fetch_via_camoufox(session, "https://example.com/start")
 
-    metadata.assert_called_once_with(html, default_url=final_url)
+    metadata.assert_called_once_with(html, default_url=final_url, extensive=False)
     extract.assert_called_once_with(
         html, url=final_url, output_format="markdown", with_metadata=False
     )

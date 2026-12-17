@@ -77,7 +77,7 @@ class _StageResult:
 
 
 def extract_html_markdown(html: str, url: str) -> tuple[str | None, str | None]:
-    metadata = trafilatura.extract_metadata(html, default_url=url)
+    metadata = trafilatura.extract_metadata(html, default_url=url, extensive=False)
     raw_title = metadata.title if metadata is not None else None
     clean_title = _single_line(raw_title).strip() if raw_title else ""
 
