@@ -1183,7 +1183,7 @@ def test_display_rejects_xvfb_from_another_server(
     _, _, log_path, _ = real_serve_screen
     state = log_path.with_suffix(".json")
     payload = json.loads(state.read_text())
-    payload["pid"] = os.getppid()
+    payload["pid"] = SERVE_PID
     state.write_text(json.dumps(payload))
     _forbid_subprocess_run(monkeypatch)
     code, out, err = _run("show")
