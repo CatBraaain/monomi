@@ -1,10 +1,11 @@
 from urllib.parse import parse_qs, urlencode
 
-from bs4 import BeautifulSoup
 from bs4.element import Tag
 
 from stealthweb.engines.common import (
+    SearchHtml,
     SearchResult,
+    as_search_html,
     deduplicate_and_limit,
     display_url_for_href,
     is_absolute_http_url,
@@ -75,8 +76,10 @@ def build_duck_url(query: str, lang: str | None = None) -> str:
     return f"{DUCK_SEARCH_URL}?{urlencode(params)}"
 
 
-def parse_duck_html(html: str, search_url: str = DUCK_SEARCH_URL) -> list[SearchResult]:
-    soup = BeautifulSoup(html, "html.parser")
+def parse_duck_html(
+    html: str | SearchHtml, search_url: str = DUCK_SEARCH_URL
+) -> list[SearchResult]:
+    soup = as_search_html(html).soup
     if soup.select_one(_NO_RESULTS_SELECTOR) is not None:
         return []
     results: list[SearchResult] = []

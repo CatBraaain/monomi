@@ -2,6 +2,7 @@ from urllib.parse import urlencode
 
 from stealthweb.engines.common import (
     STARTPAGE_LANGUAGE_BY_LANG,
+    SearchHtml,
     SearchResult,
     normalize_lang,
     parse_direct_results,
@@ -24,7 +25,9 @@ def build_startpage_url(query: str, lang: str | None = None) -> str:
     return f"{_SEARCH_URL}?{urlencode(params)}"
 
 
-def parse_startpage_html(html: str, search_url: str = _SEARCH_URL) -> list[SearchResult]:
+def parse_startpage_html(
+    html: str | SearchHtml, search_url: str = _SEARCH_URL
+) -> list[SearchResult]:
     return parse_direct_results(
         html, search_url, row_selector=_ROW, title_selector=_TITLE, snippet_selector="p.description"
     )

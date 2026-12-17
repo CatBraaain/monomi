@@ -2,11 +2,12 @@ import re
 from datetime import date
 from urllib.parse import urlencode
 
-from bs4 import BeautifulSoup
 from bs4.element import Tag
 
 from stealthweb.engines.common import (
+    SearchHtml,
     SearchResult,
+    as_search_html,
     bing_click_target,
     deduplicate_and_limit,
     display_url_for_href,
@@ -64,8 +65,10 @@ def build_bing_url(query: str, lang: str | None = None) -> str:
     return f"{BING_SEARCH_URL}?{urlencode(params)}"
 
 
-def parse_bing_html(html: str, search_url: str = BING_SEARCH_URL) -> list[SearchResult]:
-    soup = BeautifulSoup(html, "html.parser")
+def parse_bing_html(
+    html: str | SearchHtml, search_url: str = BING_SEARCH_URL
+) -> list[SearchResult]:
+    soup = as_search_html(html).soup
     results: list[SearchResult] = []
     for row in soup.select(_ROW_SELECTOR):
         result = _parse_row(row, search_url)

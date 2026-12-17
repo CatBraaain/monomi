@@ -3,7 +3,13 @@ from collections.abc import Callable
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 
-from stealthweb.engines.common import EngineName, normalize_whitespace, split_url
+from stealthweb.engines.common import (
+    EngineName,
+    SearchHtml,
+    as_search_html,
+    normalize_whitespace,
+    split_url,
+)
 
 _CLOUDFLARE_MARKERS = (
     'id="challenge-running"',
@@ -28,7 +34,6 @@ _BING_CAPTCHA_SELECTOR = "div[class~='captcha' i], div[class~='captcha_header' i
 _STARTPAGE_CAPTCHA_PATH_PREFIX = "/sp/captcha"
 _BRAVE_CAPTCHA_PATH_PREFIX = "/captcha"
 _BRAVE_TEXT_MARKERS = ("verifying you're not a bot", "switch to traditional captcha")
-_HIDDEN_ELEMENTS = ("script", "style")
 
 
 def is_cloudflare_challenge(html: str) -> bool:
@@ -36,12 +41,12 @@ def is_cloudflare_challenge(html: str) -> bool:
     return any(marker in lowered for marker in _CLOUDFLARE_MARKERS)
 
 
-def is_google_challenge(url: str, html: str) -> bool:
+def is_google_challenge(url: str, html: str | SearchHtml) -> bool:
     return _url_path(url).startswith(_GOOGLE_SORRY_PATH_PREFIX) or is_google_challenge_html(html)
 
 
-def is_google_challenge_html(html: str) -> bool:
-    soup = BeautifulSoup(html, "html.parser")
+def is_google_challenge_html(html: str | SearchHtml) -> bool:
+    soup = as_search_html(html).soup
     forms = soup.find_all("form")
     bodies = soup.find_all("body")
     return any(_is_captcha_form(form) for form in forms) or any(
@@ -49,47 +54,46 @@ def is_google_challenge_html(html: str) -> bool:
     )
 
 
-def is_duck_challenge(url: str, html: str) -> bool:
+def is_duck_challenge(url: str, html: str | SearchHtml) -> bool:
     path = _url_path(url)
     if any(keyword in path for keyword in _DUCK_PATH_KEYWORDS):
         return True
-    soup = BeautifulSoup(html, "html.parser")
+    soup = as_search_html(html).soup
     if any(soup.select_one(selector) is not None for selector in _DUCK_SELECTORS):
         return True
     return _DUCK_TEXT_MARKER in _visible_text(soup).lower()
 
 
-def is_bing_challenge(url: str, html: str) -> bool:
+def is_bing_challenge(url: str, html: str | SearchHtml) -> bool:
     path = _url_path(url)
     if any(keyword in path for keyword in _BING_PATH_KEYWORDS):
         return True
-    soup = BeautifulSoup(html, "html.parser")
-    return soup.select_one(_BING_CAPTCHA_SELECTOR) is not None
+    return as_search_html(html).soup.select_one(_BING_CAPTCHA_SELECTOR) is not None
 
 
-def is_startpage_challenge(url: str, html: str) -> bool:
+def is_startpage_challenge(url: str, html: str | SearchHtml) -> bool:
     return _url_path(url).startswith(_STARTPAGE_CAPTCHA_PATH_PREFIX)
 
 
-def is_brave_challenge(url: str, html: str) -> bool:
+def is_brave_challenge(url: str, html: str | SearchHtml) -> bool:
     if _url_path(url).startswith(_BRAVE_CAPTCHA_PATH_PREFIX):
         return True
-    text = _visible_text(BeautifulSoup(html, "html.parser")).lower()
+    text = _visible_text(as_search_html(html).soup).lower()
     return all(marker in text for marker in _BRAVE_TEXT_MARKERS)
 
 
-def is_search_challenge(engine: EngineName, url: str, html: str) -> bool:
-    if is_cloudflare_challenge(html):
+def is_search_challenge(engine: EngineName, url: str, html: str | SearchHtml) -> bool:
+    document = as_search_html(html)
+    if is_cloudflare_challenge(document.source):
         return True
-    rule = _ENGINE_RULES[engine]
-    return rule(url, html)
+    return _ENGINE_RULES[engine](url, document)
 
 
 def is_fetch_challenge(html: str) -> bool:
     return is_cloudflare_challenge(html) or is_google_challenge_html(html)
 
 
-_ENGINE_RULES: dict[EngineName, Callable[[str, str], bool]] = {
+_ENGINE_RULES: dict[EngineName, Callable[[str, SearchHtml], bool]] = {
     "google": is_google_challenge,
     "startpage": is_startpage_challenge,
     "duckduckgo": is_duck_challenge,
@@ -114,6 +118,4 @@ def _is_captcha_body(body: Tag) -> bool:
 
 
 def _visible_text(soup: BeautifulSoup) -> str:
-    for element in soup(_HIDDEN_ELEMENTS):
-        element.decompose()
     return normalize_whitespace(soup.get_text())

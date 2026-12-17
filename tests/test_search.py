@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bs4 import BeautifulSoup
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -66,6 +67,19 @@ BING_RESULT_HTML = (
     '<h2><a href="https://example.test/bing">Bing Result</a></h2>'
     '<div class="b_caption"><p>Bing snippet</p></div></li></ol>'
 )
+RESULT_HTML: dict[EngineName, str] = {
+    "google": GOOGLE_RESULT_HTML,
+    "startpage": (
+        '<div class="w-gl"><div class="result"><a class="result-title result-link" '
+        'href="https://example.test/startpage">Startpage</a></div></div>'
+    ),
+    "duckduckgo": DUCK_RESULT_HTML,
+    "bing": BING_RESULT_HTML,
+    "brave": (
+        '<div class="snippet" data-type="web"><a href="https://example.test/brave">'
+        '<div class="search-snippet-title">Brave</div></a></div>'
+    ),
+}
 CHALLENGE_HTML = '<html><body><form id="challenge-form"></form></body></html>'
 EMPTY_HTML = "<html><head></head><body></body></html>"
 DUCK_CAPTCHA_HTML = (
@@ -805,6 +819,59 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> PollClock:
     return clock
 
 
+@pytest.fixture
+def parsed_html(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    parsed: list[str] = []
+    original = BeautifulSoup.__init__
+
+    def record_parse(soup: BeautifulSoup, markup: str, *args: Any, **kwargs: Any) -> None:
+        parsed.append(markup)
+        original(soup, markup, *args, **kwargs)
+
+    monkeypatch.setattr(BeautifulSoup, "__init__", record_parse)
+    return parsed
+
+
+@pytest.mark.parametrize("engine", RESULT_HTML)
+@pytest.mark.parametrize("ready", [True, False], ids=["ready", "deadline"])
+async def test_each_snapshot_is_parsed_once(
+    engine: EngineName,
+    ready: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: PollClock,
+    parsed_html: list[str],
+) -> None:
+    monkeypatch.setattr(search_module, "ENGINE_ORDER", (engine,))
+    monkeypatch.setattr(search_module, "RESULT_WAIT_TIMEOUT_SEC", 0.5)
+    if not ready:
+        spec = replace(get_engine(engine), ready_selectors=(".missing",))
+        monkeypatch.setattr(search_module, "get_engine", lambda _: spec)
+
+    html = RESULT_HTML[engine]
+    polls_per_search = 1 if ready else 2
+    for _ in range(2):
+        page = FakePage(html=html)
+        response = await execute_search(FakeSession(FakeContext(page)), QUERY)
+        assert response.engines == [engine]
+        assert page.content_calls == polls_per_search
+
+    assert parsed_html == [html] * (2 * polls_per_search)
+
+
+async def test_cloudflare_and_url_challenges_skip_html_parsing(
+    monkeypatch: pytest.MonkeyPatch, parsed_html: list[str]
+) -> None:
+    monkeypatch.setattr(search_module, "ENGINE_ORDER", ("google",))
+    session = FakeSession(
+        FakeContext(FakePage(html=CHALLENGE_HTML)),
+        FakeContext(FakePage(url="https://www.google.com/sorry/index")),
+    )
+
+    with pytest.raises(SearchFailedError, match="google: captcha"):
+        await execute_search(session, QUERY)
+    assert parsed_html == []
+
+
 async def test_polling_starts_every_250ms_and_stops_before_ten_seconds(
     monkeypatch: pytest.MonkeyPatch, clock: PollClock
 ) -> None:
@@ -1498,22 +1565,7 @@ async def test_all_engines_open_together_and_report_in_priority_order() -> None:
             await super().goto(url, **kwargs)
             await opened.wait()
 
-    contexts = [
-        FakeContext(ParallelPage(html=html))
-        for html in (
-            GOOGLE_RESULT_HTML,
-            (
-                '<div class="w-gl"><div class="result"><a class="result-title result-link" '
-                'href="https://example.test/startpage">Startpage</a></div></div>'
-            ),
-            DUCK_RESULT_HTML,
-            BING_RESULT_HTML,
-            (
-                '<div class="snippet" data-type="web"><a href="https://example.test/brave">'
-                '<div class="search-snippet-title">Brave</div></a></div>'
-            ),
-        )
-    ]
+    contexts = [FakeContext(ParallelPage(html=html)) for html in RESULT_HTML.values()]
     session = FakeSession(*contexts)
     async with asyncio.timeout(2):
         response = await execute_search(session, QUERY, lang="JA")

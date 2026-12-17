@@ -4,7 +4,7 @@ from typing import Any
 
 from stealthweb.engines.bing import BING_READY_SELECTORS, build_bing_url, parse_bing_html
 from stealthweb.engines.brave import BRAVE_READY_SELECTORS, build_brave_url, parse_brave_html
-from stealthweb.engines.common import EngineName, ResultUrlResolution, SearchResult
+from stealthweb.engines.common import EngineName, ResultUrlResolution, SearchHtml, SearchResult
 from stealthweb.engines.duck import DUCK_READY_SELECTORS, build_duck_url, parse_duck_html
 from stealthweb.engines.google import (
     GOOGLE_READY_SELECTORS,
@@ -30,6 +30,21 @@ class EngineSpec:
     build_url: Callable[[str, str | None], str]
     parse_html: Callable[[str, str], list[SearchResult]]
     resolve_urls: ResolveUrls | None = None
+
+    def parse_snapshot(self, html: SearchHtml, url: str) -> list[SearchResult]:
+        for parser in _BUILTIN_PARSERS:
+            if self.parse_html is parser:
+                return parser(html, url)
+        return self.parse_html(html.source, url)
+
+
+_BUILTIN_PARSERS = (
+    parse_google_html,
+    parse_startpage_html,
+    parse_duck_html,
+    parse_bing_html,
+    parse_brave_html,
+)
 
 
 _ENGINES: dict[EngineName, EngineSpec] = {

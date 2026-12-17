@@ -8,7 +8,6 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any, Literal
 
-from bs4 import BeautifulSoup
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb.browser.session import (
@@ -23,6 +22,7 @@ from stealthweb.detect import is_search_challenge
 from stealthweb.engines.common import (
     DEFAULT_RESULT_LIMIT,
     EngineName,
+    SearchHtml,
     SearchResult,
     deduplicate_and_limit,
 )
@@ -301,17 +301,23 @@ async def _wait_for_results(
 ) -> _AttemptOutcome:
     poll_start = time.monotonic()
     deadline = poll_start + RESULT_WAIT_TIMEOUT_SEC
-    latest: tuple[str, str] | Exception | None = None
+    latest: tuple[str, SearchHtml] | Exception | None = None
     async with aclosing(_poll_snapshots(page, poll_start, deadline)) as snapshots:
         async for snapshot in snapshots:
-            latest = snapshot
             if isinstance(snapshot, Exception):
+                latest = snapshot
                 if is_browser_disconnect_error(snapshot):
                     return _open_failure(snapshot)
                 continue
 
-            url, html = snapshot
-            if challenge_checker(engine.name, url, html):
+            url, source = snapshot
+            html = SearchHtml(source)
+            latest = url, html
+            if challenge_checker is is_search_challenge:
+                challenged = is_search_challenge(engine.name, url, html)
+            else:
+                challenged = challenge_checker(engine.name, url, source)
+            if challenged:
                 return _AttemptFailure(kind="failure", reason="captcha", retryable=True)
             if _has_ready_element(html, engine.ready_selectors):
                 return _parse_snapshot(engine, url, html)
@@ -371,10 +377,10 @@ async def _read_snapshot(page: Any, deadline: float) -> tuple[str, str] | None:
 def _parse_snapshot(
     engine: EngineSpec,
     page_url: str,
-    html: str,
+    html: SearchHtml,
 ) -> _AttemptOutcome:
     try:
-        parsed = _call_engine(engine.parse_html, html, page_url)
+        parsed = _call_engine(engine.parse_snapshot, html, page_url)
     except _EngineError as exc:
         return _AttemptFailure(kind="failure", reason=str(exc), retryable=False)
 
@@ -389,11 +395,8 @@ def _parse_snapshot(
     return _AttemptSuccess(kind="success", results=parsed)
 
 
-def _has_ready_element(html: str, selectors: tuple[str, ...]) -> bool:
-    if not selectors:
-        return False
-    soup = BeautifulSoup(html, "html.parser")
-    return any(soup.select_one(selector) is not None for selector in selectors)
+def _has_ready_element(html: SearchHtml, selectors: tuple[str, ...]) -> bool:
+    return any(html.soup.select_one(selector) is not None for selector in selectors)
 
 
 def _open_failure(exc: Exception) -> _AttemptFailure:

@@ -2,6 +2,7 @@ import base64
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Literal
 from urllib.parse import SplitResult, parse_qs, unquote, unquote_to_bytes, urljoin, urlsplit
 
@@ -100,6 +101,19 @@ def first_text(element: Tag, selector: str) -> str:
 
 
 @dataclass(frozen=True)
+class SearchHtml:
+    source: str
+
+    @cached_property
+    def soup(self) -> BeautifulSoup:
+        return BeautifulSoup(self.source, "html.parser")
+
+
+def as_search_html(html: str | SearchHtml) -> SearchHtml:
+    return html if isinstance(html, SearchHtml) else SearchHtml(html)
+
+
+@dataclass(frozen=True)
 class SearchResult:
     rank: int
     title: str = ""
@@ -138,9 +152,14 @@ def deduplicate_and_limit(
 
 
 def parse_direct_results(
-    html: str, search_url: str, *, row_selector: str, title_selector: str, snippet_selector: str
+    html: str | SearchHtml,
+    search_url: str,
+    *,
+    row_selector: str,
+    title_selector: str,
+    snippet_selector: str,
 ) -> list[SearchResult]:
-    soup = BeautifulSoup(html, "html.parser")
+    soup = as_search_html(html).soup
     results: list[SearchResult] = []
     for row in soup.select(row_selector):
         title = row.select_one(title_selector)

@@ -11,7 +11,9 @@ from stealthweb.engines.common import (
     DEFAULT_RESULT_LIMIT,
     GOOGLE_REDIRECT_PARAMS,
     ResultUrlResolution,
+    SearchHtml,
     SearchResult,
+    as_search_html,
     display_url_for_href,
     first_text,
     is_absolute_http_url,
@@ -70,8 +72,8 @@ def build_google_url(query: str, lang: str | None = None) -> str:
     return f"{GOOGLE_SEARCH_URL}?{urlencode(params)}"
 
 
-def parse_google_html(html: str, search_url: str) -> list[SearchResult]:
-    soup = BeautifulSoup(html, "html.parser")
+def parse_google_html(html: str | SearchHtml, search_url: str) -> list[SearchResult]:
+    soup = as_search_html(html).soup
     results: list[SearchResult] = []
     for row in _result_rows(soup, search_url):
         result = _parse_row(row, search_url)

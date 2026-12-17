@@ -12,6 +12,7 @@ from stealthweb.detect import (
     is_search_challenge,
 )
 from stealthweb.engines import ENGINE_ORDER, EngineName
+from stealthweb.engines.common import SearchHtml
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "detect"
 NEUTRAL_URL = "https://example.com/page"
@@ -230,6 +231,17 @@ def test_duck_challenge_detects_path_keywords(url: str) -> None:
 )
 def test_duck_challenge_rejects_non_matching_html(html: str) -> None:
     assert not is_duck_challenge(NEUTRAL_URL, html), f"html={html!r}"
+
+
+@pytest.mark.parametrize("engine", ["duckduckgo", "brave"])
+def test_text_challenges_ignore_script_and_style_without_removing_them(engine: EngineName) -> None:
+    html = SearchHtml(
+        "<script>bots use DuckDuckGo</script>"
+        "<style>Verifying you're not a bot. Switch to traditional CAPTCHA</style>"
+    )
+
+    assert not is_search_challenge(engine, NEUTRAL_URL, html)
+    assert html.soup.select_one("script + style") is not None
 
 
 def test_bing_captcha_fixture_is_detected() -> None:
