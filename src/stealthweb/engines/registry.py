@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from stealthweb.engines.bing import BING_READY_SELECTORS, build_bing_url, parse_bing_html
+from stealthweb.engines.brave import BRAVE_READY_SELECTORS, build_brave_url, parse_brave_html
 from stealthweb.engines.common import EngineName, ResultUrlResolution, SearchResult
 from stealthweb.engines.duck import DUCK_READY_SELECTORS, build_duck_url, parse_duck_html
 from stealthweb.engines.google import (
@@ -11,8 +12,13 @@ from stealthweb.engines.google import (
     parse_google_html,
     resolve_google_result_urls,
 )
+from stealthweb.engines.startpage import (
+    STARTPAGE_READY_SELECTORS,
+    build_startpage_url,
+    parse_startpage_html,
+)
 
-ENGINE_ORDER: tuple[EngineName, ...] = ("google", "duckduckgo", "bing")
+ENGINE_ORDER: tuple[EngineName, ...] = ("google", "startpage", "duckduckgo", "bing", "brave")
 
 ResolveUrls = Callable[[Any, list[SearchResult]], Awaitable[ResultUrlResolution]]
 
@@ -34,6 +40,12 @@ _ENGINES: dict[EngineName, EngineSpec] = {
         parse_html=parse_google_html,
         resolve_urls=resolve_google_result_urls,
     ),
+    "startpage": EngineSpec(
+        name="startpage",
+        ready_selectors=STARTPAGE_READY_SELECTORS,
+        build_url=build_startpage_url,
+        parse_html=parse_startpage_html,
+    ),
     "duckduckgo": EngineSpec(
         name="duckduckgo",
         ready_selectors=DUCK_READY_SELECTORS,
@@ -45,6 +57,12 @@ _ENGINES: dict[EngineName, EngineSpec] = {
         ready_selectors=BING_READY_SELECTORS,
         build_url=build_bing_url,
         parse_html=parse_bing_html,
+    ),
+    "brave": EngineSpec(
+        name="brave",
+        ready_selectors=BRAVE_READY_SELECTORS,
+        build_url=build_brave_url,
+        parse_html=parse_brave_html,
     ),
 }
 

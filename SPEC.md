@@ -5,7 +5,7 @@
 usage:
 
 ```
-usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
+usage: stealthweb search "<query>" [--lang <code>] [--json]
        stealthweb fetch <url> [--json]
        stealthweb login twitter
        stealthweb display show
@@ -35,6 +35,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
 | Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
 | Playwright | `serve`、`search`、`fetch`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`serve` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
+| SERP parser | 全 engine で独自実装の内蔵 parser を使う |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
 | 画面共有 | Linux で `Xvfb` と `x11vnc` を使う。`x11vnc` は localhost の 5900 番ポートだけで待ち受ける |
 | MCP | 公式の Python MCP SDK（パッケージ `mcp`）を使う。transport はローカルの stdio とする。検索と取得は CLI の `search` / `fetch` と同じ処理を共有する |
@@ -55,7 +56,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]
 
 ## 用語
 
-- engine: 検索ページの種類。`google`（Google）、`duckduckgo`（DuckDuckGo）、`bing`（Bing）の 3つ
+- engine: 検索エンジン。優先順は `google`（Google）、`startpage`（Startpage）、`duckduckgo`（DuckDuckGo）、`bing`（Bing）、`brave`（Brave）とする
 - parser: 検索ページの HTML から結果を取り出す処理
 - backend: `fetch` の取得方法の種別。`reddit`、`stackoverflow`、`youtube`、`fxtwitter`、`twifork`、`github`、`hackernews`、`wikipedia`、`arxiv`、`rss`、`camoufox` の 11つ
 - 段: 1つの backend の中で順に試す取得方法の各段階（例: `reddit` の RSS・embed・oEmbed）。1つの backend が 1つの取得方法だけのとき、段は 1つである
@@ -116,8 +117,8 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 | ブラウザ（仮想ディスプレイを含む）の起動（Camoucat 本体の導入を除く） | 60秒 |
 | `search`・`fetch` の常駐ブラウザへの接続 | 60秒 |
 | 検索ページ・取得対象ページの open（`DOMContentLoaded` まで） | 30秒 |
-| 検索結果または challenge / captcha の出現待ち | 5秒（250ms 間隔で検査） |
-| `search` の Google の opaque なリンクの解決（各 HTTP 要求） | 15秒 |
+| 検索結果または challenge / captcha の出現待ち | 各試行で 10秒（250ms 間隔で検査） |
+| `search` の Google の opaque なリンクの解決 | リンクごとに 15秒 |
 | `fetch` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
 | `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、StackExchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
@@ -149,6 +150,8 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
   - `div[id*="anomaly"]`
   - `div[class*="captcha"]`
 - Bing: `div.captcha` または `div.captcha_header` の要素がある。または URL の path に `turing` または `captcha` を含む
+- Startpage: URL の path が `/sp/captcha` で始まる。自動で進む Proof of Work の間は結果の出現を待つ
+- Brave: URL の path が `/captcha` で始まるか、HTML のテキストに `Verifying you're not a bot` と `Switch to traditional CAPTCHA` の両方を含む
 
 ### 出力先と終了コード
 
@@ -160,7 +163,7 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 | 失敗 | エラーの内容を 1行の stderr へ出力し、stdout には何も出さず、終了コード 1 で終わる |
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログ、`login twitter` のログイン待ちの案内など） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
-| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--engine` の値が `google`・`duckduckgo`・`bing` のいずれでもない、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
+| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
 | `search`・`fetch`・`login twitter`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、`search` と `fetch` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放ち、`login twitter` と `mcp` はブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
@@ -171,20 +174,28 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| `<query>` がある | 検索実行 | engine を google → duckduckgo → bing の順で試行し、最初に成功した試行の結果上位 10件を出力する |
-| `--lang <code>` がある | 検索実行 | `<code>` を小文字へ正規化し、「`--lang` の対応表」に従って各 engine の検索 URL に locale の parameter を付ける |
-| `--engine <name>` がある | 検索実行 | `<name>` の engine だけを試行する。`<name>` は大文字小文字を区別し、`--lang` と異なり小文字化しない |
+| `<query>` がある | 検索実行 | 全 engine を並列に試行する。各 engine の成否が確定した時点で、1件以上の結果を返した engine があれば、そのすべての結果を「検索結果の統合」に従ってまとめて出力する |
+| `--lang <code>` がある | 検索実行 | `<code>` を小文字へ正規化し、「`--lang` の対応表」に従って各 engine の検索 URL に言語指定を反映する |
 | `--json` がある | 出力 | 単一の JSON を stdout へ出力する |
 | `--json` が無い | 出力 | Markdown を stdout へ出力する |
-| 試行が challenge / captcha ページを検出した | 検索実行 | 同じ engine を新しいコンテキストで 1回だけ再試行する。再試行でも検出したら、その engine の失敗理由を `captcha` として次の engine へ進む |
-| 試行のページ open が失敗した | 検索実行 | 同じ engine を新しいコンテキストで 1回だけ再試行する。ブラウザとの接続が切れたときは常駐ブラウザに接続し直して再試行する。再試行も失敗したら、失敗理由を `timeout`（タイムアウトのとき）または `error: <メッセージ>`（それ以外のとき）として次の engine へ進む |
-| 試行の結果待ちの間にブラウザとの接続が切れた | 検索実行 | 切断した試行の失敗理由を `error: <メッセージ>` とする。初回の試行なら、常駐ブラウザに接続し直して同じ engine を 1回だけ再試行する。再試行も失敗したら、失敗理由を問わず追加の再試行はせず、その試行の失敗理由で次の engine へ進む |
-| 試行の結果が 0件 | 検索実行 | 再試行せず、失敗理由を `no results` として次の engine へ進む |
-| 試行で parser が例外を投げた | 検索実行 | 再試行せず、失敗理由を `error: <メッセージ>` として次の engine へ進む |
-| 検索 URL の組立に失敗した | 検索実行 | 再試行せず、失敗理由を `error: <メッセージ>` として次の engine へ進む。`fallbacks` には失敗した試行として含める |
-| 試行する engine が無くなった | 実行 | `Search failed: <engine>: <失敗理由>; <engine>: <失敗理由>` の形の 1行を stderr へ出力し、終了コード 1 で終わる。失敗理由は engine ごとに最後の試行のものを、試行順に並べる |
+| 全 engine が失敗した | 出力 | `Search failed: <engine>: <失敗理由>; <engine>: <失敗理由>; ...` の形で全 engine の最後の失敗理由を優先順に並べ、1行を stderr へ出力して終了コード 1 で終わる |
 
-1回の試行は、検索 URL を開き（`DOMContentLoaded` まで）、結果のコンテナ要素（「検索ページと結果の取り出し」の各 engine の結果行、またはその行に含まれる link 内の title の要素）または challenge / captcha ページが出るまで待つ。待ちが終わった時点で challenge / captcha の判定を先に行い、一致すれば parser に渡さずに challenge / captcha として扱う。一致しなければ、その時点の HTML を parser に渡す。Google の試行では、parser が返した上位 10件の URL のうち opaque なリンクを、ブラウザコンテキストを閉じる前に「Google の URL」の規定で解決する。解決できなかったリンクは、結果から除く。除いた結果が 0件のときは、試行の結果が 0件として扱う。リンクごとの HTTP 要求の失敗は解決できなかったものとして扱い、それ以外の例外で解決の処理が中断したときは、その旨を stderr の警告として出力し、その時点までの結果（解決できなかった opaque なリンクを除く）で続行する。
+### engine ごとの試行
+
+再試行は失敗した engine ごとに新しいブラウザコンテキストで最大 1回とし、他の engine の試行や結果に影響させない。再試行も失敗したときは、理由を問わずその時点で失敗を確定する。
+
+| 条件 | 失敗理由 | 初回の失敗後の処理 |
+| --- | --- | --- |
+| challenge / captcha ページを検出した | `captcha` | 再試行する |
+| ブラウザとの接続が切れて試行が失敗した | `error: <メッセージ>` | 常駐ブラウザへ再接続して再試行する。MCP では「ブラウザの運用」に従う |
+| 切断以外でページの open に失敗した | タイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` | 再試行する |
+| 結果が 0件だった | `no results` | 失敗を確定する |
+| 検索 URL の組立または parser で例外が発生した | `error: <メッセージ>` | 失敗を確定する |
+
+1. 検索 URL を開き（`DOMContentLoaded` まで）、結果行またはそのタイトルの要素か、challenge / captcha ページが出るまで待つ。
+2. 出現待ちが終わったら、上限に達した場合も含めて challenge / captcha の判定を先に行う。一致すれば parser に渡さず、そうでなければその時点の HTML から結果を取り出す。
+3. Google では、リンク解決と重複排除の前に候補を検索結果の先頭 10件に絞る。この候補のうち opaque なリンクをコンテキストを閉じる前に解決する。除外した分を 11件目以降から補充しない。リンクごとの HTTP 要求の失敗は未解決として扱う。それ以外の例外で解決が中断したときは stderr に警告を出し、その時点までに得た結果で続行する。
+4. 未解決のリンクを除き、engine 内で重複を除いた結果が 1件以上あれば成功とする。
 
 ### 検索ページと結果の取り出し
 
@@ -194,29 +205,46 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | --- | --- |
 | 結果行 | 全 engine で、organic の結果の行をページ上の順序で採用する。Google では video の結果の行を含め、その `snippet` は行内の説明文にする |
 | Google で organic の結果の行が無いとき | link 付きの title を持つ広告以外の行を採用する |
+| Startpage の検索と結果行 | `https://www.startpage.com/sp/search?query=<query>` のウェブ検索結果から、タイトルのリンク先とタイトル、スニペットを取り出す。天気などの即答欄や匿名ビューへのリンクは含めない |
+| Brave の検索と結果行 | `https://search.brave.com/search?q=<query>` のウェブ検索結果から、タイトルのリンク先とタイトル、スニペットを取り出す。動画などをまとめた別枠は含めない |
+| Startpage・Brave の URL | 移動先の HTTP / HTTPS の絶対 URL を使う。Brave の `/go/v1#...` など、移動先が確定できない中継リンクは結果から除く |
 | 広告 | 結果に含めない |
-| 出力する件数 | 上位 10件 |
-| `rank` | 出力順に 1 から振る |
-| 重複 | URL が同じ結果は、最初の 1件だけを出力する。Google は opaque なリンクの解決後に判定する |
-| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは、出力順に 1件ずつ、検索に使ったブラウザコンテキストでリダイレクトを追わずに HTTP 要求する。HTTP 3xx の応答で、`Location` header に `http:` または `https:` の絶対 URL がある場合だけ、その URL を採用する。それ以外の応答を受けたとき、または HTTP 要求が失敗したときは、6秒後に 1回だけ同じ要求を繰り返す。再要求でも URL を取得できなければ、その検索結果内の残りの opaque なリンクは要求せず、未解決のリンクとして扱う |
+| engine 内の順位 | ページ上の順に、同じ `url` の最初の 1件だけを残し、上位 10件に 1 から連番を振る。Google は opaque なリンクの解決後に判定する |
+| Google の URL | Google の host、または相対の `/url`・`/goto` へのリンクなら、`url`・`q`・`adurl` の parameter の値のうち、最初に `http:` または `https:` の絶対 URL になるものを取り出す。相対参照なら検索ページの URL を基準に絶対 URL へ補完する。`url`・`q`・`adurl` のいずれにも絶対 URL が無い `/url`・`/goto` へのリンクを opaque なリンクと呼ぶ。opaque なリンクは検索に使ったブラウザコンテキストで並列に、各 URL に 1回だけ GET を送り、リダイレクトを追わない。HTTP 3xx の応答で `Location` header に `http:` または `https:` の絶対 URL がある場合だけ、その URL を採用する。それ以外は未解決とする |
 | Bing の URL | `ck/a` へのリダイレクトなら、`u` パラメータの先頭 `a1` を除いた部分を base64（URL-safe・padding なし）でデコードした URL にする |
 | DuckDuckGo の URL | `duckduckgo.com/l/?uddg=<url>` のリダイレクトなら、URL デコードした `<url>` にする |
-| 結果のフィールド | `rank`、`title`、`url`、`display_url`、`type`、`snippet` |
+| `snippet` | 結果行の説明文 |
 | `type` | Google の video の結果の行は `video`、それ以外は `organic` |
 | `display_url` の確定時点 | HTML の解析時に確定する。Google では絶対 URL に補完する前の `href` を使う。リダイレクトでない相対参照で最初の `cite` が無いか空のときは、`display_url` を省略する。Google の opaque なリンクを解決して `url` を置き換えたあとも、重複を除いて `rank` を振り直したあとも、採用した行の `display_url` を維持する。解析時に省略した欄はそのまま省略する |
 | `display_url` 用の URL | 全 engine で、Google のドメイン（`google.<suffix>`、`www.google.<suffix>`）への平文リダイレクト（`/url`・`/goto`・`/aclk`・`/pagead/aclk`）なら、`url`・`q`・`adurl` の順で、最初に移動先として使える HTTP / HTTPS の絶対 URL を選ぶ。この処理は出力する `url` を変えない |
 | `display_url` の形式 | 移動先の HTTP / HTTPS の絶対 URL があるときは、その URL から作る。ホスト名を小文字にし、先頭の `www.` を除く。デコードしたパスの空でない各部分を `›` でつなぎ、ホスト名に続ける（例: `example.com › docs › index`）。パスを含む表示が UTF-8 で 60バイトを超えるときは、59バイト以内の最後の文字境界で切り、`…` を付ける |
 | 移動先の URL が使えないときの `display_url` | `cite` のある通常の相対参照、検索エンジンのリダイレクト、Bing の動画プレーヤーなどでは、結果行の最初の `cite`（Google・Bing）からドメインを取り、取れなければ Google の最初のサイト名の要素から求める。どちらも先頭の要素が空でも後続の同種の要素は使わない。ドメインが無ければ省略する。`cite` に `›` があれば、ドメインと後続の空でない項目を `›` でつなぐ。区切りが無ければ `cite` の URL を上記と同じ形式にし、URL が無ければドメインだけを使う |
 
+### 検索結果の統合
+
+1. 全 engine の結果を `url` の文字列が一致するものごとにまとめる。各 URL を返した engine のうち、優先順が最も高いものを代表とする。`title`・`snippet`・`display_url`・`type` は代表の結果をそのまま使い、欠けた値を他の engine から補わない。
+2. URL ごとに、その URL を返した各 engine 内の順位の逆数を合計し、返した engine 数を掛けてスコアとする。例えば 2つの engine で 2位と 4位なら `(1/2 + 1/4) × 2 = 1.5` となる。
+3. スコアの高い順に並べる。同点なら代表の engine 内の順位が小さい方を先にし、それも同じなら代表の優先順に従う。試行の完了順は使わない。
+4. 上位 10件を出力し、出力順に `rank` を 1 から振る。
+
 ### `--lang` の対応表
 
-Google は `hl` に常に `<code>` を設定し、`gl` は対応表にある lang のみ設定する。DuckDuckGo の `kl` と Bing の `mkt` は対応表にある lang のみ設定する。対応表にない lang では `gl`・`kl`・`mkt` を付けず、Google の `hl` だけを設定する。
+Google は `hl` に常に `<code>` を設定する。Google の `gl`、Startpage の `language`、Bing の `mkt`、DuckDuckGo の `kl` は各対応表にある lang のみ設定する。Brave は Startpage の表の `lang` 欄にある言語コードのときだけ、検索 URL の `q` を `<query> lang:<code>` とする。出力の検索語は元の `<query>` のままとする。
 
 | lang | Google の `gl` | lang | Google の `gl` |
 | --- | --- | --- | --- |
 | en | us | zh | cn |
 | pt | br | ja | jp |
 | ko | kr |  |  |
+
+| lang | Startpage の `language` | lang | Startpage の `language` | lang | Startpage の `language` | lang | Startpage の `language` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| en | english | de | deutsch | fr | francais | es | espanol |
+| it | italiano | nl | nederlands | pt | portugues | ru | russian |
+| pl | polski | cs | czech | sk | slovak | hu | hungarian |
+| ro | romanian | da | dansk | sv | svenska | no | norsk |
+| fi | suomi | tr | turkce | el | greek | he | hebrew |
+| ar | arabic | zh | jiantizhongwen | ja | nihongo | ko | hangul |
 
 | lang | Bing の `mkt` | lang | Bing の `mkt` | lang | Bing の `mkt` | lang | Bing の `mkt` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -239,25 +267,27 @@ Google は `hl` に常に `<code>` を設定し、`gl` は対応表にある lan
 ```json
 {
   "query": "<query>",
-  "engine": "<成功した engine>",
-  "tookMs": <成功した試行の所要時間（ミリ秒）>,
+  "engines": ["<成功した engine>"],
+  "tookMs": <並列試行の開始から結果の統合完了までの経過時間（ミリ秒）>,
   "results": [
-    { "rank": 1, "title": "<title>", "url": "<url>", "display_url": "<display_url>", "type": "organic", "snippet": "<snippet>" }
+    { "rank": 1, "title": "<title>", "url": "<url>", "display_url": "<display_url>", "type": "organic", "snippet": "<snippet>", "engines": ["<この URL を返した engine>"] }
   ],
-  "fallbacks": [
+  "errors": [
     { "engine": "<engine>", "reason": "<失敗理由>" }
   ]
 }
 ```
 
-`results` の各要素で、欠けたフィールドは省略する。`fallbacks` は、成功した試行より前に失敗した試行ごとに（同じ engine の再試行を含む）試行順に並べる。失敗した試行が無いときは `fallbacks` を省略する。
+- `engines` は統合後の上位 10件に残ったかどうかにかかわらず、成功した全 engine を優先順に並べる。
+- `results[].engines` はその URL を返した全 engine を優先順に並べる。`rank`・`url`・`engines` は各結果に必ず含め、その他のフィールドは値が無ければ省略する。
+- `errors` は最終的に失敗した engine ごとに最後の失敗理由を 1件ずつ優先順に並べる。再試行で成功した engine は含めない。全 engine が成功したときは `errors` を省略する。
 
 ### Markdown の出力
 
-1行目に `# <query> (<engine>)` を置き、空行を 1つ挟み、結果ごとに次の 2行のブロックを置く。
+1行目の括弧内に JSON の `engines` と同じ一覧を `, ` 区切りで置く。空行を 1つ挟み、結果ごとに次の 2行のブロックを置く。
 
 ```text
-# <query> (<engine>)
+# <query> (google, startpage, duckduckgo)
 
 1. [<title>](<url>)
    <snippet>
@@ -305,7 +335,7 @@ X の機能ページの名前は、`home`、`explore`、`notifications`、`messa
 
 ### サイト別の取得方法
 
-Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`）では、途中の段が失敗して後の段で成功した試行でも、失敗した段を `{backend, error}` として `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい（`search` が同じ engine の再試行を `fallbacks` に並べるのと同じ規則）。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`）では、途中の段が失敗して後の段で成功した試行でも、失敗した段を `{backend, error}` として `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
@@ -579,7 +609,7 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 ### ブラウザの運用
 
-ブラウザの起動と終了のタイミングは「ブラウザの所有」に従う。ブラウザを必要とするツール呼び出しを受けた時点でブラウザが稼働していなければ（初回と、異常終了の後で同じ）、その呼び出しで Camoucat を起動する。起動したブラウザは MCP サーバーの終了まで使い回す。呼び出しごとに新しいブラウザコンテキストを使い、呼び出しの完了・失敗・中止時にそのコンテキストを閉じる。ブラウザとの接続が切れたときは、専用のブラウザを起動し直して再試行する。
+ブラウザの起動と終了のタイミングは「ブラウザの所有」に従う。ブラウザを必要とするツール呼び出しを受けた時点でブラウザが稼働していなければ（初回と、異常終了の後で同じ）、その呼び出しで Camoucat を起動する。起動したブラウザは MCP サーバーの終了まで使い回す。試行ごとに新しいブラウザコンテキストを使い、試行の完了・失敗・中止時に閉じる。切断後の再試行には、起動し直した専用ブラウザを使う。`search` では切断で失敗した engine だけを「engine ごとの試行」に従って再試行する。
 
 同時に 1つのツール呼び出しだけを処理する。
 
@@ -587,18 +617,18 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 | ツール | `inputSchema` | ブラウザを起動する前に行う検証 |
 | --- | --- | --- |
-| `search` | `query`（必須、文字列）、`lang`（任意、文字列）、`engine`（任意、`google`・`duckduckgo`・`bing` のいずれか） | `query` が空白だけではない |
+| `search` | `query`（必須、文字列）、`lang`（任意、文字列） | `query` が空白だけではない |
 | `fetch` | `url`（必須、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL |
 
-`inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` と `engine` は、CLI の `--lang` と `--engine` と同じ意味とする。
+`inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。
 
 ### ツールの出力
 
-`search` ツールの検索と `fetch` ツールの取得は、CLI の `search` / `fetch` と同じ規定（engine のフォールバック、challenge / captcha の再試行、経路の選択、タイムアウト、出力の形式）に従う。CLI の stdout / stderr や終了コードをツールの応答へ流用しない。
+`search` ツールの検索と `fetch` ツールの取得は、CLI の `search` / `fetch` と同じ規定（全 engine の並列試行と統合、challenge / captcha の再試行、経路の選択、タイムアウト、出力の形式）に従う。CLI の stdout / stderr や終了コードをツールの応答へ流用しない。
 
 | ツール | `structuredContent` と `outputSchema` | `content` |
 | --- | --- | --- |
-| `search` | CLI の `--json` と同じオブジェクト。`query`・`engine`・`tookMs`・`results` は必須とし、`fallbacks` と各結果のフィールドは任意とする。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
+| `search` | CLI の `--json` と同じオブジェクト。`query`・`engines`・`tookMs`・`results` は必須、`errors` は任意とする。`outputSchema` は各結果の必須フィールドを含めてこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
 | `fetch` | CLI の `fetch --json` と同じオブジェクト。`url`・`backend`・`body`・`tookMs` は必須とし、`title` と `fallbacks` は任意とする。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
 
 ### エラーとタイムアウト
@@ -607,16 +637,17 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 | --- | --- |
 | 未知のツール、または `tools/call` のメッセージ自体が不正 | JSON-RPC のエラーで返す。ブラウザは起動しない |
 | 既知のツールに不正な引数を渡した | ツールエラーで、修正すべき引数を返す。ブラウザは起動しない |
-| `search` の全 engine が失敗した | ツールエラーで、CLI の `Search failed:` の行と同じ内容（試行順の engine 名と、各 engine の最後の失敗理由）を返す |
+| `search` の全 engine が失敗した | ツールエラーで、CLI の `Search failed:` の行と同じ内容を返す |
 | `fetch` が失敗した | ツールエラーで、CLI の `Fetch failed:` の行と同じ内容を返す |
-| ブラウザを起動できない | ツールエラーで、起動失敗の理由を返す |
+| `search` の再試行に必要なブラウザの再起動に失敗した | 該当する engine だけの失敗として扱う。理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。成功済みの結果は維持する |
+| それ以外でブラウザを起動できない | ツールエラーで、起動失敗の理由を返す |
 | 処理中に別の有効な呼び出しを受けた | ツールエラーで、処理中であることと時間をおいて再試行できることを返す。新しいブラウザは起動しない |
 | サーバー側の呼び出し全体の上限（300 秒）に達した | ツールエラーで、呼び出し全体の `timeout` を返す。新しい試行は開始せず、処理を中止して、呼び出しが使っているブラウザコンテキストを閉じる |
 | 処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止し、呼び出しが使っているブラウザコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
 
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。
 
-300 秒は、有効な呼び出しを受け付けた時点から結果を確定するまでの上限で、Camoucat 本体の初回の導入、ブラウザの起動、検索のフォールバック、取得の再試行を含む。各段階の上限（「タイムアウト」の表）が先に達したときは、CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。
+300 秒は、有効な呼び出しを受け付けた時点から結果を確定するまでの上限で、Camoucat 本体の初回の導入、ブラウザの起動、検索の並列試行と統合、検索と取得の再試行を含む。各段階の上限（「タイムアウト」の表）が先に達したときは、CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。
 
 ## `stealthweb setup`
 

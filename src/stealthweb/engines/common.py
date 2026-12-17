@@ -6,13 +6,40 @@ from typing import Literal
 from urllib.parse import SplitResult, parse_qs, unquote, unquote_to_bytes, urljoin, urlsplit
 
 import idna
+from bs4 import BeautifulSoup
 from bs4.element import Tag
 
 ResultType = Literal["organic", "video"]
-EngineName = Literal["google", "duckduckgo", "bing"]
+EngineName = Literal["google", "startpage", "duckduckgo", "bing", "brave"]
 
 DEFAULT_RESULT_LIMIT = 10
 DISPLAY_URL_MAX_BYTES = 60
+STARTPAGE_LANGUAGE_BY_LANG = {
+    "en": "english",
+    "de": "deutsch",
+    "fr": "francais",
+    "es": "espanol",
+    "it": "italiano",
+    "nl": "nederlands",
+    "pt": "portugues",
+    "ru": "russian",
+    "pl": "polski",
+    "cs": "czech",
+    "sk": "slovak",
+    "hu": "hungarian",
+    "ro": "romanian",
+    "da": "dansk",
+    "sv": "svenska",
+    "no": "norsk",
+    "fi": "suomi",
+    "tr": "turkce",
+    "el": "greek",
+    "he": "hebrew",
+    "ar": "arabic",
+    "zh": "jiantizhongwen",
+    "ja": "nihongo",
+    "ko": "hangul",
+}
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _HOSTNAME_RE = re.compile(
@@ -80,6 +107,7 @@ class SearchResult:
     snippet: str = ""
     type: ResultType | None = "organic"
     display_url: str | None = None
+    engines: tuple[EngineName, ...] = ()
 
     def __post_init__(self) -> None:
         if self.display_url is None:
@@ -107,6 +135,40 @@ def deduplicate_and_limit(
         if len(unique) >= limit:
             break
     return [replace(item, rank=rank) for rank, item in enumerate(unique, start=1)]
+
+
+def parse_direct_results(
+    html: str, search_url: str, *, row_selector: str, title_selector: str, snippet_selector: str
+) -> list[SearchResult]:
+    soup = BeautifulSoup(html, "html.parser")
+    results: list[SearchResult] = []
+    for row in soup.select(row_selector):
+        title = row.select_one(title_selector)
+        if title is None:
+            continue
+        link = title if title.name == "a" else title.find_parent("a")
+        href = link.get("href") if link is not None else None
+        if not isinstance(href, str):
+            continue
+        url = href.strip()
+        if not is_absolute_http_url(url):
+            continue
+        if url_host(url) == "search.brave.com" and (normalized_path(url) or "").startswith("/go/"):
+            continue
+
+        display_url = display_url_for_href(url, search_url)
+        if not display_url and is_search_redirect(url):
+            continue
+        results.append(
+            SearchResult(
+                rank=0,
+                title=normalize_whitespace(title.get_text()),
+                url=url,
+                snippet=first_text(row, snippet_selector),
+                display_url=display_url,
+            )
+        )
+    return deduplicate_and_limit(results)
 
 
 def decode_url_path(path: str) -> str | None:

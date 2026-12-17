@@ -349,7 +349,7 @@ def test_result_url_resolution_defaults_to_no_warning() -> None:
 
 
 def test_registry_exposes_engines_in_spec_order() -> None:
-    assert ENGINE_ORDER == ("google", "duckduckgo", "bing")
+    assert ENGINE_ORDER == ("google", "startpage", "duckduckgo", "bing", "brave")
 
     for name in ENGINE_ORDER:
         spec = get_engine(name)

@@ -4,7 +4,8 @@ import sys
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from fractions import Fraction
 from typing import Any, Literal
 
 from bs4 import BeautifulSoup
@@ -26,14 +27,13 @@ from stealthweb.engines.common import (
     deduplicate_and_limit,
 )
 from stealthweb.engines.registry import ENGINE_ORDER, EngineSpec, ResolveUrls, get_engine
-from stealthweb.signals import check_deadline
+from stealthweb.signals import DeadlineExceededError, check_deadline
 
 PAGE_OPEN_TIMEOUT_MS = 30_000
-RESULT_WAIT_TIMEOUT_SEC = 5.0
+RESULT_WAIT_TIMEOUT_SEC = 10.0
 RESULT_POLL_INTERVAL_SEC = 0.25
 
 _MS_PER_SEC = 1000.0
-_MAX_ATTEMPTS_PER_ENGINE = 2
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
 _MARKDOWN_ESCAPE_RE = re.compile(r"([`*_[\]])")
 _MARKDOWN_ANGLE_URL_RE = re.compile(r"[()\s]")
@@ -44,7 +44,7 @@ class _EngineError(Exception):
 
 
 @dataclass(frozen=True)
-class SearchFallback:
+class SearchFailure:
     engine: EngineName
     reason: str
 
@@ -52,14 +52,14 @@ class SearchFallback:
 @dataclass(frozen=True)
 class SearchResponse:
     query: str
-    engine: EngineName
+    engines: list[EngineName]
     took_ms: int
     results: list[SearchResult]
-    fallbacks: list[SearchFallback]
+    errors: list[SearchFailure]
 
 
 class SearchFailedError(Exception):
-    def __init__(self, failures: Sequence[SearchFallback]) -> None:
+    def __init__(self, failures: Sequence[SearchFailure]) -> None:
         self.failures = list(failures)
         detail = "; ".join(f"{item.engine}: {item.reason}" for item in self.failures)
         super().__init__(f"Search failed: {detail}")
@@ -69,7 +69,6 @@ class SearchFailedError(Exception):
 class _AttemptSuccess:
     kind: Literal["success"]
     results: list[SearchResult]
-    took_ms: int
 
 
 @dataclass(frozen=True)
@@ -84,7 +83,7 @@ _AttemptOutcome = _AttemptSuccess | _AttemptFailure
 
 
 def format_search_markdown(response: SearchResponse) -> str:
-    lines = [f"# {_single_line(response.query)} ({response.engine})", ""]
+    lines = [f"# {_single_line(response.query)} ({', '.join(response.engines)})", ""]
     for item in response.results:
         link_text = _escape_markdown(item.title if item.title else item.url)
         destination = f"<{item.url}>" if _MARKDOWN_ANGLE_URL_RE.search(item.url) else item.url
@@ -97,13 +96,13 @@ def format_search_markdown(response: SearchResponse) -> str:
 def format_search_json(response: SearchResponse) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "query": response.query,
-        "engine": response.engine,
+        "engines": response.engines,
         "tookMs": response.took_ms,
         "results": [_serialize_result(item) for item in response.results],
     }
-    if response.fallbacks:
-        payload["fallbacks"] = [
-            {"engine": item.engine, "reason": item.reason} for item in response.fallbacks
+    if response.errors:
+        payload["errors"] = [
+            {"engine": item.engine, "reason": item.reason} for item in response.errors
         ]
     return payload
 
@@ -113,60 +112,130 @@ async def execute_search(
     query: str,
     *,
     lang: str | None = None,
-    engine: EngineName | None = None,
     challenge_checker: Callable[[EngineName, str, str], bool] | None = None,
     deadline: float | None = None,
 ) -> SearchResponse:
     checker = challenge_checker if challenge_checker is not None else is_search_challenge
-    engine_names: tuple[EngineName, ...] = (engine,) if engine is not None else ENGINE_ORDER
-    fallbacks: list[SearchFallback] = []
-    last_failures: list[SearchFallback] = []
-    needs_restart = False
     check_deadline(deadline)
     await session.ensure_started()
 
-    for engine_name in engine_names:
+    started_at = time.monotonic()
+    urls: dict[EngineName, str] = {}
+    outcomes: dict[EngineName, _AttemptOutcome] = {}
+    for name in ENGINE_ORDER:
         check_deadline(deadline)
-        engine_spec = get_engine(engine_name)
         try:
-            search_url = _call_engine(engine_spec.build_url, query, lang)
+            urls[name] = _call_engine(get_engine(name).build_url, query, lang)
         except _EngineError as exc:
-            failure = SearchFallback(engine=engine_name, reason=str(exc))
-            fallbacks.append(failure)
-            last_failures.append(failure)
-            continue
+            outcomes[name] = _AttemptFailure(kind="failure", reason=str(exc), retryable=False)
 
-        last_failure: _AttemptFailure | None = None
-        for _ in range(_MAX_ATTEMPTS_PER_ENGINE):
-            check_deadline(deadline)
-            try:
-                if needs_restart:
-                    await session.restart()
-                outcome = await _run_search_attempt(session, engine_spec, search_url, checker)
-            except BrowserConnectionError as exc:
-                outcome = _AttemptFailure(
-                    kind="failure", reason=str(exc), retryable=False, disconnected=True
-                )
+    outcomes.update(await _search_batch(session, urls, checker, deadline, attempt=1))
+    disconnected = {
+        name: urls[name]
+        for name, outcome in outcomes.items()
+        if outcome.kind == "failure" and outcome.disconnected and outcome.retryable
+    }
+    check_deadline(deadline)
+    if disconnected:
+        try:
+            await session.restart()
+        except (BrowserConnectionError, BrowserLaunchError, *PAGE_OPERATION_ERRORS) as exc:
+            failure = _AttemptFailure(
+                kind="failure", reason=_restart_failure_reason(exc), retryable=False
+            )
+            outcomes.update(dict.fromkeys(disconnected, failure))
+        else:
+            outcomes.update(
+                await _search_batch(session, disconnected, checker, deadline, attempt=2)
+            )
 
-            if outcome.kind == "success":
-                return SearchResponse(
-                    query=query,
-                    engine=engine_name,
-                    took_ms=outcome.took_ms,
-                    results=outcome.results,
-                    fallbacks=fallbacks,
-                )
+    check_deadline(deadline)
+    successes: dict[EngineName, list[SearchResult]] = {}
+    errors: list[SearchFailure] = []
+    for name in ENGINE_ORDER:
+        outcome = outcomes[name]
+        if outcome.kind == "success":
+            successes[name] = outcome.results
+        else:
+            errors.append(SearchFailure(name, outcome.reason))
+    if not successes:
+        raise SearchFailedError(errors)
 
-            fallbacks.append(SearchFallback(engine=engine_name, reason=outcome.reason))
-            needs_restart = outcome.disconnected
-            last_failure = outcome
-            if not outcome.retryable:
-                break
+    results = _merge_results(successes)
+    check_deadline(deadline)
+    return SearchResponse(query, list(successes), _elapsed_ms(started_at), results, errors)
 
-        if last_failure is not None:
-            last_failures.append(SearchFallback(engine=engine_name, reason=last_failure.reason))
 
-    raise SearchFailedError(last_failures)
+async def _search_batch(
+    session: BrowserClient | Any,
+    urls: dict[EngineName, str],
+    checker: Callable[[EngineName, str, str], bool],
+    deadline: float | None,
+    *,
+    attempt: int,
+) -> dict[EngineName, _AttemptOutcome]:
+    browser = session.browser
+
+    async def search_engine(name: EngineName, url: str) -> _AttemptOutcome:
+        check_deadline(deadline)
+        engine = get_engine(name)
+        outcome = await _run_search_attempt(browser, engine, url, checker)
+        check_deadline(deadline)
+        if (
+            attempt == 2
+            or outcome.kind == "success"
+            or not outcome.retryable
+            or outcome.disconnected
+        ):
+            return outcome
+
+        retry = await _run_search_attempt(browser, engine, url, checker)
+        check_deadline(deadline)
+        if retry.kind == "failure":
+            return replace(retry, retryable=False)
+        return retry
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = {
+                name: group.create_task(search_engine(name, url)) for name, url in urls.items()
+            }
+    except* DeadlineExceededError:
+        raise DeadlineExceededError() from None
+    return {name: task.result() for name, task in tasks.items()}
+
+
+def _restart_failure_reason(exc: Exception) -> str:
+    cause: BaseException | None = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        if _is_timeout_error(cause):
+            return "timeout"
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(exc, BrowserConnectionError) and (
+        str(exc) == "timeout" or str(exc).startswith("error: ")
+    ):
+        return _single_line(str(exc))
+    return _error_reason(exc)
+
+
+def _merge_results(successes: dict[EngineName, list[SearchResult]]) -> list[SearchResult]:
+    by_url: dict[str, dict[EngineName, SearchResult]] = {}
+    for name, results in successes.items():
+        for result in results:
+            by_url.setdefault(result.url, {})[name] = result
+
+    def sort_key(hits: dict[EngineName, SearchResult]) -> tuple[Fraction, int, int]:
+        representative = next(iter(hits))
+        score = sum((Fraction(1, hit.rank) for hit in hits.values()), Fraction()) * len(hits)
+        return -score, hits[representative].rank, ENGINE_ORDER.index(representative)
+
+    ranked = sorted(by_url.values(), key=sort_key)[:DEFAULT_RESULT_LIMIT]
+    return [
+        replace(next(iter(hits.values())), rank=rank, engines=tuple(hits))
+        for rank, hits in enumerate(ranked, start=1)
+    ]
 
 
 def _call_engine[T, **P](operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
@@ -177,7 +246,7 @@ def _call_engine[T, **P](operation: Callable[P, T], *args: P.args, **kwargs: P.k
 
 
 async def _run_search_attempt(
-    session: BrowserClient | Any,
+    browser: Any,
     engine: EngineSpec,
     search_url: str,
     challenge_checker: Callable[[EngineName, str, str], bool],
@@ -185,26 +254,20 @@ async def _run_search_attempt(
     context: Any = None
     try:
         try:
-            context = await session.new_context()
+            context = await browser.new_context()
             page = await context.new_page()
-            attempt_started_at = time.monotonic()
             await page.goto(search_url, wait_until="domcontentloaded", timeout=PAGE_OPEN_TIMEOUT_MS)
-        except BrowserLaunchError:
-            raise
         except PAGE_OPERATION_ERRORS as exc:
             return _open_failure(exc)
 
         outcome = await _wait_for_results(
             page=page,
             engine=engine,
-            started_at=attempt_started_at,
             challenge_checker=challenge_checker,
         )
         if outcome.kind != "success" or engine.resolve_urls is None:
             return outcome
-        return await _resolve_result_urls(
-            context, engine.resolve_urls, outcome, started_at=attempt_started_at
-        )
+        return await _resolve_result_urls(context, engine.resolve_urls, outcome)
     finally:
         if context is not None:
             await close_context_safely(context)
@@ -214,8 +277,6 @@ async def _resolve_result_urls(
     context: Any,
     resolve_urls: ResolveUrls,
     success: _AttemptSuccess,
-    *,
-    started_at: float,
 ) -> _AttemptOutcome:
     resolution = await resolve_urls(context, success.results)
     if resolution.warning is not None:
@@ -225,7 +286,7 @@ async def _resolve_result_urls(
     resolved = deduplicate_and_limit(resolution.results)
     if not resolved:
         return _AttemptFailure(kind="failure", reason="no results", retryable=False)
-    return _AttemptSuccess(kind="success", results=resolved, took_ms=_elapsed_ms(started_at))
+    return _AttemptSuccess(kind="success", results=resolved)
 
 
 def _elapsed_ms(started_at: float) -> int:
@@ -236,7 +297,6 @@ async def _wait_for_results(
     *,
     page: Any,
     engine: EngineSpec,
-    started_at: float,
     challenge_checker: Callable[[EngineName, str, str], bool],
 ) -> _AttemptOutcome:
     poll_start = time.monotonic()
@@ -254,14 +314,14 @@ async def _wait_for_results(
             if challenge_checker(engine.name, url, html):
                 return _AttemptFailure(kind="failure", reason="captcha", retryable=True)
             if _has_ready_element(html, engine.ready_selectors):
-                return _parse_snapshot(engine, url, html, started_at)
+                return _parse_snapshot(engine, url, html)
 
     if latest is None:
         return _AttemptFailure(kind="failure", reason="timeout", retryable=False)
     if isinstance(latest, Exception):
         reason = "timeout" if _is_timeout_error(latest) else _error_reason(latest)
         return _AttemptFailure(kind="failure", reason=reason, retryable=False)
-    return _parse_snapshot(engine, *latest, started_at)
+    return _parse_snapshot(engine, *latest)
 
 
 async def _poll_snapshots(
@@ -312,7 +372,6 @@ def _parse_snapshot(
     engine: EngineSpec,
     page_url: str,
     html: str,
-    started_at: float,
 ) -> _AttemptOutcome:
     try:
         parsed = _call_engine(engine.parse_html, html, page_url)
@@ -327,8 +386,7 @@ def _parse_snapshot(
     if not parsed:
         return _AttemptFailure(kind="failure", reason="no results", retryable=False)
 
-    took_ms = _elapsed_ms(started_at)
-    return _AttemptSuccess(kind="success", results=parsed, took_ms=took_ms)
+    return _AttemptSuccess(kind="success", results=parsed)
 
 
 def _has_ready_element(html: str, selectors: tuple[str, ...]) -> bool:
@@ -364,14 +422,14 @@ def _serialize_result(result: SearchResult) -> dict[str, Any]:
     entry: dict[str, Any] = {"rank": result.rank}
     if result.title:
         entry["title"] = result.title
-    if result.url:
-        entry["url"] = result.url
+    entry["url"] = result.url
     if display_url := result.display_url:
         entry["display_url"] = display_url
     if result.type:
         entry["type"] = result.type
     if result.snippet:
         entry["snippet"] = result.snippet
+    entry["engines"] = list(result.engines)
     return entry
 
 

@@ -1,7 +1,7 @@
 _USAGE_PREFIX = "usage: "
 _CONTINUATION_INDENT = "       "
 
-_SEARCH_LINES = ('stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]',)
+_SEARCH_LINES = ('stealthweb search "<query>" [--lang <code>] [--json]',)
 _FETCH_LINES = ("stealthweb fetch <url> [--json]",)
 _LOGIN_LINES = ("stealthweb login twitter",)
 _DISPLAY_LINES = (

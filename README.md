@@ -2,7 +2,7 @@
 
 stealthweb is a CLI that searches the web and fetches page content with [Camoufox](https://github.com/daijro/camoufox), a browser that is hard to detect as a robot. No API keys are required. Developers and coding agents can run these commands from the terminal:
 
-- `search`: Output search results from Google, DuckDuckGo, and Bing as Markdown or JSON.
+- `search`: Combine results from Google, Startpage, DuckDuckGo, Bing, and Brave and output them as Markdown or JSON.
 - `fetch`: Output the main content of a page as Markdown. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
 - `login twitter`: Log in to X by hand in a browser and save the cookies. `fetch` uses the saved cookies for X.
 - `display`: Open and close the screen sharing of the login browser and the `serve` browser (Linux only).
@@ -48,22 +48,24 @@ See the [CLI specification](SPEC.md) for full details.
 
 ```sh
 stealthweb search "weather tokyo"
-stealthweb search "weather tokyo" --lang ja --engine duckduckgo
+stealthweb search "weather tokyo" --lang ja
 stealthweb search "weather tokyo" --json
 ```
 
-`search` tries Google (`google`), DuckDuckGo (`duckduckgo`), and Bing (`bing`) in that order. It outputs up to 10 organic results from the first search engine that succeeds. Ads are excluded. If a CAPTCHA or challenge page still appears after a retry, or if the results are empty, `search` moves to the next search engine. Pass `--engine <name>` to try only one search engine. Pass `--lang <code>` to set `hl` and `gl` (Google), `kl` (DuckDuckGo), and `mkt` (Bing).
+`search` queries all five search engines in parallel. It merges results with the same URL and returns up to 10 results, excluding ads. Use `--lang <code>` to set the search language.
 
-The default output format is Markdown. Example output from DuckDuckGo (first result only):
+The default output format is Markdown. Example output (first result only):
 
 ```markdown
-# weather tokyo (duckduckgo)
+# weather tokyo (google, startpage, duckduckgo, bing)
 
 1. [Tokyo, Tokyo, Japan Weather Forecast | AccuWeather](https://www.accuweather.com/en/jp/tokyo/226396/weather-forecast/226396)
    Tokyo, Tokyo, Japan Weather Forecast, with current conditions, wind, air quality, and what to expect for the next 3 days.
 ```
 
-`--json` outputs a single JSON object. Each result includes `display_url` (a URL shown as `host › path › ...`) and `type` (usually `organic`) when available. `tookMs` is the duration of the successful attempt in milliseconds. `fallbacks` lists the failed attempts before success in attempt order. The same search engine can appear more than once. `fallbacks` appears only if an attempt failed.
+`--json` outputs a single JSON object. The top-level `engines` field lists all search engines that returned results. Each result has its own `engines` field that lists the search engines that returned that URL. Each result includes `display_url` (a URL shown as `host › path › ...`) and `type` (usually `organic`) when available.
+
+`tookMs` measures the time in milliseconds from the start of the parallel searches until the results are merged. If any search engines failed, `errors` lists each of them with the reason for its last failure.
 
 ### Fetch a page: `fetch`
 

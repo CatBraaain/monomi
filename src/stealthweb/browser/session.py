@@ -239,9 +239,13 @@ class SharedBrowserSession:
         self._slot = AsyncExitStack()
         self._runtime: BrowserRuntime | None = None
 
+    @property
+    def browser(self) -> Browser | None:
+        return self._runtime.browser if self._runtime is not None else None
+
     async def ensure_started(self) -> None:
         if self._runtime is not None:
-            browser = self._runtime.browser
+            browser = self.browser
             if browser is None or not browser.is_connected():
                 await self.restart()
             return

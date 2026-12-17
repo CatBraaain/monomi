@@ -15,7 +15,7 @@ from stealthweb.browser.camoufox import CamoufoxError
 from stealthweb.browser.session import BrowserLaunchError
 from stealthweb.engines.common import SearchResult
 from stealthweb.fetch.types import FetchFailedError, FetchFallback, FetchResponse
-from stealthweb.search import SearchFailedError, SearchFallback, SearchResponse
+from stealthweb.search import SearchFailedError, SearchFailure, SearchResponse
 from stealthweb.usage import FULL_USAGE, SEARCH_USAGE
 
 
@@ -86,10 +86,8 @@ def _stub_execute_search(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[
         query: str,
         *,
         lang: str | None = None,
-        engine: str | None = None,
-        challenge_checker: Any = None,
     ) -> Any:
-        calls.append(f"{query}|{lang}|{engine}")
+        calls.append(f"{query}|{lang}")
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
@@ -114,10 +112,22 @@ def _stub_execute_fetch(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[s
 def _search_response() -> SearchResponse:
     return SearchResponse(
         query="query",
-        engine="duckduckgo",
+        engines=["google", "duckduckgo"],
         took_ms=12,
-        results=[SearchResult(rank=1, title="Title", url="https://example.com", snippet="Snippet")],
-        fallbacks=[],
+        results=[
+            SearchResult(
+                rank=1,
+                title="Title",
+                url="https://example.com",
+                snippet="Snippet",
+                engines=("google", "duckduckgo"),
+            )
+        ],
+        errors=[
+            SearchFailure(engine="startpage", reason="captcha"),
+            SearchFailure(engine="bing", reason="timeout"),
+            SearchFailure(engine="brave", reason="no results"),
+        ],
     )
 
 
@@ -167,9 +177,10 @@ def test_no_arguments_prints_full_usage_to_stderr() -> None:
     assert stderr.getvalue() == f"{FULL_USAGE}\n"
 
 
-def test_unknown_flag_prints_subcommand_usage_to_stderr() -> None:
+@pytest.mark.parametrize("flags", [["--unknown"], ["--engine", "google"]])
+def test_unknown_flag_prints_subcommand_usage_to_stderr(flags: list[str]) -> None:
     with _captured_output() as (stdout, stderr):
-        exit_code = cli.main(["search", "query", "--unknown"])
+        exit_code = cli.main(["search", "query", *flags])
 
     assert exit_code == 1
     assert stdout.getvalue() == ""
@@ -182,13 +193,13 @@ def test_search_prints_markdown_and_passes_options(
     calls = _stub_execute_search(monkeypatch, _search_response())
 
     with _captured_output() as (stdout, stderr):
-        exit_code = cli.main(["search", "query", "--lang", "JA", "--engine", "duckduckgo"])
+        exit_code = cli.main(["search", "query", "--lang", "JA"])
 
     assert exit_code == 0
     assert stdout.getvalue() == (
-        "# query (duckduckgo)\n\n1. [Title](https://example.com)\n   Snippet\n"
+        "# query (google, duckduckgo)\n\n1. [Title](https://example.com)\n   Snippet\n"
     )
-    assert calls == ["query|JA|duckduckgo"]
+    assert calls == ["query|JA"]
     assert stderr.getvalue() == ""
     assert [session.is_closed for session in fake_sessions] == [True]
 
@@ -204,7 +215,7 @@ def test_search_prints_single_line_json(
     assert exit_code == 0
     assert json.loads(stdout.getvalue()) == {
         "query": "query",
-        "engine": "duckduckgo",
+        "engines": ["google", "duckduckgo"],
         "tookMs": 12,
         "results": [
             {
@@ -214,7 +225,13 @@ def test_search_prints_single_line_json(
                 "display_url": "example.com",
                 "type": "organic",
                 "snippet": "Snippet",
+                "engines": ["google", "duckduckgo"],
             }
+        ],
+        "errors": [
+            {"engine": "startpage", "reason": "captcha"},
+            {"engine": "bing", "reason": "timeout"},
+            {"engine": "brave", "reason": "no results"},
         ],
     }
     assert stdout.getvalue().endswith("\n")
@@ -227,8 +244,11 @@ def test_search_failure_prints_one_line_to_stderr(
 ) -> None:
     failure = SearchFailedError(
         [
-            SearchFallback(engine="google", reason="captcha"),
-            SearchFallback(engine="duckduckgo", reason="no results"),
+            SearchFailure(engine="google", reason="captcha"),
+            SearchFailure(engine="startpage", reason="timeout"),
+            SearchFailure(engine="duckduckgo", reason="no results"),
+            SearchFailure(engine="bing", reason="error: connection closed"),
+            SearchFailure(engine="brave", reason="captcha"),
         ]
     )
     _stub_execute_search(monkeypatch, failure)
@@ -238,7 +258,10 @@ def test_search_failure_prints_one_line_to_stderr(
 
     assert exit_code == 1
     assert stdout.getvalue() == ""
-    assert stderr.getvalue() == "Search failed: google: captcha; duckduckgo: no results\n"
+    assert stderr.getvalue() == (
+        "Search failed: google: captcha; startpage: timeout; duckduckgo: no results; "
+        "bing: error: connection closed; brave: captcha\n"
+    )
     assert [session.is_closed for session in fake_sessions] == [True]
 
 
@@ -279,7 +302,7 @@ def test_close_warning_goes_to_stderr_without_changing_exit_code(
         exit_code = cli.main(["search", "query"])
 
     assert exit_code == 0
-    assert stdout.getvalue().startswith("# query (duckduckgo)\n")
+    assert stdout.getvalue().startswith("# query (google, duckduckgo)\n")
     assert stderr.getvalue() == "Warning: could not close browser connection\n"
 
 
@@ -304,8 +327,6 @@ def test_search_signal_closes_connection_and_exits_with_signal_code(
         query: str,
         *,
         lang: str | None = None,
-        engine: str | None = None,
-        challenge_checker: Any = None,
     ) -> Any:
         loop = asyncio.get_running_loop()
         loop.call_later(0.05, signal.raise_signal, signum)
@@ -528,7 +549,7 @@ def test_search_json_reconfigures_cp932_stdout_to_utf8(
 ) -> None:
     unicode_response = SearchResponse(
         query="weather tokyo",
-        engine="bing",
+        engines=["bing"],
         took_ms=15,
         results=[
             SearchResult(
@@ -536,9 +557,10 @@ def test_search_json_reconfigures_cp932_stdout_to_utf8(
                 title="Tokyo · Café 🚀",
                 url="https://example.com",
                 snippet="Temp 20°C · émoji 🚀",
+                engines=("bing",),
             )
         ],
-        fallbacks=[],
+        errors=[],
     )
     _stub_execute_search(monkeypatch, unicode_response)
 
@@ -551,7 +573,7 @@ def test_search_json_reconfigures_cp932_stdout_to_utf8(
     assert exit_code == 0
     assert json.loads(stdout_buffer.getvalue().decode("utf-8")) == {
         "query": "weather tokyo",
-        "engine": "bing",
+        "engines": ["bing"],
         "tookMs": 15,
         "results": [
             {
@@ -561,6 +583,7 @@ def test_search_json_reconfigures_cp932_stdout_to_utf8(
                 "display_url": "example.com",
                 "type": "organic",
                 "snippet": "Temp 20°C · émoji 🚀",
+                "engines": ["bing"],
             }
         ],
     }

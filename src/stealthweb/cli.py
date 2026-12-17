@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, TextIO
 from stealthweb.args import (
     BrowseCommand,
     DisplayCommand,
-    EngineName,
     FetchCommand,
     HelpCommand,
     LoginTwitterCommand,
@@ -73,8 +72,8 @@ def _dispatch(command: ParsedCommand) -> int:
     import asyncio
 
     match command:
-        case SearchCommand(json_output=json_output, query=query, lang=lang, engine=engine):
-            return asyncio.run(_run_search(query, lang, engine, json_output))
+        case SearchCommand(json_output=json_output, query=query, lang=lang):
+            return asyncio.run(_run_search(query, lang, json_output))
         case FetchCommand(json_output=json_output, url=url):
             return asyncio.run(_run_fetch(url, json_output))
         case LoginTwitterCommand():
@@ -87,19 +86,14 @@ def _dispatch(command: ParsedCommand) -> int:
             return asyncio.run(run_mcp_server())
 
 
-async def _run_search(
-    query: str,
-    lang: str | None,
-    engine: EngineName | None,
-    json_output: bool,
-) -> int:
+async def _run_search(query: str, lang: str | None, json_output: bool) -> int:
     from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
     from stealthweb.search import SearchFailedError, format_search_json, format_search_markdown
     from stealthweb.signals import SignalInterrupted, run_with_signal_handling
 
     session = SharedBrowserSession()
     try:
-        response = await run_with_signal_handling(_search_then_close(session, query, lang, engine))
+        response = await run_with_signal_handling(_search_then_close(session, query, lang))
     except SignalInterrupted as interrupted:
         return interrupted.exit_code
     except (SearchFailedError, BrowserLaunchError) as exc:
@@ -139,12 +133,11 @@ async def _search_then_close(
     session: SharedBrowserSession,
     query: str,
     lang: str | None,
-    engine: EngineName | None,
 ) -> SearchResponse:
     from stealthweb.search import execute_search
 
     try:
-        return await execute_search(session, query, lang=lang, engine=engine)
+        return await execute_search(session, query, lang=lang)
     finally:
         await _close_session(session)
 

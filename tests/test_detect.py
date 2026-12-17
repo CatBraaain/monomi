@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 
-from stealthweb.args import VALID_ENGINES, EngineName
 from stealthweb.detect import (
     is_bing_challenge,
     is_cloudflare_challenge,
@@ -12,6 +11,7 @@ from stealthweb.detect import (
     is_google_challenge_html,
     is_search_challenge,
 )
+from stealthweb.engines import ENGINE_ORDER, EngineName
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "detect"
 NEUTRAL_URL = "https://example.com/page"
@@ -31,7 +31,7 @@ def test_normal_fixture_is_not_detected_by_any_detector() -> None:
     assert not is_duck_challenge(url, html)
     assert not is_bing_challenge(url, html)
     assert not is_fetch_challenge(html)
-    for engine in VALID_ENGINES:
+    for engine in ENGINE_ORDER:
         assert not is_search_challenge(engine, url, html), f"engine={engine!r}"
 
 
@@ -276,7 +276,36 @@ def test_bing_challenge_rejects_non_matching_classes_and_tags(html: str) -> None
     assert not is_bing_challenge(NEUTRAL_URL, html), f"html={html!r}"
 
 
-@pytest.mark.parametrize("engine", VALID_ENGINES)
+@pytest.mark.parametrize(
+    ("engine", "url"),
+    [
+        ("startpage", "https://www.startpage.com/SP/Captcha/verify"),
+        ("brave", "https://search.brave.com/CAPTCHA"),
+    ],
+)
+def test_search_detects_captcha_path_prefix(engine: EngineName, url: str) -> None:
+    assert is_search_challenge(engine, url, "")
+
+
+def test_startpage_waits_during_proof_of_work() -> None:
+    url = "https://www.startpage.com/sp/search?query=/sp/captcha"
+    assert not is_search_challenge("startpage", url, "<title>Proof of Work</title>")
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "Verifying you're not a bot",
+        "Switch to traditional CAPTCHA",
+        "Verifying you're not a bot<script>Switch to traditional CAPTCHA</script>",
+        "<style>Verifying you're not a bot</style>Switch to traditional CAPTCHA",
+    ],
+)
+def test_brave_requires_both_markers_in_visible_text(html: str) -> None:
+    assert not is_search_challenge("brave", "https://search.brave.com/search?q=/captcha", html)
+
+
+@pytest.mark.parametrize("engine", ENGINE_ORDER)
 def test_search_challenge_always_applies_cloudflare_rule(engine: EngineName) -> None:
     html = _load_fixture("cloudflare")
 
@@ -290,6 +319,11 @@ def test_search_challenge_always_applies_cloudflare_rule(engine: EngineName) -> 
         ("duckduckgo", NEUTRAL_URL, '<input name="challenge">'),
         ("duckduckgo", "https://duckduckgo.com/anomaly.js", ""),
         ("bing", "https://www.bing.com/turing", ""),
+        (
+            "brave",
+            NEUTRAL_URL,
+            "<p>Verifying YOU&#39;RE not a bot</p><button>Switch to traditional CAPTCHA</button>",
+        ),
     ],
 )
 def test_search_challenge_isolates_engine_specific_rules(
@@ -298,7 +332,7 @@ def test_search_challenge_isolates_engine_specific_rules(
     html: str,
 ) -> None:
     assert is_search_challenge(target_engine, url, html)
-    for other_engine in VALID_ENGINES:
+    for other_engine in ENGINE_ORDER:
         if other_engine == target_engine:
             continue
         assert not is_search_challenge(other_engine, url, html), (

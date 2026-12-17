@@ -20,10 +20,24 @@ ENDPOINT = "ws://127.0.0.1:9379/test"
 NEW_ENDPOINT = "ws://127.0.0.1:9379/restarted"
 ARTICLE_URL = "https://example.com/article"
 ARTICLE_HTML = (Path(__file__).parent / "fixtures/flow/article.html").read_text(encoding="utf-8")
-DUCK_HTML = (
-    '<article data-testid="result"><h2><a data-testid="result-title-a" '
-    'href="https://example.com/duck">Result</a></h2></article>'
-)
+ENGINES = ["google", "startpage", "duckduckgo", "bing", "brave"]
+SEARCH_HTML = """
+<div class="tF2Cxc" data-hveid="1" data-ved="2">
+  <a href="https://example.com/"><h3>Google</h3></a>
+</div>
+<div class="w-gl"><div class="result">
+  <a class="result-title result-link" href="https://example.com/">Startpage</a>
+</div></div>
+<article data-testid="result">
+  <h2><a data-testid="result-title-a" href="https://example.com/">Duck</a></h2>
+</article>
+<ol id="b_results"><li class="b_algo">
+  <h2><a href="https://example.com/">Bing</a></h2>
+</li></ol>
+<div class="snippet" data-type="web">
+  <a href="https://example.com/"><span class="search-snippet-title">Brave</span></a>
+</div>
+"""
 
 
 class FakeServer:
@@ -57,7 +71,7 @@ class FakeServer:
         browser.close.side_effect = lambda: self.events.append("disconnect")
         return browser
 
-    def context(self, html: str = DUCK_HTML) -> Mock:
+    def context(self, html: str = SEARCH_HTML) -> Mock:
         context = Mock(spec=BrowserContext)
         page = Mock(spec=Page, url=ARTICLE_URL)
         page.goto.return_value = None
@@ -89,21 +103,23 @@ def test_feed_fetch_skips_the_slot_and_server(server: FakeServer, capsys) -> Non
 def test_search_uses_a_fresh_context_but_the_same_connection_on_captcha(
     server: FakeServer, capsys
 ) -> None:
-    first = server.context('<form id="challenge-form"></form>')
-    second = server.context()
-    server.connect.return_value = server.browser(first, second)
-    assert cli.main(["search", "query", "--engine", "duckduckgo", "--json"]) == 0
+    contexts = [server.context('<form id="challenge-form"></form>')]
+    contexts.extend(server.context() for _ in ENGINES)
+    server.connect.return_value = server.browser(*contexts)
+    assert cli.main(["search", "query", "--json"]) == 0
     stdout, stderr = capsys.readouterr()
-    assert json.loads(stdout)["fallbacks"] == [{"engine": "duckduckgo", "reason": "captcha"}]
+    response = json.loads(stdout)
+    assert response["engines"] == ENGINES
+    assert [result["engines"] for result in response["results"]] == [ENGINES]
+    assert "errors" not in response
     assert stderr == ""
     server.connect.assert_awaited_once_with(ENDPOINT)
-    first.close.assert_awaited_once()
-    second.close.assert_awaited_once()
+    for context in contexts:
+        context.close.assert_awaited_once()
     assert server.events == [
         "acquire",
         "ensure",
-        "close context",
-        "close context",
+        *(["close context"] * len(contexts)),
         "disconnect",
         "stop driver",
         "release",
@@ -116,26 +132,33 @@ def test_disconnect_rechecks_the_server_in_the_same_slot(
 ) -> None:
     server.ensure.side_effect = [ENDPOINT, NEW_ENDPOINT]
     first = server.context()
+    initial_contexts = [first]
     page = first.new_page.return_value
     if command == "search":
-        args = ["search", "query", "--engine", "duckduckgo"]
+        args = ["search", "query"]
+        initial_contexts.extend(server.context() for _ in ENGINES[1:])
         page.content.side_effect = PlaywrightError("Browser disconnected")
         second = server.context()
     else:
         args = ["fetch", ARTICLE_URL]
         page.goto.side_effect = PlaywrightError("Browser disconnected")
         second = server.context(ARTICLE_HTML)
-    server.connect.side_effect = [server.browser(first), server.browser(second)]
+    server.connect.side_effect = [server.browser(*initial_contexts), server.browser(second)]
     assert cli.main([*args, "--json"]) == 0
     stdout, stderr = capsys.readouterr()
-    fallback = json.loads(stdout)["fallbacks"][-1]
-    assert fallback.get("reason", fallback.get("error")) == "error: Browser disconnected"
+    response = json.loads(stdout)
+    if command == "search":
+        assert response["engines"] == ENGINES
+        assert "errors" not in response
+        assert second.new_page.return_value.goto.await_args == page.goto.await_args
+    else:
+        assert response["fallbacks"][-1]["error"] == "error: Browser disconnected"
     assert stderr == ""
     assert server.connect.await_args_list == [call(ENDPOINT), call(NEW_ENDPOINT)]
     assert server.events == [
         "acquire",
         "ensure",
-        "close context",
+        *(["close context"] * len(initial_contexts)),
         "disconnect",
         "stop driver",
         "ensure",
@@ -150,25 +173,54 @@ def test_disconnect_rechecks_the_server_in_the_same_slot(
     "failure,reason",
     [(serve.ServeError("server\nfailed"), "error: server failed"), (TimeoutError(), "timeout")],
 )
-def test_search_records_failed_server_restart_then_uses_next_engine(
+def test_search_keeps_other_results_when_reconnecting_fails(
     failure: Exception, reason: str, server: FakeServer, capsys
 ) -> None:
-    server.ensure.side_effect = [ENDPOINT, failure, NEW_ENDPOINT]
-    first = server.context()
-    first.new_page.return_value.goto.side_effect = PlaywrightError("Connection closed")
-    server.connect.side_effect = [server.browser(first), server.browser(server.context())]
+    async def disconnect_google(url: str, **kwargs) -> None:
+        if url.startswith("https://www.google.com/"):
+            raise PlaywrightError("Connection closed")
+
+    server.ensure.side_effect = [ENDPOINT, failure]
+    contexts = [server.context() for _ in ENGINES]
+    for context in contexts:
+        context.new_page.return_value.goto.side_effect = disconnect_google
+    server.connect.return_value = server.browser(*contexts)
     assert cli.main(["search", "query", "--json"]) == 0
     stdout, stderr = capsys.readouterr()
     response = json.loads(stdout)
-    assert response["engine"] == "duckduckgo"
-    assert response["fallbacks"] == [
-        {"engine": "google", "reason": "error: Connection closed"},
-        {"engine": "google", "reason": reason},
-    ]
+    assert response["engines"] == ENGINES[1:]
+    assert response["errors"] == [{"engine": "google", "reason": reason}]
     assert stderr == ""
-    assert server.ensure.await_count == 3
-    assert server.events.count("acquire") == 1
-    assert server.events[-1] == "release"
+    assert server.ensure.await_count == 2
+    assert server.events == [
+        "acquire",
+        "ensure",
+        *(["close context"] * len(contexts)),
+        "disconnect",
+        "stop driver",
+        "ensure",
+        "release",
+    ]
+
+
+def test_search_releases_the_slot_when_all_engines_fail(server: FakeServer, capsys) -> None:
+    contexts = [server.context('<form id="challenge-form"></form>') for _ in ENGINES * 2]
+    server.connect.return_value = server.browser(*contexts)
+    assert cli.main(["search", "query", "--json"]) == 1
+    stdout, stderr = capsys.readouterr()
+    assert stdout == ""
+    reasons = "; ".join(f"{engine}: captcha" for engine in ENGINES)
+    assert stderr == f"Search failed: {reasons}\n"
+    for context in contexts:
+        context.close.assert_awaited_once()
+    assert server.events == [
+        "acquire",
+        "ensure",
+        *(["close context"] * len(contexts)),
+        "disconnect",
+        "stop driver",
+        "release",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -256,22 +308,26 @@ def test_signal_releases_resources_in_order(stage: str, server: FakeServer, caps
     async def interrupt(*args, **kwargs) -> None:
         signal.raise_signal(signal.SIGTERM)
         await asyncio.sleep(0.05)
-        server.events.append("finished")
+        server.events.append("close context" if stage == "close" else "finished")
 
-    context = server.context()
-    server.connect.return_value = server.browser(context)
+    contexts = [server.context() for _ in ENGINES]
+    server.connect.return_value = server.browser(*contexts)
     expected = ["acquire", "ensure"]
     if stage == "ensure":
         server.ensure.side_effect = interrupt
     elif stage == "connect":
         server.connect.side_effect = interrupt
         expected.append("stop driver")
-    elif stage == "goto":
-        context.new_page.return_value.goto.side_effect = interrupt
-        expected.extend(["close context", "disconnect", "stop driver"])
     else:
-        context.close.side_effect = interrupt
-        expected.extend(["finished", "disconnect", "stop driver"])
-    assert cli.main(["search", "query", "--engine", "duckduckgo"]) == 143
+        if stage == "goto":
+            contexts[0].new_page.return_value.goto.side_effect = interrupt
+        else:
+            contexts[0].close.side_effect = interrupt
+        expected.extend(["close context"] * len(contexts))
+        expected.extend(["disconnect", "stop driver"])
+    assert cli.main(["search", "query"]) == 143
     assert capsys.readouterr() == ("", "")
+    if stage in ("goto", "close"):
+        for context in contexts:
+            context.close.assert_awaited_once()
     assert server.events == [*expected, "release"]

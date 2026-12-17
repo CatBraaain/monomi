@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
+from urllib.parse import urlsplit
 
 import pytest
 from mcp import types
@@ -34,7 +35,7 @@ from stealthweb.fetch.types import (
 from stealthweb.mcp_server import McpToolRuntime
 from stealthweb.search import (
     SearchFailedError,
-    SearchFallback,
+    SearchFailure,
     SearchResponse,
     format_search_json,
     format_search_markdown,
@@ -59,17 +60,20 @@ EXPECTED_SEARCH_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "query": {"type": "string"},
         "lang": {"type": "string"},
-        "engine": {"type": "string", "enum": ["google", "duckduckgo", "bing"]},
     },
     "required": ["query"],
     "additionalProperties": False,
 }
 
+EXPECTED_ENGINES = ["google", "startpage", "duckduckgo", "bing", "brave"]
+EXPECTED_ENGINE_NAME_SCHEMA = {"type": "string", "enum": EXPECTED_ENGINES}
+EXPECTED_ENGINES_SCHEMA = {"type": "array", "items": EXPECTED_ENGINE_NAME_SCHEMA}
+
 EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "query": {"type": "string"},
-        "engine": {"type": "string", "enum": ["google", "duckduckgo", "bing"]},
+        "engines": EXPECTED_ENGINES_SCHEMA,
         "tookMs": {"type": "integer"},
         "results": {
             "type": "array",
@@ -82,16 +86,18 @@ EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
                     "display_url": {"type": "string"},
                     "type": {"type": "string", "enum": ["organic", "video"]},
                     "snippet": {"type": "string"},
+                    "engines": EXPECTED_ENGINES_SCHEMA,
                 },
+                "required": ["rank", "url", "engines"],
                 "additionalProperties": False,
             },
         },
-        "fallbacks": {
+        "errors": {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
-                    "engine": {"type": "string", "enum": ["google", "duckduckgo", "bing"]},
+                    "engine": EXPECTED_ENGINE_NAME_SCHEMA,
                     "reason": {"type": "string"},
                 },
                 "required": ["engine", "reason"],
@@ -99,7 +105,7 @@ EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["query", "engine", "tookMs", "results"],
+    "required": ["query", "engines", "tookMs", "results"],
     "additionalProperties": False,
 }
 
@@ -156,15 +162,19 @@ EXPECTED_FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
 
 SEARCH_RESPONSE = SearchResponse(
     query="weather tokyo",
-    engine="duckduckgo",
+    engines=["startpage", "duckduckgo", "bing", "brave"],
     took_ms=42,
     results=[
         SearchResult(
-            rank=1, title="Tokyo Weather", url="https://example.test/tokyo", snippet="Sunny"
+            rank=1,
+            title="Tokyo Weather",
+            url="https://example.test/tokyo",
+            snippet="Sunny",
+            engines=("startpage", "duckduckgo", "bing"),
         ),
-        SearchResult(rank=2, title="", url="https://example.test/second", snippet=""),
+        SearchResult(rank=2, title="", url="https://example.test/second", engines=("brave",)),
     ],
-    fallbacks=[SearchFallback(engine="google", reason="captcha")],
+    errors=[SearchFailure(engine="google", reason="captcha")],
 )
 FETCH_RESPONSE = FetchResponse(
     url="https://example.test/article",
@@ -174,11 +184,30 @@ FETCH_RESPONSE = FetchResponse(
     took_ms=7,
     fallbacks=[],
 )
-GOOGLE_RESULT_HTML = (
-    '<div class="tF2Cxc" data-hveid="1" data-ved="2">'
-    '<a href="https://example.test/google"><h3>Google Result</h3></a>'
-    '<div class="VwiC3b">Google snippet</div></div>'
-)
+SEARCH_HTML_BY_HOST = {
+    "www.google.com": (
+        '<div class="tF2Cxc" data-hveid="1" data-ved="2">'
+        '<a href="https://example.test/google"><h3>Google Result</h3></a>'
+        '<div class="VwiC3b">Google snippet</div></div>'
+    ),
+    "www.startpage.com": (
+        '<div class="w-gl"><div class="result">'
+        '<a class="result-title result-link" href="https://example.test/google">Startpage Result</a>'
+        "</div></div>"
+    ),
+    "duckduckgo.com": (
+        '<article data-testid="result"><h2>'
+        '<a href="https://example.test/google">Duck Result</a></h2></article>'
+    ),
+    "www.bing.com": (
+        '<ol id="b_results"><li class="b_algo"><h2>'
+        '<a href="https://example.test/google">Bing Result</a></h2></li></ol>'
+    ),
+    "search.brave.com": (
+        '<div class="snippet" data-type="web"><a href="https://example.test/google">'
+        '<div class="search-snippet-title">Brave Result</div></a></div>'
+    ),
+}
 SEARCH_CAPTCHA_HTML = '<html><body><form id="challenge-form"></form></body></html>'
 EMPTY_HTML = "<html><head></head><body></body></html>"
 CLOUDFLARE_HTML = '<html><body><div id="challenge-running"></div></body></html>'
@@ -215,7 +244,7 @@ class _FakePage:
     def __init__(
         self,
         *,
-        html: str = GOOGLE_RESULT_HTML,
+        html: str | None = None,
         hang: bool = False,
         goto_error: Exception | None = None,
         content_error: Exception | None = None,
@@ -227,12 +256,10 @@ class _FakePage:
         self.content_error = content_error
         self.on_goto = on_goto
         self.goto_entered = asyncio.Event()
-
-    @property
-    def url(self) -> str:
-        return "https://www.google.com/search?q=test"
+        self.url = "about:blank"
 
     async def goto(self, url: str, **kwargs: Any) -> None:
+        self.url = url
         self.goto_entered.set()
         if self.on_goto is not None:
             self.on_goto()
@@ -244,6 +271,8 @@ class _FakePage:
     async def content(self) -> str:
         if self.content_error is not None:
             raise self.content_error
+        if self.html is None:
+            return SEARCH_HTML_BY_HOST[urlsplit(self.url).netloc]
         return self.html
 
 
@@ -290,18 +319,39 @@ class _FakeContext:
         self.closed.set()
 
 
+class _FakeBrowser:
+    def __init__(self, *pages: _FakePage | _FakeFetchPage) -> None:
+        self._pages = list(pages)
+        self.contexts: list[_FakeContext] = []
+
+    async def new_context(self) -> _FakeContext:
+        page = self._pages.pop(0) if self._pages else _FakePage()
+        context = _FakeContext(page)
+        self.contexts.append(context)
+        return context
+
+
 class _FakeBrowserSession(BrowserSession):
     def __init__(
         self,
         *pages: _FakePage | _FakeFetchPage,
         on_ensure_started: Callable[[], None] | None = None,
+        restart_error: Exception | None = None,
     ) -> None:
         super().__init__()
-        self._pages = list(pages)
+        self._browser = _FakeBrowser(*pages)
         self._on_ensure_started = on_ensure_started
-        self.contexts: list[_FakeContext] = []
+        self._restart_error = restart_error
         self.ensure_started_calls = 0
         self.restart_calls = 0
+
+    @property
+    def browser(self) -> Any:
+        return self._browser
+
+    @property
+    def contexts(self) -> list[_FakeContext]:
+        return self._browser.contexts
 
     async def ensure_started(self) -> None:
         self.ensure_started_calls += 1
@@ -310,12 +360,11 @@ class _FakeBrowserSession(BrowserSession):
 
     async def restart(self) -> None:
         self.restart_calls += 1
-
-    async def new_context(self) -> Any:
-        page = self._pages.pop(0) if self._pages else _FakePage()
-        context = _FakeContext(page)
-        self.contexts.append(context)
-        return context
+        if self._restart_error is not None:
+            raise BrowserLaunchError(
+                f"Failed to launch browser: {self._restart_error}"
+            ) from self._restart_error
+        self._browser = _FakeBrowser()
 
     async def close(self) -> list[str]:
         return []
@@ -326,7 +375,6 @@ class _SearchCall:
     session: BrowserSession
     query: str
     lang: str | None
-    engine: str | None
 
 
 class _FakeSearch:
@@ -340,10 +388,9 @@ class _FakeSearch:
         query: str,
         *,
         lang: str | None = None,
-        engine: str | None = None,
         deadline: float | None = None,
     ) -> SearchResponse:
-        self.calls.append(_SearchCall(session=session, query=query, lang=lang, engine=engine))
+        self.calls.append(_SearchCall(session=session, query=query, lang=lang))
         await session.ensure_started()
         if isinstance(self.outcome, Exception):
             raise self.outcome
@@ -570,7 +617,7 @@ async def test_search_returns_cli_json_as_structured_content_and_cli_markdown_as
     async with _McpTestClient(McpToolRuntime(session=session)) as client:
         response = await client.call_tool(
             "search",
-            {"query": "weather tokyo", "lang": "JA", "engine": "duckduckgo"},
+            {"query": "weather tokyo", "lang": "JA"},
         )
 
     result = _assert_success(response)
@@ -580,11 +627,10 @@ async def test_search_returns_cli_json_as_structured_content_and_cli_markdown_as
         "url": "https://example.test/second",
         "display_url": "example.test › second",
         "type": "organic",
+        "engines": ["brave"],
     }
     assert _single_text_block(result) == format_search_markdown(SEARCH_RESPONSE)
-    assert fake_search.calls == [
-        _SearchCall(session=session, query="weather tokyo", lang="JA", engine="duckduckgo")
-    ]
+    assert fake_search.calls == [_SearchCall(session=session, query="weather tokyo", lang="JA")]
     assert session.ensure_started_calls == 1
 
 
@@ -706,6 +752,7 @@ async def test_unparseable_line_is_answered_with_jsonrpc_error_and_session_conti
         pytest.param({"query": "   "}, "query", id="query-blank"),
         pytest.param({"query": 5}, "query", id="query-not-string"),
         pytest.param({"query": "x", "lang": 2}, "lang", id="lang-not-string"),
+        pytest.param({"query": "x", "engine": "google"}, "engine", id="engine-not-accepted"),
         pytest.param({"query": "x", "engine": "duck"}, "engine", id="engine-short-name"),
         pytest.param({"query": "x", "engine": "Yahoo"}, "engine", id="engine-unknown"),
         pytest.param({"query": "x", "engine": None}, "engine", id="engine-null"),
@@ -783,7 +830,7 @@ async def test_session_stays_usable_after_a_tool_error(monkeypatch: pytest.Monke
 
     _tool_error_text(error_response)
     result = _assert_success(ok_response)
-    assert result["structuredContent"]["engine"] == "duckduckgo"
+    assert result["structuredContent"]["engines"] == SEARCH_RESPONSE.engines
     assert len(fake_search.calls) == 1
 
 
@@ -794,8 +841,11 @@ async def test_session_stays_usable_after_a_tool_error(monkeypatch: pytest.Monke
             "search",
             SearchFailedError(
                 [
-                    SearchFallback(engine="google", reason="timeout"),
-                    SearchFallback(engine="duckduckgo", reason="captcha"),
+                    SearchFailure(engine="google", reason="timeout"),
+                    SearchFailure(engine="startpage", reason="no results"),
+                    SearchFailure(engine="duckduckgo", reason="captcha"),
+                    SearchFailure(engine="bing", reason="timeout"),
+                    SearchFailure(engine="brave", reason="captcha"),
                 ]
             ),
             id="search-failed",
@@ -851,7 +901,6 @@ async def test_second_call_during_a_running_call_is_rejected_without_a_new_brows
         query: str,
         *,
         lang: str | None = None,
-        engine: str | None = None,
         deadline: float | None = None,
     ) -> SearchResponse:
         search_calls.append(query)
@@ -890,7 +939,6 @@ async def test_runtime_defaults_to_the_spec_server_name_and_300_sec_timeout(
         query: str,
         *,
         lang: str | None = None,
-        engine: str | None = None,
         deadline: float | None = None,
     ) -> SearchResponse:
         await asyncio.sleep(60)
@@ -918,15 +966,15 @@ async def test_result_fixed_after_the_deadline_is_reported_as_timeout(
     assert "timeout" in _tool_error_text(response)
 
 
-async def test_search_through_shared_code_returns_results_and_closes_its_context() -> None:
-    session = _FakeBrowserSession(_FakePage())
+async def test_search_merges_all_engines_and_closes_each_context() -> None:
+    session = _FakeBrowserSession()
 
     async with _McpTestClient(McpToolRuntime(session=session)) as client:
-        response = await client.call_tool("search", {"query": "weather tokyo", "engine": "google"})
+        response = await client.call_tool("search", {"query": "weather tokyo"})
 
     result = _assert_success(response)
-    assert result["structuredContent"]["engine"] == "google"
-    assert "fallbacks" not in result["structuredContent"]
+    assert result["structuredContent"]["engines"] == EXPECTED_ENGINES
+    assert "errors" not in result["structuredContent"]
     assert result["structuredContent"]["results"] == [
         {
             "rank": 1,
@@ -935,94 +983,112 @@ async def test_search_through_shared_code_returns_results_and_closes_its_context
             "display_url": "example.test › google",
             "type": "organic",
             "snippet": "Google snippet",
+            "engines": EXPECTED_ENGINES,
         }
     ]
     assert _single_text_block(result) == (
-        "# weather tokyo (google)\n\n1. [Google Result](https://example.test/google)\n   Google snippet\n"
+        "# weather tokyo (google, startpage, duckduckgo, bing, brave)\n\n"
+        "1. [Google Result](https://example.test/google)\n   Google snippet\n"
     )
-    assert [context.closed.is_set() for context in session.contexts] == [True]
+    assert len(session.contexts) == len(EXPECTED_ENGINES)
+    assert all(context.closed.is_set() for context in session.contexts)
     assert session.ensure_started_calls == 1
     assert session.restart_calls == 0
 
 
-async def test_search_through_shared_code_restarts_browser_after_a_disconnect() -> None:
+@pytest.mark.parametrize("operation", ["goto", "content"])
+async def test_search_retries_only_the_disconnected_engine_on_a_new_browser(operation: str) -> None:
+    disconnect = TargetClosedError("Target page, context or browser has been closed")
+    page = (
+        _FakePage(goto_error=disconnect)
+        if operation == "goto"
+        else _FakePage(content_error=disconnect)
+    )
+    session = _FakeBrowserSession(page)
+    original_contexts = session.contexts
+
+    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+        response = await client.call_tool("search", {"query": "weather tokyo"})
+
+    content = _assert_success(response)["structuredContent"]
+    assert "errors" not in content
+    assert content["engines"] == EXPECTED_ENGINES
+    assert content["results"][0]["url"] == "https://example.test/google"
+    assert content["results"][0]["engines"] == EXPECTED_ENGINES
+    assert session.ensure_started_calls == 1
+    assert session.restart_calls == 1
+    assert len(original_contexts) == len(EXPECTED_ENGINES)
+    assert len(session.contexts) == 1
+    assert session.contexts[0].page.url == page.url
+    assert all(context.closed.is_set() for context in original_contexts + session.contexts)
+
+
+@pytest.mark.parametrize(
+    ("restart_error", "reason"),
+    [
+        (TimeoutError(), "timeout"),
+        (OSError("boom"), "error: Failed to launch browser: boom"),
+    ],
+)
+async def test_search_restart_failure_preserves_other_engines(
+    restart_error: Exception, reason: str
+) -> None:
     session = _FakeBrowserSession(
         _FakePage(goto_error=TargetClosedError("Target page, context or browser has been closed")),
-        _FakePage(),
+        restart_error=restart_error,
     )
 
     async with _McpTestClient(McpToolRuntime(session=session)) as client:
-        response = await client.call_tool("search", {"query": "weather tokyo", "engine": "google"})
+        response = await client.call_tool("search", {"query": "weather tokyo"})
 
-    result = _assert_success(response)
-    assert result["structuredContent"]["fallbacks"] == [
-        {"engine": "google", "reason": "error: Target page, context or browser has been closed"}
-    ]
-    assert result["structuredContent"]["results"][0]["url"] == "https://example.test/google"
-    assert session.ensure_started_calls == 1
+    content = _assert_success(response)["structuredContent"]
+    assert content["errors"] == [{"engine": "google", "reason": reason}]
+    assert content["engines"] == ["startpage", "duckduckgo", "bing", "brave"]
+    assert content["results"][0]["engines"] == content["engines"]
+    assert content["results"][0]["title"] == "Startpage Result"
     assert session.restart_calls == 1
-    assert [context.closed.is_set() for context in session.contexts] == [True, True]
+    assert len(session.contexts) == len(EXPECTED_ENGINES)
+    assert all(context.closed.is_set() for context in session.contexts)
 
 
-async def test_search_through_shared_code_restarts_browser_after_a_disconnect_in_result_wait() -> (
-    None
-):
-    session = _FakeBrowserSession(
-        _FakePage(
-            content_error=TargetClosedError("Target page, context or browser has been closed")
-        ),
-        _FakePage(),
-    )
+async def test_timeout_closes_all_search_contexts_and_reuses_the_browser() -> None:
+    session = _FakeBrowserSession(*(_FakePage(hang=True) for _ in EXPECTED_ENGINES))
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
-        response = await client.call_tool("search", {"query": "weather tokyo", "engine": "google"})
+    async with _McpTestClient(McpToolRuntime(session=session, timeout_sec=0.5)) as client:
+        timed_out_response = await client.call_tool("search", {"query": "slow"})
+        assert "timeout" in _tool_error_text(timed_out_response)
+        assert len(session.contexts) == len(EXPECTED_ENGINES)
+        assert all(
+            context.closed.is_set() and not context.close_interrupted
+            for context in session.contexts
+        )
+        ok_response = await client.call_tool("search", {"query": "fast"})
 
-    result = _assert_success(response)
-    assert result["structuredContent"]["fallbacks"] == [
-        {"engine": "google", "reason": "error: Target page, context or browser has been closed"}
-    ]
-    assert result["structuredContent"]["results"][0]["url"] == "https://example.test/google"
-    assert session.ensure_started_calls == 1
-    assert session.restart_calls == 1
-    assert [context.closed.is_set() for context in session.contexts] == [True, True]
-
-
-async def test_timeout_through_shared_code_closes_its_context_and_reuses_the_browser() -> None:
-    session = _FakeBrowserSession(_FakePage(hang=True), _FakePage())
-
-    async with _McpTestClient(McpToolRuntime(session=session, timeout_sec=0.1)) as client:
-        timed_out_response = await client.call_tool("search", {"query": "slow", "engine": "google"})
-        ok_response = await client.call_tool("search", {"query": "fast", "engine": "google"})
-
-    assert "timeout" in _tool_error_text(timed_out_response)
-    assert session.contexts[0].closed.is_set() is True
-    assert session.contexts[0].close_interrupted is False
-    assert _assert_success(ok_response)["structuredContent"]["engine"] == "google"
+    assert _assert_success(ok_response)["structuredContent"]["engines"] == EXPECTED_ENGINES
     assert session.ensure_started_calls == 2
     assert session.restart_calls == 0
 
 
-async def test_cancel_through_shared_code_lets_the_context_close_finish_and_keeps_the_session() -> (
-    None
-):
-    hanging_page = _FakePage(hang=True)
-    session = _FakeBrowserSession(hanging_page, _FakePage())
+async def test_cancel_closes_all_parallel_search_contexts_and_keeps_the_session() -> None:
+    pages = [_FakePage(hang=True) for _ in EXPECTED_ENGINES]
+    session = _FakeBrowserSession(*pages)
 
     async with _McpTestClient(McpToolRuntime(session=session)) as client:
-        cancelled_request_id = client.send_tool_call(
-            "search", {"query": "cancelled", "engine": "google"}
-        )
-        await asyncio.wait_for(hanging_page.goto_entered.wait(), timeout=RESPONSE_TIMEOUT_SEC)
-        first_context = session.contexts[0]
+        cancelled_request_id = client.send_tool_call("search", {"query": "cancelled"})
+        async with asyncio.timeout(RESPONSE_TIMEOUT_SEC):
+            await asyncio.gather(*(page.goto_entered.wait() for page in pages))
+        assert {urlsplit(page.url).netloc for page in pages} == set(SEARCH_HTML_BY_HOST)
         client.notify(
             "notifications/cancelled", {"requestId": cancelled_request_id, "reason": "user"}
         )
-        await asyncio.wait_for(first_context.closed.wait(), timeout=RESPONSE_TIMEOUT_SEC)
+        async with asyncio.timeout(RESPONSE_TIMEOUT_SEC):
+            await asyncio.gather(*(context.closed.wait() for context in session.contexts))
         await client.stdout.assert_no_response(cancelled_request_id)
-        ok_response = await client.call_tool("search", {"query": "after", "engine": "google"})
+        assert len(session.contexts) == len(EXPECTED_ENGINES)
+        assert not any(context.close_interrupted for context in session.contexts)
+        ok_response = await client.call_tool("search", {"query": "after"})
 
-    assert first_context.close_interrupted is False
-    assert _assert_success(ok_response)["structuredContent"]["engine"] == "google"
+    assert _assert_success(ok_response)["structuredContent"]["engines"] == EXPECTED_ENGINES
     assert session.ensure_started_calls == 2
     assert session.restart_calls == 0
 
@@ -1183,7 +1249,7 @@ _CHILD_SCRIPT = textwrap.dedent(
             return ["Failed to stop Xvfb on display :99 (pid 1): process did not exit"]
 
 
-    async def blocking_search(session, query, *, lang=None, engine=None, deadline=None):
+    async def blocking_search(session, query, *, lang=None, deadline=None):
         await session.ensure_started()
         marker_dir.joinpath("call-started").write_text("x")
         try:

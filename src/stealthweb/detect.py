@@ -25,6 +25,9 @@ _DUCK_SELECTORS = (
 )
 _BING_PATH_KEYWORDS = ("turing", "captcha")
 _BING_CAPTCHA_SELECTOR = "div[class~='captcha' i], div[class~='captcha_header' i]"
+_STARTPAGE_CAPTCHA_PATH_PREFIX = "/sp/captcha"
+_BRAVE_CAPTCHA_PATH_PREFIX = "/captcha"
+_BRAVE_TEXT_MARKERS = ("verifying you're not a bot", "switch to traditional captcha")
 _HIDDEN_ELEMENTS = ("script", "style")
 
 
@@ -64,6 +67,17 @@ def is_bing_challenge(url: str, html: str) -> bool:
     return soup.select_one(_BING_CAPTCHA_SELECTOR) is not None
 
 
+def is_startpage_challenge(url: str, html: str) -> bool:
+    return _url_path(url).startswith(_STARTPAGE_CAPTCHA_PATH_PREFIX)
+
+
+def is_brave_challenge(url: str, html: str) -> bool:
+    if _url_path(url).startswith(_BRAVE_CAPTCHA_PATH_PREFIX):
+        return True
+    text = _visible_text(BeautifulSoup(html, "html.parser")).lower()
+    return all(marker in text for marker in _BRAVE_TEXT_MARKERS)
+
+
 def is_search_challenge(engine: EngineName, url: str, html: str) -> bool:
     if is_cloudflare_challenge(html):
         return True
@@ -77,8 +91,10 @@ def is_fetch_challenge(html: str) -> bool:
 
 _ENGINE_RULES: dict[EngineName, Callable[[str, str], bool]] = {
     "google": is_google_challenge,
+    "startpage": is_startpage_challenge,
     "duckduckgo": is_duck_challenge,
     "bing": is_bing_challenge,
+    "brave": is_brave_challenge,
 }
 
 

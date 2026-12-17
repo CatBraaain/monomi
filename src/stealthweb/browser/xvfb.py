@@ -106,7 +106,9 @@ def start_xvfb(
 
     for _attempt in range(_MAX_START_ATTEMPTS):
         if time.monotonic() >= deadline:
-            break
+            raise XvfbError(
+                f"Failed to start Xvfb after {len(tried_displays)} attempt(s): {last_failure}"
+            ) from TimeoutError()
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as reservation:
             display_number = _reserve_display(reservation, tried_displays)
             if display_number in list_used_x11_displays():
@@ -142,7 +144,7 @@ def start_xvfb(
                 if readiness == "timeout":
                     raise XvfbError(
                         f"Xvfb on display {display} did not become ready within {startup_timeout_sec:g}s"
-                    )
+                    ) from TimeoutError()
             except BaseException:
                 _stop_failed_xvfb(xvfb, stderr)
                 raise

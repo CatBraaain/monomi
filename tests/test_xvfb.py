@@ -379,8 +379,21 @@ def test_start_xvfb_raises_after_exhausting_retries(
         lambda cmd, **kwargs: FakePopen(pid=6100, poll_results=[1]),
     )
 
-    with pytest.raises(XvfbError, match="Failed to start Xvfb after 5 attempt"):
+    with pytest.raises(XvfbError, match="Failed to start Xvfb after 5 attempt") as error:
         start_xvfb(startup_timeout_sec=2.0)
+    assert error.value.__cause__ is None
+
+
+def test_start_xvfb_deadline_before_attempt_preserves_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(xvfb_module.sys, "platform", "linux")
+    monkeypatch.setattr(xvfb_module.shutil, "which", lambda name: "/usr/bin/Xvfb")
+    times = iter([0.0, 2.0])
+    monkeypatch.setattr(xvfb_module.time, "monotonic", lambda: next(times))
+    with pytest.raises(XvfbError, match="Failed to start Xvfb") as error:
+        start_xvfb(startup_timeout_sec=2.0)
+    assert isinstance(error.value.__cause__, TimeoutError)
 
 
 def test_start_xvfb_kills_process_and_raises_on_startup_timeout(
@@ -396,9 +409,10 @@ def test_start_xvfb_kills_process_and_raises_on_startup_timeout(
         lambda cmd, **kwargs: hung_process,
     )
 
-    with pytest.raises(XvfbError, match="did not become ready"):
+    with pytest.raises(XvfbError, match="did not become ready") as error:
         start_xvfb(startup_timeout_sec=0.02)
 
+    assert isinstance(error.value.__cause__, TimeoutError)
     assert hung_process.terminated is True
 
 

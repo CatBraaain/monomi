@@ -4,8 +4,6 @@ from typing import Literal
 
 from stealthweb import usage
 
-EngineName = Literal["google", "duckduckgo", "bing"]
-VALID_ENGINES: tuple[EngineName, ...] = ("google", "duckduckgo", "bing")
 DEFAULT_SERVE_PORT = 9379
 
 _MIN_PORT = 1
@@ -23,7 +21,6 @@ class HelpCommand:
 class SearchCommand:
     query: str
     lang: str | None = None
-    engine: EngineName | None = None
     json_output: bool = False
     kind: Literal["search"] = "search"
 
@@ -122,7 +119,7 @@ def _parse_help(rest: Sequence[str]) -> HelpCommand:
 
 
 def _parse_search(rest: Sequence[str]) -> SearchCommand:
-    tokens = _tokenize(rest, value_flags=("--lang", "--engine"), boolean_flags=("--json",))
+    tokens = _tokenize(rest, value_flags=("--lang",), boolean_flags=("--json",))
     if tokens is None:
         raise UsageError(usage.SEARCH_USAGE)
 
@@ -130,15 +127,9 @@ def _parse_search(rest: Sequence[str]) -> SearchCommand:
     if not has_single_query:
         raise UsageError(usage.SEARCH_USAGE)
 
-    engine_value = tokens.values.get("--engine")
-    engine = _to_engine_name(engine_value) if engine_value is not None else None
-    if engine_value is not None and engine is None:
-        raise UsageError(usage.SEARCH_USAGE)
-
     return SearchCommand(
         query=tokens.positionals[0],
         lang=tokens.values.get("--lang"),
-        engine=engine,
         json_output="--json" in tokens.booleans,
     )
 
@@ -251,10 +242,3 @@ def _parse_port(port_value: str) -> int | None:
     if not _MIN_PORT <= port <= _MAX_PORT:
         return None
     return port
-
-
-def _to_engine_name(value: str) -> EngineName | None:
-    for candidate in VALID_ENGINES:
-        if candidate == value:
-            return candidate
-    return None

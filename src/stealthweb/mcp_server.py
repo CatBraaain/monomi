@@ -43,6 +43,7 @@ SEARCH_TOOL_NAME = "search"
 FETCH_TOOL_NAME = "fetch"
 
 _ENGINE_NAME_SCHEMA: dict[str, Any] = {"type": "string", "enum": list(ENGINE_ORDER)}
+_ENGINES_SCHEMA: dict[str, Any] = {"type": "array", "items": _ENGINE_NAME_SCHEMA}
 _BACKEND_NAME_SCHEMA: dict[str, Any] = {
     "type": "string",
     "enum": list(dict.fromkeys(BACKEND_DISPLAY_NAMES.values())),
@@ -53,7 +54,6 @@ SEARCH_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "query": {"type": "string"},
         "lang": {"type": "string"},
-        "engine": _ENGINE_NAME_SCHEMA,
     },
     "required": ["query"],
     "additionalProperties": False,
@@ -63,7 +63,7 @@ SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "query": {"type": "string"},
-        "engine": _ENGINE_NAME_SCHEMA,
+        "engines": _ENGINES_SCHEMA,
         "tookMs": {"type": "integer"},
         "results": {
             "type": "array",
@@ -76,11 +76,13 @@ SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
                     "display_url": {"type": "string"},
                     "type": {"type": "string", "enum": ["organic", "video"]},
                     "snippet": {"type": "string"},
+                    "engines": _ENGINES_SCHEMA,
                 },
+                "required": ["rank", "url", "engines"],
                 "additionalProperties": False,
             },
         },
-        "fallbacks": {
+        "errors": {
             "type": "array",
             "items": {
                 "type": "object",
@@ -90,7 +92,7 @@ SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["query", "engine", "tookMs", "results"],
+    "required": ["query", "engines", "tookMs", "results"],
     "additionalProperties": False,
 }
 
@@ -316,7 +318,6 @@ async def _run_tool_call(
                 session,
                 arguments["query"],
                 lang=arguments.get("lang"),
-                engine=arguments.get("engine"),
                 deadline=deadline,
             )
             return _text_result(format_search_markdown(response), format_search_json(response))
@@ -362,7 +363,7 @@ def _text_result(text: str, structured_content: dict[str, Any]) -> types.CallToo
 
 
 def _validate_search_arguments(arguments: dict[str, Any]) -> str | None:
-    reason = _describe_unknown_properties(arguments, ("query", "lang", "engine"))
+    reason = _describe_unknown_properties(arguments, ("query", "lang"))
     if reason is not None:
         return reason
     query = arguments.get("query")
@@ -372,8 +373,6 @@ def _validate_search_arguments(arguments: dict[str, Any]) -> str | None:
         return "query must not be blank"
     if "lang" in arguments and not isinstance(arguments["lang"], str):
         return "lang must be a string"
-    if "engine" in arguments and arguments["engine"] not in ENGINE_ORDER:
-        return f"engine must be one of {', '.join(ENGINE_ORDER)}"
     return None
 
 

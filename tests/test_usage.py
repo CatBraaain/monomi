@@ -7,7 +7,7 @@ from stealthweb import usage
 SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
 
 EXPECTED_FULL_USAGE = (
-    'usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]\n'
+    'usage: stealthweb search "<query>" [--lang <code>] [--json]\n'
     "       stealthweb fetch <url> [--json]\n"
     "       stealthweb login twitter\n"
     "       stealthweb display show\n"
@@ -38,10 +38,7 @@ def test_full_usage_matches_spec_markdown_block() -> None:
 
 
 def test_search_usage_matches_spec() -> None:
-    assert (
-        usage.SEARCH_USAGE
-        == 'usage: stealthweb search "<query>" [--lang <code>] [--engine <name>] [--json]'
-    )
+    assert usage.SEARCH_USAGE == 'usage: stealthweb search "<query>" [--lang <code>] [--json]'
 
 
 def test_fetch_usage_matches_spec() -> None:

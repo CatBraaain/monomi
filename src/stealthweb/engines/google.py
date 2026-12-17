@@ -32,9 +32,7 @@ GOOGLE_READY_SELECTORS: tuple[str, ...] = (
     "div[data-hveid][data-ved] a h3",
 )
 OPAQUE_LINK_REQUEST_TIMEOUT_MS = 15_000
-OPAQUE_LINK_RETRY_DELAY_SEC = 6.0
 
-_OPAQUE_LINK_REQUEST_ATTEMPTS = 2
 _REDIRECT_STATUS_MIN = 300
 _REDIRECT_STATUS_MAX = 400
 _GL_BY_LANG = {"en": "us", "zh": "cn", "pt": "br", "ja": "jp", "ko": "kr"}
@@ -94,46 +92,38 @@ def is_opaque_google_redirect(url: str) -> bool:
 async def resolve_google_result_urls(
     context: Any, results: list[SearchResult]
 ) -> ResultUrlResolution:
-    locations: list[str | None] = [None] * len(results)
-    warning: str | None = None
-    stopped = False
-    for index, item in enumerate(results):
-        if stopped or not is_opaque_google_redirect(item.url):
-            continue
-        try:
-            location = await _request_redirect_location(context, item.url)
-        except Exception as exc:  # noqa: BLE001
-            warning = str(exc)
-            break
-        if location is None:
-            stopped = True
-            continue
-        locations[index] = location
+    opaque_urls = dict.fromkeys(
+        result.url for result in results if is_opaque_google_redirect(result.url)
+    )
+    outcomes = await asyncio.gather(
+        *(_request_redirect_location(context, url) for url in opaque_urls), return_exceptions=True
+    )
+    locations = dict(zip(opaque_urls, outcomes, strict=True))
 
-    kept: list[SearchResult] = []
-    for item, location in zip(results, locations):
-        if not is_opaque_google_redirect(item.url):
-            kept.append(item)
+    resolved: list[SearchResult] = []
+    warning: str | None = None
+    for result in results:
+        if result.url not in locations:
+            resolved.append(result)
+            continue
+        location = locations[result.url]
+        if isinstance(location, Exception):
+            warning = warning or str(location).strip() or type(location).__name__
+        elif isinstance(location, BaseException):
+            raise location
         elif location is not None:
-            kept.append(replace(item, url=location))
-    return ResultUrlResolution(results=kept, warning=warning)
+            resolved.append(replace(result, url=location))
+    return ResultUrlResolution(results=resolved, warning=warning)
 
 
 async def _request_redirect_location(context: Any, url: str) -> str | None:
-    for attempt in range(_OPAQUE_LINK_REQUEST_ATTEMPTS):
-        try:
-            response = await context.request.get(
-                url, max_redirects=0, timeout=OPAQUE_LINK_REQUEST_TIMEOUT_MS
-            )
-        except (TimeoutError, OSError, PlaywrightError):
-            location = None
-        else:
-            location = _redirect_location(response)
-        if location is not None:
-            return location
-        if attempt + 1 < _OPAQUE_LINK_REQUEST_ATTEMPTS:
-            await asyncio.sleep(OPAQUE_LINK_RETRY_DELAY_SEC)
-    return None
+    try:
+        response = await context.request.get(
+            url, max_redirects=0, timeout=OPAQUE_LINK_REQUEST_TIMEOUT_MS
+        )
+    except (TimeoutError, OSError, PlaywrightError):
+        return None
+    return _redirect_location(response)
 
 
 def _redirect_location(response: Any) -> str | None:

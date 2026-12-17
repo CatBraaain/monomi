@@ -3,7 +3,6 @@ import pytest
 from stealthweb import usage
 from stealthweb.args import (
     DEFAULT_SERVE_PORT,
-    VALID_ENGINES,
     BrowseCommand,
     DisplayCommand,
     FetchCommand,
@@ -19,8 +18,7 @@ from stealthweb.args import (
 )
 
 
-def test_constants_match_spec() -> None:
-    assert VALID_ENGINES == ("google", "duckduckgo", "bing")
+def test_default_serve_port_matches_spec() -> None:
     assert DEFAULT_SERVE_PORT == 9379
 
 
@@ -39,19 +37,15 @@ def test_constants_match_spec() -> None:
             ["search", "--json", "q", "--lang", "--json"],
             SearchCommand(query="q", lang="--json", json_output=True),
         ),
-        (["search", "q", "--engine", "google"], SearchCommand(query="q", engine="google")),
-        (["search", "q", "--engine", "duckduckgo"], SearchCommand(query="q", engine="duckduckgo")),
-        (["search", "q", "--engine", "bing"], SearchCommand(query="q", engine="bing")),
         (["search", "q", "--json"], SearchCommand(query="q", json_output=True)),
         (["search", "--json", "q"], SearchCommand(query="q", json_output=True)),
-        (["search", "--engine", "google", "q"], SearchCommand(query="q", engine="google")),
         (
-            ["search", "--lang", "ja", "--engine", "bing", "--json", "q"],
-            SearchCommand(query="q", lang="ja", engine="bing", json_output=True),
+            ["search", "--lang", "ja", "--json", "q"],
+            SearchCommand(query="q", lang="ja", json_output=True),
         ),
         (
-            ["search", "q", "--json", "--lang", "fr", "--engine", "duckduckgo"],
-            SearchCommand(query="q", lang="fr", engine="duckduckgo", json_output=True),
+            ["search", "q", "--json", "--lang", "fr"],
+            SearchCommand(query="q", lang="fr", json_output=True),
         ),
         (["fetch", "https://example.com/"], FetchCommand(url="https://example.com/")),
         (["fetch", ""], FetchCommand(url="")),
@@ -113,8 +107,11 @@ def test_parse_args_accepts_valid_commands(argv: list[str], expected: ParsedComm
         (["search", "q", "--lang"], usage.SEARCH_USAGE),
         (["search", "--json", "q", "--json"], usage.SEARCH_USAGE),
         (["search", "q", "--lang", "en", "--lang", "ja"], usage.SEARCH_USAGE),
-        (["search", "q", "--engine", "duckduckgo", "--engine", "bing"], usage.SEARCH_USAGE),
         (["search", "q", "--engine"], usage.SEARCH_USAGE),
+        (["search", "q", "--engine", "google"], usage.SEARCH_USAGE),
+        (["search", "--engine", "duckduckgo", "q"], usage.SEARCH_USAGE),
+        (["search", "q", "--engine", "bing"], usage.SEARCH_USAGE),
+        (["search", "q", "--engine", "duckduckgo", "--engine", "bing"], usage.SEARCH_USAGE),
         (["search", "q", "--engine", "duck"], usage.SEARCH_USAGE),
         (["search", "q", "--engine", "foo"], usage.SEARCH_USAGE),
         (["search", "q", "--engine", "Google"], usage.SEARCH_USAGE),
