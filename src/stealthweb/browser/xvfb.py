@@ -257,12 +257,12 @@ def stop_pid(
 def _list_lock_file_displays() -> set[int]:
     displays: set[int] = set()
     try:
-        entries = list(_TMP_DIR.iterdir())
+        filenames = os.listdir(_TMP_DIR)
     except OSError:
         return displays
 
-    for entry in entries:
-        display_number = _parse_lock_filename(entry.name)
+    for filename in filenames:
+        display_number = _parse_lock_filename(filename)
         if display_number is not None:
             displays.add(display_number)
     return displays
