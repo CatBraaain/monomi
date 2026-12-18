@@ -1,4 +1,6 @@
 import asyncio
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +46,34 @@ class SpyBrowserSession(BrowserSession):
         return self._close_warnings
 
 
+def test_api_fetch_does_not_import_browser_dependencies() -> None:
+    code = """
+import sys
+from stealthweb import cli, fetch
+
+assert set(fetch.__all__) <= set(dir(fetch))
+url = "https://github.com/owner/repo"
+assert fetch.route_url(url).backends[0] == "github"
+assert "stealthweb.fetch.runner" not in sys.modules
+assert "httpx" not in sys.modules
+
+from stealthweb.fetch import BackendHandler, BackendOutcome, github
+
+async def fetch_github(route, session):
+    return BackendOutcome(body="Repository")
+
+assert "stealthweb.browser.session" not in sys.modules
+github.fetch_github = fetch_github
+assert cli.main(["fetch", url]) == 0
+loaded = {"trafilatura", "bs4", "playwright"} & sys.modules.keys()
+assert not loaded, loaded
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
 async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -54,7 +84,7 @@ async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_ba
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
 
     async def fake_reddit(route: RouteMatch, session: Any) -> BackendOutcome:
         assert session is None
@@ -87,7 +117,7 @@ async def test_execute_fetch_lazily_creates_and_closes_browser_session_for_camou
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
     seen_sessions: list[Any] = []
 
     async def fake_rss(_route: RouteMatch, session: Any) -> BackendOutcome:
@@ -248,7 +278,7 @@ async def test_execute_fetch_propagates_browser_launch_error_and_closes_owned_se
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
 
     async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise RssNotFeedError("not a feed")
@@ -515,7 +545,7 @@ async def test_execute_fetch_stops_before_next_backend_when_deadline_expires(
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr(runner_module, "BrowserSession", make_spy_session)
+    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
     camoufox_called = False
 
     async def slow_github(_route: RouteMatch, _session: Any) -> BackendOutcome:

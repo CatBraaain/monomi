@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import sys
 import time
@@ -6,19 +8,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal, Self
-
-from playwright._impl._errors import TargetClosedError
-from playwright.async_api import (
-    Browser,
-    BrowserContext,
-    Playwright,
-    async_playwright,
-)
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import (
-    TimeoutError as PlaywrightTimeoutError,
-)
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
@@ -28,6 +18,11 @@ from stealthweb.browser.camoufox import (
     resolve_display_mode,
 )
 from stealthweb.browser.xvfb import XvfbProcess, start_xvfb, stop_xvfb
+
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, BrowserContext, Playwright, PlaywrightContextManager
+
+    PAGE_OPERATION_ERRORS: tuple[type[Exception], ...]
 
 _XVFB_STARTUP_TIMEOUT_SEC = 10.0
 _BROWSER_CONNECT_TIMEOUT_SEC = 60.0
@@ -67,17 +62,35 @@ class BrowserDisconnectedError(Exception):
     pass
 
 
-PAGE_OPERATION_ERRORS = (
-    PlaywrightError,
-    TargetClosedError,
-    BrowserDisconnectedError,
-    TimeoutError,
-    OSError,
-    EOFError,
-    RuntimeError,
-    ValueError,
-    asyncio.InvalidStateError,
-)
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> tuple[type[Exception], ...]:
+        if name != "PAGE_OPERATION_ERRORS":
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        return _page_operation_errors()
+
+
+def _page_operation_errors() -> tuple[type[Exception], ...]:
+    from playwright._impl._errors import TargetClosedError
+    from playwright.async_api import Error as PlaywrightError
+
+    return (
+        PlaywrightError,
+        TargetClosedError,
+        BrowserDisconnectedError,
+        TimeoutError,
+        OSError,
+        EOFError,
+        RuntimeError,
+        ValueError,
+        asyncio.InvalidStateError,
+    )
+
+
+def async_playwright() -> PlaywrightContextManager:
+    from playwright.async_api import async_playwright as create_playwright
+
+    return create_playwright()
 
 
 def is_browser_disconnect_error(exc: BaseException) -> bool:
@@ -284,6 +297,8 @@ class SharedBrowserSession:
         return await runtime.close(disconnect_warnings="suppress")
 
     async def _connect(self) -> None:
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
         from stealthweb.serve import ensure_server_async
 
         self._runtime = BrowserRuntime()
@@ -398,7 +413,7 @@ async def close_context_safely(context: BrowserContext) -> None:
         )
         if cancelled is not None:
             raise cancelled
-    except PAGE_OPERATION_ERRORS as exc:
+    except _page_operation_errors() as exc:
         if not is_browser_disconnect_error(exc):
             _warn_cleanup([f"failed to close browser context: {_single_line(str(exc))}"])
 
@@ -424,6 +439,9 @@ def _warn_cleanup(warnings: list[str]) -> None:
 
 
 def _matches_disconnect_error(exc: BaseException) -> bool:
+    from playwright._impl._errors import TargetClosedError
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
     if isinstance(exc, BrowserDisconnectedError):
         return True
     if isinstance(exc, TargetClosedError) or type(exc).__name__ == "TargetClosedError":

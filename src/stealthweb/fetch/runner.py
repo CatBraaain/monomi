@@ -1,10 +1,11 @@
+from __future__ import annotations
+
 import importlib
 import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING
 
-from stealthweb.browser.session import BrowserClient, BrowserLaunchError, BrowserSession
-from stealthweb.fetch.camoufox_backend import CamoufoxOutcome, fetch_via_camoufox
 from stealthweb.fetch.format import extract_title_from_markdown
 from stealthweb.fetch.router import route_url, validate_fetch_url
 from stealthweb.fetch.types import (
@@ -21,7 +22,10 @@ from stealthweb.fetch.types import (
 )
 from stealthweb.signals import DeadlineExceededError, check_deadline, current_deadline
 
-BackendHandler = Callable[[RouteMatch, BrowserClient | None], Awaitable[BackendOutcome]]
+if TYPE_CHECKING:
+    from stealthweb.browser.session import BrowserClient, BrowserSession
+
+BackendHandler = Callable[[RouteMatch, "BrowserClient | None"], Awaitable[BackendOutcome]]
 
 _MS_PER_SEC = 1000.0
 _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
@@ -59,13 +63,15 @@ async def execute_fetch(
             check_deadline(deadline)
             handler = _resolve_backend_handler(backend, backend_overrides)
             if backend == "camoufox" and active_session is None:
+                from stealthweb.browser.session import BrowserSession
+
                 owned_session = BrowserSession()
                 active_session = owned_session
 
             attempt_started_at = time.monotonic()
             try:
                 outcome = await handler(route, active_session)
-            except (BrowserLaunchError, InvalidFetchUrlError, DeadlineExceededError):
+            except (InvalidFetchUrlError, DeadlineExceededError):
                 raise
             except RssNotFeedError:
                 fallbacks.append(
@@ -80,14 +86,21 @@ async def execute_fetch(
                     fallbacks.append(FetchFallback(backend=backend, error=stage_error))
                 last_failures.append(FetchFallback(backend=backend, error=exc.error))
                 continue
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
+                from stealthweb.browser.session import BrowserLaunchError
+
+                if isinstance(exc, BrowserLaunchError):
+                    raise
                 reason = format_error_reason(exc)
                 fallbacks.append(FetchFallback(backend=backend, error=reason))
                 last_failures.append(FetchFallback(backend=backend, error=reason))
                 continue
 
-            if isinstance(outcome, CamoufoxOutcome):
-                attempt_started_at = outcome.attempt_started_at
+            if backend == "camoufox":
+                from stealthweb.fetch.camoufox_backend import CamoufoxOutcome
+
+                if isinstance(outcome, CamoufoxOutcome):
+                    attempt_started_at = outcome.attempt_started_at
             took_ms = max(0, round((time.monotonic() - attempt_started_at) * _MS_PER_SEC))
             for stage_error in outcome.stage_failures:
                 fallbacks.append(FetchFallback(backend=backend, error=stage_error))
@@ -134,6 +147,8 @@ async def _camoufox_backend_handler(
     route: RouteMatch,
     session: BrowserClient | None,
 ) -> BackendOutcome:
+    from stealthweb.fetch.camoufox_backend import fetch_via_camoufox
+
     if session is None:
         raise RuntimeError("BrowserSession is required for camoufox backend")
     return await fetch_via_camoufox(session, route.input_url)

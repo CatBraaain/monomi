@@ -1,34 +1,38 @@
-from stealthweb.fetch.camoufox_backend import (
-    CHALLENGE_POLL_INTERVAL_SEC,
-    NETWORKIDLE_WAIT_SEC,
-    PAGE_LOAD_WAIT_SEC,
-    PAGE_OPEN_TIMEOUT_MS,
-    extract_html_markdown,
-    fetch_via_camoufox,
-)
-from stealthweb.fetch.format import (
-    extract_title_from_markdown,
-    format_camoufox_markdown,
-    format_fetch_json,
-)
-from stealthweb.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
-from stealthweb.fetch.runner import BackendHandler, execute_fetch
-from stealthweb.fetch.types import (
-    DEFAULT_USER_AGENT,
-    HTTP_REQUEST_TIMEOUT_SEC,
-    BackendFailedError,
-    BackendName,
-    BackendOutcome,
-    FetchFailedError,
-    FetchFallback,
-    FetchResponse,
-    HttpResponseData,
-    InvalidFetchUrlError,
-    RouteMatch,
-    RssNotFeedError,
-    fetch_http,
-    format_error_reason,
-)
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from stealthweb.fetch.camoufox_backend import (
+        CHALLENGE_POLL_INTERVAL_SEC,
+        NETWORKIDLE_WAIT_SEC,
+        PAGE_LOAD_WAIT_SEC,
+        PAGE_OPEN_TIMEOUT_MS,
+        extract_html_markdown,
+        fetch_via_camoufox,
+    )
+    from stealthweb.fetch.format import (
+        extract_title_from_markdown,
+        format_camoufox_markdown,
+        format_fetch_json,
+    )
+    from stealthweb.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
+    from stealthweb.fetch.runner import BackendHandler, execute_fetch
+    from stealthweb.fetch.types import (
+        DEFAULT_USER_AGENT,
+        HTTP_REQUEST_TIMEOUT_SEC,
+        BackendFailedError,
+        BackendName,
+        BackendOutcome,
+        FetchFailedError,
+        FetchFallback,
+        FetchResponse,
+        HttpResponseData,
+        InvalidFetchUrlError,
+        RouteMatch,
+        RssNotFeedError,
+        fetch_http,
+        format_error_reason,
+    )
 
 __all__ = [
     "CHALLENGE_POLL_INTERVAL_SEC",
@@ -60,3 +64,40 @@ __all__ = [
     "route_url",
     "validate_fetch_url",
 ]
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
+
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> Any:
+        if name not in __all__:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+        if name in {
+            "CHALLENGE_POLL_INTERVAL_SEC",
+            "NETWORKIDLE_WAIT_SEC",
+            "PAGE_LOAD_WAIT_SEC",
+            "PAGE_OPEN_TIMEOUT_MS",
+            "extract_html_markdown",
+            "fetch_via_camoufox",
+        }:
+            module = "camoufox_backend"
+        elif name in {
+            "extract_title_from_markdown",
+            "format_camoufox_markdown",
+            "format_fetch_json",
+        }:
+            module = "format"
+        elif name in {"X_FUNCTION_PAGES", "route_url", "validate_fetch_url"}:
+            module = "router"
+        elif name in {"BackendHandler", "execute_fetch"}:
+            module = "runner"
+        else:
+            module = "types"
+
+        value = getattr(import_module(f".{module}", __name__), name)
+        globals()[name] = value
+        return value

@@ -1,13 +1,16 @@
+from __future__ import annotations
+
 import asyncio
 import re
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Literal
-
-import httpx
+from typing import TYPE_CHECKING, Any, Literal
 
 from stealthweb.signals import check_deadline, current_deadline
+
+if TYPE_CHECKING:
+    import httpx
 
 BackendName = Literal[
     "reddit",
@@ -28,7 +31,6 @@ DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; stealthweb/0.1)"
 
 _HTTP_ERROR_STATUS_MIN = 400
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
-_NETWORK_ERRORS = (httpx.HTTPError, OSError, ValueError)
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,8 @@ async def _send_http_request(
     timeout_sec: float,
     client: httpx.AsyncClient | None,
 ) -> httpx.Response:
+    import httpx
+
     check_deadline(current_deadline.get())
     try:
         async with asyncio.timeout(timeout_sec):
@@ -161,7 +165,7 @@ async def _send_http_request(
                 )
     except (httpx.TimeoutException, TimeoutError) as exc:
         raise BackendFailedError("timeout") from exc
-    except _NETWORK_ERRORS as exc:
+    except (httpx.HTTPError, OSError, ValueError) as exc:
         raise BackendFailedError(format_error_reason(exc)) from exc
 
 
@@ -176,6 +180,8 @@ def _merge_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
 
 
 def _is_timeout_exception(exc: BaseException) -> bool:
+    import httpx
+
     return isinstance(exc, (TimeoutError, httpx.TimeoutException)) or (
         type(exc).__name__ == "TimeoutError"
     )
