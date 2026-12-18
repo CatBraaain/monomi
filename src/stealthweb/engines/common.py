@@ -106,7 +106,7 @@ class SearchHtml:
 
     @cached_property
     def soup(self) -> BeautifulSoup:
-        return BeautifulSoup(self.source, "html.parser")
+        return BeautifulSoup(self.source, "lxml")
 
 
 def as_search_html(html: str | SearchHtml) -> SearchHtml:
