@@ -91,6 +91,66 @@ def server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
     return fake
 
 
+@pytest.mark.parametrize("server_fails", [False, True])
+async def test_driver_starts_while_waiting_for_the_server(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, server_fails: bool
+) -> None:
+    driver_ready = asyncio.Event()
+    start = server.start
+
+    async def start_driver() -> Mock:
+        assert server.events == ["acquire", "ensure"]
+        driver = await start()
+        driver_ready.set()
+        return driver
+
+    async def ensure() -> str:
+        await asyncio.wait_for(driver_ready.wait(), 1)
+        server.connect.assert_not_awaited()
+        if server_fails:
+            raise serve.ServeError("startup failed")
+        return ENDPOINT
+
+    monkeypatch.setattr(server, "start", start_driver)
+    server.ensure.side_effect = ensure
+    server.connect.return_value = server.browser()
+    client = session.SharedBrowserSession()
+    try:
+        if server_fails:
+            with pytest.raises(session.BrowserLaunchError, match="startup failed"):
+                await client.ensure_started()
+            server.connect.assert_not_awaited()
+        else:
+            await client.ensure_started()
+            server.connect.assert_awaited_once_with(ENDPOINT)
+    finally:
+        await client.close()
+    assert server.events.count("stop driver") == 1
+    assert server.events[-2:] == ["stop driver", "release"]
+
+
+async def test_driver_failure_cancels_server_start_and_waits_for_cleanup(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def ensure() -> str:
+        try:
+            await asyncio.Event().wait()
+            return ENDPOINT
+        finally:
+            server.events.append("server cleanup")
+
+    server.ensure.side_effect = ensure
+    monkeypatch.setattr(server, "start", AsyncMock(side_effect=PlaywrightError("driver failed")))
+    client = session.SharedBrowserSession()
+    try:
+        with pytest.raises(session.BrowserLaunchError, match="driver failed"):
+            await asyncio.wait_for(client.ensure_started(), 1)
+    finally:
+        await client.close()
+    server.connect.assert_not_awaited()
+    assert server.events == ["acquire", "ensure", "server cleanup", "release"]
+
+
 def test_feed_fetch_skips_the_slot_and_server(server: FakeServer, capsys) -> None:
     server.rss.side_effect = None
     server.rss.return_value = BackendOutcome(body="Feed")
@@ -199,6 +259,7 @@ def test_search_keeps_other_results_when_reconnecting_fails(
         "disconnect",
         "stop driver",
         "ensure",
+        "stop driver",
         "release",
     ]
 
@@ -266,7 +327,8 @@ def test_failed_initial_server_start_stops_search_before_attempts(
     assert len(stderr.splitlines()) == 1
     assert "startup failed" in stderr
     assert "Search failed:" not in stderr
-    assert server.events == ["acquire", "ensure", "release"]
+    server.connect.assert_not_awaited()
+    assert server.events == ["acquire", "ensure", "stop driver", "release"]
 
 
 def test_failed_initial_connection_is_not_a_fetch_attempt(server: FakeServer, capsys) -> None:
@@ -279,6 +341,28 @@ def test_failed_initial_connection_is_not_a_fetch_attempt(server: FakeServer, ca
     assert ENDPOINT not in stderr
     assert "Fetch failed:" not in stderr
     assert server.events == ["acquire", "ensure", "stop driver", "release"]
+
+
+async def test_server_wait_does_not_consume_the_connection_timeout(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow_server() -> str:
+        await asyncio.sleep(0.03)
+        return ENDPOINT
+
+    async def connect(endpoint: str) -> Mock:
+        await asyncio.sleep(0)
+        return server.browser()
+
+    monkeypatch.setattr(session, "_BROWSER_CONNECT_TIMEOUT_SEC", 0.01)
+    server.ensure.side_effect = slow_server
+    server.connect.side_effect = connect
+    client = session.SharedBrowserSession()
+    try:
+        await client.ensure_started()
+        server.connect.assert_awaited_once_with(ENDPOINT)
+    finally:
+        await client.close()
 
 
 @pytest.mark.parametrize("stage", ["driver", "connect"])
@@ -315,6 +399,7 @@ def test_signal_releases_resources_in_order(stage: str, server: FakeServer, caps
     expected = ["acquire", "ensure"]
     if stage == "ensure":
         server.ensure.side_effect = interrupt
+        expected.append("stop driver")
     elif stage == "connect":
         server.connect.side_effect = interrupt
         expected.append("stop driver")

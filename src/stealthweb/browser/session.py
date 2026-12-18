@@ -301,23 +301,28 @@ class SharedBrowserSession:
 
         from stealthweb.serve import ensure_server_async
 
+        async def prepare_server() -> tuple[str, float]:
+            endpoint = await ensure_server_async()
+            deadline = asyncio.get_running_loop().time() + _BROWSER_CONNECT_TIMEOUT_SEC
+            return endpoint, deadline
+
         self._runtime = BrowserRuntime()
         endpoint = None
         try:
-            endpoint = await ensure_server_async()
-            deadline = asyncio.get_running_loop().time() + _BROWSER_CONNECT_TIMEOUT_SEC
-            starting = asyncio.wait_for(async_playwright().start(), _BROWSER_CONNECT_TIMEOUT_SEC)
-            playwright, cancelled = await finish_before_cancelling(starting)
-            self._runtime.playwright = playwright
-            if cancelled is not None:
-                raise cancelled
+            async with asyncio.TaskGroup() as group:
+                server = group.create_task(prepare_server())
+                driver = group.create_task(self._runtime.start_client_driver())
+
+            endpoint, deadline = server.result()
             async with asyncio.timeout_at(deadline):
-                self._runtime.browser = await playwright.firefox.connect(endpoint)
+                self._runtime.browser = await driver.result().firefox.connect(endpoint)
             if not self._runtime.browser.is_connected():
                 raise BrowserDisconnectedError("Shared browser disconnected during connection")
-        except (TimeoutError, PlaywrightTimeoutError) as exc:
-            raise BrowserConnectionError("timeout") from exc
         except Exception as exc:
+            if isinstance(exc, ExceptionGroup):
+                exc = exc.exceptions[0]
+            if isinstance(exc, (TimeoutError, PlaywrightTimeoutError)):
+                raise BrowserConnectionError("timeout") from exc
             message = _single_line(str(exc))
             if endpoint:
                 message = message.replace(endpoint, "<server>")
@@ -331,6 +336,14 @@ type BrowserClient = BrowserSession | SharedBrowserSession
 class BrowserRuntime:
     browser: Browser | None = None
     playwright: Playwright | None = None
+
+    async def start_client_driver(self) -> Playwright:
+        starting = asyncio.wait_for(async_playwright().start(), _BROWSER_CONNECT_TIMEOUT_SEC)
+        playwright, cancelled = await finish_before_cancelling(starting)
+        self.playwright = playwright
+        if cancelled is not None:
+            raise cancelled
+        return playwright
 
     async def launch(
         self,

@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, cast
 
@@ -12,6 +13,7 @@ from playwright._impl._errors import TargetClosedError
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from stealthweb import serve
 from stealthweb.browser import camoufox as camoufox_module
 from stealthweb.browser import session as session_module
 from stealthweb.browser.camoufox import CamoufoxError
@@ -144,6 +146,45 @@ def test_is_browser_disconnect_error_rejects_timeouts_and_unrelated_errors() -> 
 
     for error in non_disconnect_errors:
         assert is_browser_disconnect_error(error) is False, f"error: {error!r}"
+
+
+@pytest.mark.parametrize("driver_fails", [False, True])
+async def test_cancelled_shared_session_waits_for_both_startup_tasks(
+    monkeypatch: pytest.MonkeyPatch, driver_fails: bool
+) -> None:
+    driver = FakePlaywright(None)
+    server_cancelled = asyncio.Event()
+    server_cleaned_up = asyncio.Event()
+
+    async def ensure() -> str:
+        try:
+            await asyncio.Event().wait()
+            return "ws://localhost/test"
+        finally:
+            server_cancelled.set()
+            await asyncio.sleep(0.01)
+            server_cleaned_up.set()
+
+    class Starter:
+        async def start(self) -> FakePlaywright:
+            connecting.cancel()
+            await server_cancelled.wait()
+            if driver_fails:
+                raise PlaywrightError("late failure")
+            return driver
+
+    monkeypatch.setattr(serve, "browser_slot", nullcontext)
+    monkeypatch.setattr(serve, "ensure_server_async", ensure)
+    monkeypatch.setattr(session_module, "async_playwright", Starter)
+    client = session_module.SharedBrowserSession()
+    connecting = asyncio.create_task(client.ensure_started())
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(connecting, 1)
+    finally:
+        await client.close()
+    assert server_cleaned_up.is_set()
+    assert driver.stop_calls == (0 if driver_fails else 1)
 
 
 async def test_session_start_launches_xvfb_and_browser(
