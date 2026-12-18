@@ -46,7 +46,18 @@ def is_google_challenge(url: str, html: str | SearchHtml) -> bool:
 
 
 def is_google_challenge_html(html: str | SearchHtml) -> bool:
-    soup = as_search_html(html).soup
+    document = as_search_html(html)
+    lowered = document.source.lower()
+    # Numeric character references and &sol; can hide markers in attributes.
+    if (
+        _CAPTCHA_MARKER not in lowered
+        and _GOOGLE_SORRY_PATH_PREFIX not in lowered
+        and "&#" not in lowered
+        and "&sol;" not in lowered
+    ):
+        return False
+
+    soup = document.soup
     forms = soup.find_all("form")
     bodies = soup.find_all("body")
     return any(_is_captcha_form(form) for form in forms) or any(

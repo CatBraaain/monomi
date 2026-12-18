@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -84,11 +85,25 @@ def test_cloudflare_challenge_ignores_non_matching_html(html: str) -> None:
     assert not is_fetch_challenge(html)
 
 
-def test_google_captcha_fixture_is_detected() -> None:
-    html = _load_fixture("google-captcha")
+@pytest.mark.parametrize(
+    "path",
+    sorted(FIXTURES_DIR.glob("*.html")) + sorted(FIXTURES_DIR.with_name("google").glob("*.html")),
+    ids=lambda path: path.name,
+)
+def test_google_challenge_fixtures(path: Path) -> None:
+    html = path.read_text(encoding="utf-8")
+    expected = path.name == "google-captcha.html"
 
-    assert is_google_challenge_html(html)
-    assert is_google_challenge(NEUTRAL_URL, html)
+    assert is_google_challenge_html(html) is expected
+    assert is_google_challenge(NEUTRAL_URL, SearchHtml(html)) is expected
+
+
+def test_google_challenge_skips_parsing_without_markers() -> None:
+    html = '<body><form action="/search"></form></body>'
+    with patch("stealthweb.engines.common.BeautifulSoup") as parse:
+        assert not is_fetch_challenge(html)
+        assert not is_search_challenge("google", NEUTRAL_URL, SearchHtml(html))
+        parse.assert_not_called()
 
 
 def test_google_bootstrap_shell_is_not_detected() -> None:
@@ -131,6 +146,9 @@ def test_google_challenge_ignores_non_prefix_sorry_urls(url: str) -> None:
         '<form method="post" id="captcha-form" action="/index"></form>',
         '<FORM ID="CAPTCHA-FORM"></FORM>',
         '<form id="captcha&#45;form"></form>',
+        '<form id="cap&#116;cha-form"></form>',
+        '<form action="&sol;sorry&sol;index"></form>',
+        '<body onload="captch&#x61;()"></body>',
         '<form action="/sorry/index" method="post"></form>',
         '<FORM ACTION="https://www.google.com/SORRY/index" METHOD="POST"></FORM>',
         "<form action='/sorry/index'></form>",
