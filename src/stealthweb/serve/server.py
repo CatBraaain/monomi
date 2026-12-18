@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from stealthweb import login
 from stealthweb.args import DEFAULT_SERVE_PORT, ServeCommand, UsageError, parse_args
 from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
@@ -412,6 +411,8 @@ def _cleanup_serve_resources(*, port: int, resources: _ServeResources) -> list[s
             warnings.append(f"Could not confirm process exit: {', '.join(remaining)}.")
 
     if xvfb is not None:
+        from stealthweb import login
+
         if (
             published_contents is not None
             and resources.xvfb_started_at
