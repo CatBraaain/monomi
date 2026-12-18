@@ -6,7 +6,8 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING
 
-from stealthweb.fetch.format import extract_title_from_markdown
+from stealthweb.fetch.format import extract_title_from_markdown, format_error_reason
+from stealthweb.fetch.http import fetch_http_scope
 from stealthweb.fetch.router import route_url, validate_fetch_url
 from stealthweb.fetch.types import (
     BackendFailedError,
@@ -18,7 +19,6 @@ from stealthweb.fetch.types import (
     InvalidFetchUrlError,
     RouteMatch,
     RssNotFeedError,
-    format_error_reason,
 )
 from stealthweb.signals import DeadlineExceededError, check_deadline, current_deadline
 
@@ -42,6 +42,7 @@ _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
 }
 
 
+@fetch_http_scope()
 async def execute_fetch(
     url: str,
     *,

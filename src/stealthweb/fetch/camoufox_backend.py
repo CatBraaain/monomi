@@ -18,8 +18,8 @@ from stealthweb.browser.session import (
     is_browser_disconnect_error,
 )
 from stealthweb.detect import is_fetch_challenge
-from stealthweb.fetch.format import format_camoufox_markdown
-from stealthweb.fetch.types import BackendFailedError, BackendOutcome, format_error_reason
+from stealthweb.fetch.format import format_camoufox_markdown, format_error_reason
+from stealthweb.fetch.types import BackendFailedError, BackendOutcome
 from stealthweb.signals import DeadlineExceededError, check_deadline, current_deadline
 
 PAGE_OPEN_TIMEOUT_MS = int(PAGE_OPEN_TIMEOUT_SEC * 1000)

@@ -10,14 +10,9 @@ from urllib.parse import quote
 import httpx
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
-from stealthweb.fetch.types import (
-    HTTP_REQUEST_TIMEOUT_SEC,
-    BackendFailedError,
-    BackendOutcome,
-    RouteMatch,
-    fetch_http,
-    format_error_reason,
-)
+from stealthweb.fetch.format import format_error_reason
+from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, fetch_http
+from stealthweb.fetch.types import BackendFailedError, BackendOutcome, RouteMatch
 
 if TYPE_CHECKING:
     from stealthweb.browser.session import BrowserSession

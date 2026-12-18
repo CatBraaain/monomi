@@ -14,9 +14,10 @@ from stealthweb import signals as signals_module
 from stealthweb.browser.session import BrowserLaunchError, BrowserSession
 from stealthweb.fetch import camoufox_backend
 from stealthweb.fetch import runner as runner_module
+from stealthweb.fetch.format import format_error_reason
+from stealthweb.fetch.http import DEFAULT_USER_AGENT, fetch_http
 from stealthweb.fetch.runner import execute_fetch
 from stealthweb.fetch.types import (
-    DEFAULT_USER_AGENT,
     BackendFailedError,
     BackendName,
     BackendOutcome,
@@ -25,8 +26,6 @@ from stealthweb.fetch.types import (
     InvalidFetchUrlError,
     RouteMatch,
     RssNotFeedError,
-    fetch_http,
-    format_error_reason,
 )
 from stealthweb.signals import DeadlineExceededError, current_deadline
 
@@ -72,6 +71,51 @@ assert not loaded, loaded
         [sys.executable, "-c", code], check=False, capture_output=True, text=True
     )
     assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("question_status", [200, 503])
+async def test_execute_fetch_reuses_one_client_per_fetch_without_sharing_cookies(
+    monkeypatch: pytest.MonkeyPatch, question_status: int
+) -> None:
+    clients: list[httpx.AsyncClient] = []
+    requests: list[httpx.Request] = []
+    client_class = httpx.AsyncClient
+    question_path = "/2.3/questions/12345"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == question_path:
+            return httpx.Response(
+                question_status,
+                json={"items": [{"body": "Question"}]},
+                headers={"Set-Cookie": "session=private; Path=/"},
+            )
+        if request.url.path.endswith("/answers"):
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(502)
+
+    def make_client() -> httpx.AsyncClient:
+        client = client_class(transport=httpx.MockTransport(handler))
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    url = "https://stackoverflow.com/questions/12345"
+    for attempt in (1, 2):
+        if question_status == 200:
+            response = await execute_fetch(url)
+            assert response.fallbacks == []
+            expected_paths = [question_path, f"{question_path}/answers"]
+        else:
+            with pytest.raises(FetchFailedError) as failure:
+                await execute_fetch(url)
+            assert failure.value.failures == [FetchFallback("stackoverflow", "http 502")]
+            expected_paths = [question_path, "/feeds/question/12345"]
+
+        assert [request.url.path for request in requests] == expected_paths * attempt
+        assert all("cookie" not in request.headers for request in requests)
+        assert len(clients) == attempt
+        assert clients[-1].is_closed
 
 
 async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_backend(

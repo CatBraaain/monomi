@@ -13,13 +13,13 @@ if TYPE_CHECKING:
     from stealthweb.fetch.format import (
         extract_title_from_markdown,
         format_camoufox_markdown,
+        format_error_reason,
         format_fetch_json,
     )
+    from stealthweb.fetch.http import DEFAULT_USER_AGENT, HTTP_REQUEST_TIMEOUT_SEC, fetch_http
     from stealthweb.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
     from stealthweb.fetch.runner import BackendHandler, execute_fetch
     from stealthweb.fetch.types import (
-        DEFAULT_USER_AGENT,
-        HTTP_REQUEST_TIMEOUT_SEC,
         BackendFailedError,
         BackendName,
         BackendOutcome,
@@ -30,8 +30,6 @@ if TYPE_CHECKING:
         InvalidFetchUrlError,
         RouteMatch,
         RssNotFeedError,
-        fetch_http,
-        format_error_reason,
     )
 
 __all__ = [
@@ -88,9 +86,12 @@ if not TYPE_CHECKING:
         elif name in {
             "extract_title_from_markdown",
             "format_camoufox_markdown",
+            "format_error_reason",
             "format_fetch_json",
         }:
             module = "format"
+        elif name in {"DEFAULT_USER_AGENT", "HTTP_REQUEST_TIMEOUT_SEC", "fetch_http"}:
+            module = "http"
         elif name in {"X_FUNCTION_PAGES", "route_url", "validate_fetch_url"}:
             module = "router"
         elif name in {"BackendHandler", "execute_fetch"}:

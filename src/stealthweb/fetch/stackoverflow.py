@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, fetch_http
 from stealthweb.fetch.markup import (
     clean_single_line,
     element_text,
@@ -15,13 +16,7 @@ from stealthweb.fetch.markup import (
     html_fragment_to_markdown,
     xml_local_name,
 )
-from stealthweb.fetch.types import (
-    HTTP_REQUEST_TIMEOUT_SEC,
-    BackendFailedError,
-    BackendOutcome,
-    RouteMatch,
-    fetch_http,
-)
+from stealthweb.fetch.types import BackendFailedError, BackendOutcome, RouteMatch
 
 if TYPE_CHECKING:
     from stealthweb.browser.session import BrowserSession

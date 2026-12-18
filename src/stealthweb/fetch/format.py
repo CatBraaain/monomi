@@ -38,6 +38,13 @@ def format_camoufox_markdown(url: str, body: str, title: str | None) -> str:
     return "\n\n".join(block for block in blocks if block)
 
 
+def format_error_reason(exc: BaseException) -> str:
+    if _is_timeout_exception(exc):
+        return "timeout"
+    message = _single_line(str(exc)).strip() or type(exc).__name__
+    return f"error: {message}"
+
+
 def format_fetch_json(response: FetchResponse) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "url": response.url,
@@ -61,6 +68,14 @@ def _first_non_empty_match(pattern: re.Pattern[str], text: str) -> str | None:
         if extracted:
             return extracted
     return None
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    import httpx
+
+    return isinstance(exc, (TimeoutError, httpx.TimeoutException)) or (
+        type(exc).__name__ == "TimeoutError"
+    )
 
 
 def _single_line(text: str) -> str:

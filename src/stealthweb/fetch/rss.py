@@ -8,13 +8,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
-from stealthweb.fetch.types import (
-    HTTP_REQUEST_TIMEOUT_SEC,
-    BackendOutcome,
-    RouteMatch,
-    RssNotFeedError,
-    fetch_http,
-)
+from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, fetch_http
+from stealthweb.fetch.types import BackendOutcome, RouteMatch, RssNotFeedError
 
 if TYPE_CHECKING:
     from stealthweb.browser.session import BrowserSession
