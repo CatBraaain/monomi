@@ -134,13 +134,13 @@ def test_is_camoufox_installed_uses_env_var_without_touching_pkgman(
     existing_binary.write_bytes(b"binary")
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", str(existing_binary))
 
-    def fail_if_called(*_args: Any, **_kwargs: Any) -> Path:
-        raise AssertionError("An explicit path must not use the package pin")
+    def fail_if_called(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("An explicit path must not use the package pin or start an install")
 
     monkeypatch.setattr(pkgman.PINS, "load_pin", fail_if_called)
 
     assert is_camoufox_installed() is True
-    assert ensure_camoufox_installed() == str(existing_binary)
+    assert ensure_camoufox_installed(on_install=fail_if_called) == str(existing_binary)
 
 
 def test_is_camoufox_installed_returns_false_for_missing_env_var_target(
@@ -150,6 +150,8 @@ def test_is_camoufox_installed_returns_false_for_missing_env_var_target(
     monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", str(tmp_path / "missing"))
 
     assert is_camoufox_installed() is False
+    with pytest.raises(CamoufoxError, match="CAMOUFOX_EXECUTABLE_PATH"):
+        ensure_camoufox_installed(on_install=lambda: pytest.fail("Unexpected install notice"))
 
 
 def test_installed_paired_binary_needs_no_download(isolated_install_dir: Path) -> None:
@@ -157,7 +159,10 @@ def test_installed_paired_binary_needs_no_download(isolated_install_dir: Path) -
     binary = isolated_install_dir / "camoucat-bin"
     binary.touch()
     assert is_camoufox_installed() is True
-    assert ensure_camoufox_installed() == os.path.realpath(binary)
+    resolved = ensure_camoufox_installed(
+        on_install=lambda: pytest.fail("Unexpected install notice")
+    )
+    assert resolved == os.path.realpath(binary)
 
 
 def test_incomplete_managed_install_is_not_reported_as_ready(
@@ -258,10 +263,14 @@ def test_second_process_waits_for_camoufox_installation(
     ready, probed = ctx.Event(), ctx.Event()
     second = ctx.Process(target=_check_in_second_process, args=(second_dir, check, ready, probed))
 
-    def install() -> None:
-        install_dir.mkdir()
+    def on_install() -> None:
         second.start()
         assert ready.wait(15)
+        assert not probed.wait(0.3), "The second process probed before the download"
+
+    def install() -> None:
+        assert ready.is_set()
+        install_dir.mkdir()
         assert not probed.wait(0.3), "The second process probed a partial installation"
         binary.touch()
 
@@ -274,7 +283,7 @@ def test_second_process_waits_for_camoufox_installation(
     monkeypatch.setattr(pkgman, "selected_launch_path", probe)
     _mock_download(monkeypatch, install)
     try:
-        assert ensure_camoufox_installed() == os.path.realpath(binary)
+        assert ensure_camoufox_installed(on_install=on_install) == os.path.realpath(binary)
         second.join(15)
         assert second.exitcode == 0
         assert probed.is_set()

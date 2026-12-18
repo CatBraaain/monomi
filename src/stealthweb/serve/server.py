@@ -1,4 +1,5 @@
 import errno
+import math
 import os
 import socket
 import sys
@@ -65,8 +66,16 @@ class ServeError(Exception):
     pass
 
 
+class StartupFiles:
+    def __init__(self, error: Path) -> None:
+        self.error = error
+        self.checking = Path(f"{error}.checking")
+        self.installing = Path(f"{error}.installing")
+
+
 @dataclass
 class _ServeResources:
+    startup_files: StartupFiles | None = None
     xvfb: XvfbProcess | None = None
     xvfb_started_at: str | None = None
     server_handle: PlaywrightServerHandle | None = None
@@ -98,7 +107,11 @@ def run_serve(
 
     stop_event = threading.Event()
     stop_requested: list[int] = []
-    resources = _ServeResources(state_path=state_path, launch_id=launch_id)
+    resources = _ServeResources(
+        state_path=state_path,
+        launch_id=launch_id,
+        startup_files=StartupFiles(startup_error_file) if startup_error_file else None,
+    )
 
     def handle_signal(signum: int) -> None:
         if not stop_requested:
@@ -216,7 +229,7 @@ def _run_serve_lifecycle(
     if stop_event.is_set():
         return 0
 
-    executable_path = ensure_camoufox_installed()
+    executable_path = _ensure_serve_browser(resources.startup_files, stop_event)
     if stop_event.is_set():
         return 0
 
@@ -315,6 +328,24 @@ def _run_serve_lifecycle(
     if wait_outcome == "stopped" or stop_event.is_set():
         return 0
     raise ServeError(_BROWSER_EXITED_MESSAGE)
+
+
+def _ensure_serve_browser(files: StartupFiles | None, stop_event: threading.Event) -> str | None:
+    if files is None:
+        return ensure_camoufox_installed()
+
+    def notify_install() -> None:
+        if stop_event.is_set() or files.error.exists():
+            raise PlaywrightLaunchInterruptedError("Server startup interrupted.")
+        files.installing.touch()
+
+    files.checking.touch()
+    try:
+        return run_launch_step(
+            lambda: ensure_camoufox_installed(on_install=notify_install), math.inf, stop_event
+        )
+    finally:
+        files.checking.unlink(missing_ok=True)
 
 
 @contextmanager

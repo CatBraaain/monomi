@@ -4,7 +4,7 @@ import contextlib
 import os
 import sys
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -50,12 +50,12 @@ def is_camoufox_installed() -> bool:
     return _resolve_managed_executable(install_if_missing=False) is not None
 
 
-def ensure_camoufox_installed() -> str | None:
+def ensure_camoufox_installed(*, on_install: Callable[[], None] | None = None) -> str | None:
     configured_path = _get_configured_executable_path()
     if configured_path is not None:
         return resolve_executable_path()
 
-    return _resolve_managed_executable(install_if_missing=True)
+    return _resolve_managed_executable(install_if_missing=True, on_install=on_install)
 
 
 def prepare_camoufox_launch() -> str | None:
@@ -70,7 +70,9 @@ def add_setup_hint(message: str, *, platform: str | None = None) -> str:
     return message
 
 
-def _resolve_managed_executable(*, install_if_missing: bool) -> str | None:
+def _resolve_managed_executable(
+    *, install_if_missing: bool, on_install: Callable[[], None] | None = None
+) -> str | None:
     from camoucat import pkgman
 
     with _installation_lock(), _redirect_stdout_to_stderr():
@@ -84,6 +86,8 @@ def _resolve_managed_executable(*, install_if_missing: bool) -> str | None:
         specifier = f"{pin.repo_name}/{pin.spec}"
         binary = _installed_binary(specifier)
         if binary is None and install_if_missing:
+            if on_install is not None:
+                on_install()
             _install_camoucat(pin)
             binary = _installed_binary(specifier)
             if binary is None:

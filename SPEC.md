@@ -29,6 +29,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 | --- | --- |
 | 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthweb` で実行できる。wheel と sdist の両方に `LICENSE` を同梱する |
 | CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。stealthweb 自身のヘルプの表示には読み込まない |
+| バックグラウンドの server の起動 | Camoucat 本体の導入状況は子プロセスの server だけが確認し、導入が必要なら開始前に親プロセスへ通知する。親プロセスは `camoucat` を import しない |
 | 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、利用者による server の事前起動を必要としない |
 | ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
 | Linux の共有ライブラリ | 不足の検出には、Camoucat 本体の導入先の `camoucat-bin` と `libxul.so` を `ldd` に渡し、`not found` になる共有ライブラリを不足とする。導入には Python パッケージ `playwright==1.62.0` の `install-deps firefox`（同パッケージが Firefox のために導入する package の一覧）を使う。package 名の対応表は持たない |
@@ -555,7 +556,7 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 起動 | バックグラウンドの server を起動する前に、Camoucat 本体が導入済みかを確認する（確認方法は実装に委ねる）。`stealthweb serve`（`--port` をそのまま渡す）をバックグラウンドで起動する |
+| 新たに server を起動する必要がある | 起動 | `stealthweb serve`（`--port` をそのまま渡す）をバックグラウンドで起動する |
 | Camoucat 本体が導入済みである | 起動 | 状態ファイルができるか、バックグラウンドの server が終了するか、「タイムアウト」の上限に達するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
 | Camoucat 本体が未導入である | 起動 | `Log: <ログファイルの path>` と、導入に数分を要することを stderr へ出す。上限を設けずに、状態ファイルができるかバックグラウンドの server が終了するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、終了コード 0 で終わる |
 | 状態ファイルがあり、記録されたプロセスが stealthweb の `serve` として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |

@@ -43,6 +43,7 @@ from stealthweb.serve.server import (
     SERVE_LAUNCH_ID_ENV,
     SERVE_LOG_FILE_ENV,
     SERVE_STARTUP_ERROR_FILE_ENV,
+    StartupFiles,
     check_port_available,
     run_serve,
 )
@@ -199,7 +200,9 @@ def _patch_foreground_happy_deps(
     )
     monkeypatch.setattr(server_module, "resolve_node_executable", lambda: "/usr/bin/node")
     monkeypatch.setattr(server_module, "check_port_available", lambda _port: None)
-    monkeypatch.setattr(server_module, "ensure_camoufox_installed", lambda: "/fake/camoufox-bin")
+    monkeypatch.setattr(
+        server_module, "ensure_camoufox_installed", lambda **kw: "/fake/camoufox-bin"
+    )
     monkeypatch.setattr(
         server_module,
         "resolve_display_mode",
@@ -674,14 +677,37 @@ def test_run_serve_preserves_state_file_and_warns_when_cleanup_cannot_confirm_st
     assert "Xvfb" in err_stream.getvalue()
 
 
+def test_cold_start_does_not_import_camoucat_in_parent(tmp_path: Path) -> None:
+    script = """
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+from stealthweb.serve.commands import run_serve_start
+
+os.environ.pop("CAMOUFOX_EXECUTABLE_PATH", None)
+with (
+    patch("stealthweb.paths.get_state_dir", return_value=Path(sys.argv[1])),
+    patch("stealthweb.serve.commands._spawn_background_server", side_effect=OSError("spawn")) as spawn,
+):
+    assert run_serve_start() == 1
+    spawn.assert_called_once()
+if "camoucat" in sys.modules:
+    sys.exit("Unexpected import: camoucat")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], check=False, capture_output=True, text=True
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
 async def test_automatic_start_returns_endpoint_and_only_reports_install_progress(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: False)
     monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
 
-    def spawn(**kwargs: Any) -> FakeBackgroundPopen:
+    def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+        StartupFiles(startup_error_path).installing.touch()
         _write_sample_state(state_path)
         return FakeBackgroundPopen(pid=9000)
 
@@ -744,7 +770,6 @@ async def test_reconnect_waits_for_crashed_server_cleanup_before_starting_once(
     )
     monkeypatch.setattr(commands_module, "is_same_process_alive", is_alive)
     monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda _: [])
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
     async with browser_slot():
         assert await ensure_server_async() == state.ws_endpoint
@@ -791,41 +816,41 @@ async def test_cancelling_crash_cleanup_wait_releases_startup_lock(
         assert read_serve_state(9379, state_path) == state
 
 
-async def test_cancelling_installation_probe_releases_startup_lock_without_spawning(
+async def test_cancelling_installation_probe_stops_child_and_releases_startup_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
-    probing, release = threading.Event(), threading.Event()
+    probing = threading.Event()
+    child = FakeBackgroundPopen(on_poll=lambda _: probing.set())
 
-    def probe() -> bool:
-        probing.set()
-        release.wait(timeout=5)
-        return True
+    def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+        StartupFiles(startup_error_path).checking.touch()
+        return child
 
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", probe)
-    monkeypatch.setattr(
-        commands_module, "_spawn_background_server", lambda **kw: pytest.fail("spawn")
-    )
-    try:
-        start = asyncio.create_task(ensure_server_async())
-        assert await asyncio.to_thread(probing.wait, 5)
-        start.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(start, timeout=2)
-        with commands_module.open_startup_lock(state_path) as lock:
-            assert commands_module.try_lock(lock)
-    finally:
-        release.set()
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    start = asyncio.create_task(ensure_server_async())
+    assert await asyncio.to_thread(probing.wait, 5)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(start, timeout=2)
+    assert child.terminated
+    assert not list(state_path.parent.glob(".serve-startup-*"))
+    with commands_module.open_startup_lock(state_path) as lock:
+        assert commands_module.try_lock(lock)
 
 
 async def test_cancelled_start_stops_its_child_before_releasing_startup_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: False)
     started, blocked = threading.Event(), threading.Event()
     child = FakeBackgroundPopen(on_poll=lambda _: started.set())
-    monkeypatch.setattr(commands_module, "_spawn_background_server", lambda **kwargs: child)
+
+    def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+        StartupFiles(startup_error_path).installing.touch()
+        return child
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
     try_lock = commands_module.try_lock
 
     def observe_lock(handle: Any) -> bool:
@@ -858,7 +883,6 @@ async def test_aborted_launch_does_not_wait_for_slots_held_by_its_own_start_and_
 ) -> None:
     state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(server_module, "managed_signals", lambda **kwargs: nullcontext())
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(slots_module, "time", SimpleNamespace(sleep=lambda _: pytest.fail("wait")))
     started, terminate = threading.Event(), threading.Event()
 
@@ -899,7 +923,6 @@ def test_concurrent_start_checks_state_after_first_start_finishes(
 ) -> None:
     state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(commands_module, "managed_signals", lambda **kwargs: nullcontext())
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
     polling, waiting = threading.Event(), threading.Event()
     children: list[FakeBackgroundPopen] = []
@@ -1000,7 +1023,6 @@ def test_run_serve_start_cleans_stale_state_and_starts_new_server(
         "cleanup_recorded_processes",
         lambda recorded: (cleaned_records.append(recorded), [])[1],
     )
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     spawn_calls: list[dict[str, Any]] = []
 
@@ -1073,46 +1095,35 @@ def test_run_serve_start_waits_without_timeout_and_prints_notice_when_camoufox_n
     tmp_path: Path,
 ) -> None:
     state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: False)
+    clock = [0.0]
+    monkeypatch.setattr(
+        commands_module, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None)
+    )
+    out_stream, err_stream = io.StringIO(), io.StringIO()
 
-    observed_deadlines: list[float | None] = []
-    real_wait = commands_module._wait_for_background_ready
+    def fake_spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+        files = StartupFiles(startup_error_path)
+        files.checking.touch()
 
-    def spy_wait(**kwargs: Any) -> Any:
-        observed_deadlines.append(kwargs["deadline"])
-        return real_wait(**kwargs)
-
-    monkeypatch.setattr(commands_module, "_wait_for_background_ready", spy_wait)
-
-    def fake_spawn(**_kwargs: Any) -> subprocess.Popen[bytes]:
         def publish_later(poll_count: int) -> None:
-            if poll_count == 2:
-                write_serve_state(
-                    ServeState(
-                        pid=9001,
-                        ws_endpoint="ws://127.0.0.1:9379/camoufox",
-                        playwright_server_pid=9002,
-                        browser_pid=9003,
-                    ),
-                    9379,
-                    state_path,
-                )
+            if poll_count == 1:
+                clock[0] += 300
+                assert not err_stream.getvalue()
+            elif poll_count == 2:
+                files.installing.touch()
+            elif poll_count == 3:
+                assert "several minutes" in err_stream.getvalue()
+                files.checking.unlink()
+                clock[0] += 300
+                _write_sample_state(state_path)
 
-        return cast("subprocess.Popen[bytes]", FakeBackgroundPopen(pid=9001, on_poll=publish_later))
+        return FakeBackgroundPopen(pid=9000, on_poll=publish_later)
 
     monkeypatch.setattr(commands_module, "_spawn_background_server", fake_spawn)
-
-    out_stream = io.StringIO()
-    err_stream = io.StringIO()
-    exit_code = run_serve_start(
-        port=9379,
-        stdout=out_stream,
-        stderr=err_stream,
-        ready_timeout_sec=0.001,
-    )
+    exit_code = run_serve_start(stdout=out_stream, stderr=err_stream, ready_timeout_sec=0.001)
 
     assert exit_code == 0
-    assert observed_deadlines == [None]
+    assert not list(state_path.parent.glob(".serve-startup-*"))
     assert out_stream.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
     err_lines = err_stream.getvalue().splitlines()
     assert err_lines[0] == f"Log: {log_path}"
@@ -1120,12 +1131,115 @@ def test_run_serve_start_waits_without_timeout_and_prints_notice_when_camoufox_n
     assert len(err_lines) == 2
 
 
+def test_start_reports_install_before_immediate_download_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=False)
+
+    def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+        files = StartupFiles(startup_error_path)
+        monkeypatch.setenv(SERVE_STARTUP_ERROR_FILE_ENV, str(startup_error_path))
+
+        def fail_install(*, on_install: Callable[[], None]) -> None:
+            assert files.checking.exists()
+            on_install()
+            assert files.installing.exists() and not files.error.exists()
+            raise server_module.CamoufoxError("Download failed.")
+
+        def exit_on_poll(count: int) -> None:
+            if count == 1:
+                assert run_serve(log_file=log_path, stderr=io.StringIO()) == 1
+
+        monkeypatch.setattr(server_module, "ensure_camoufox_installed", fail_install)
+        return FakeBackgroundPopen(on_poll=exit_on_poll, poll_results=[1])
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    out, err = io.StringIO(), io.StringIO()
+    assert run_serve_start(stdout=out, stderr=err) == 1
+    assert not out.getvalue()
+    log, notice, error = err.getvalue().splitlines()
+    assert log == f"Log: {log_path}"
+    assert "several minutes" in notice
+    assert error == "Download failed."
+    assert not list(state_path.parent.glob(".serve-startup-*"))
+
+
+def test_background_child_exits_on_signal_during_installation_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    _patch_foreground_happy_deps(monkeypatch, use_xvfb=False)
+    files = StartupFiles(tmp_path / "startup.error")
+    monkeypatch.setenv(SERVE_STARTUP_ERROR_FILE_ENV, str(files.error))
+    release, finished = threading.Event(), threading.Event()
+
+    def blocked_check(*, on_install: Callable[[], None]) -> None:
+        try:
+            signal.raise_signal(signal.SIGTERM)
+            release.wait(5)
+            on_install()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(server_module, "ensure_camoufox_installed", blocked_check)
+    try:
+        assert run_serve(log_file=log_path) == 0
+        assert not finished.is_set()
+    finally:
+        release.set()
+        assert finished.wait(2)
+
+    assert not files.checking.exists()
+    assert not files.installing.exists()
+    assert not files.error.exists()
+
+
+@pytest.mark.parametrize("launch_seconds", [89, 90])
+def test_start_excludes_installation_check_from_installed_ready_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launch_seconds: int
+) -> None:
+    state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda rec: [])
+    clock = [0.0]
+    monkeypatch.setattr(
+        commands_module, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None)
+    )
+
+    def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
+        files = StartupFiles(startup_error_path)
+        files.checking.touch()
+
+        def finish_check(count: int) -> None:
+            if count == 1:
+                clock[0] += 300
+            elif count == 2:
+                files.checking.unlink()
+            elif count == 3:
+                clock[0] += launch_seconds
+                _write_sample_state(state_path)
+
+        return FakeBackgroundPopen(pid=9000, on_poll=finish_check)
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    out, err = io.StringIO(), io.StringIO()
+    result = run_serve_start(stdout=out, stderr=err)
+    if launch_seconds == 89:
+        assert result == 0
+        assert out.getvalue() == "ws://127.0.0.1:9379/camoufox\n"
+        assert err.getvalue() == f"Log: {log_path}\n"
+    else:
+        assert result == 1
+        assert err.getvalue() == "Timed out waiting for background server after 90s.\n"
+        assert not out.getvalue()
+    assert not list(state_path.parent.glob(".serve-startup-*"))
+
+
 def test_run_serve_start_stops_child_and_errors_on_installed_timeout(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     fake_child = FakeBackgroundPopen(pid=9100)
     monkeypatch.setattr(
@@ -1155,7 +1269,6 @@ def test_run_serve_start_reports_startup_error_file_when_background_exits(
     tmp_path: Path,
 ) -> None:
     _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     def fake_spawn(*, startup_error_path: Path, **_kwargs: Any) -> subprocess.Popen[bytes]:
         startup_error_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1178,7 +1291,6 @@ async def test_automatic_start_preserves_browser_launch_timeout(
 ) -> None:
     _, log_path = _configure_serve_paths(monkeypatch, tmp_path)
     _patch_foreground_happy_deps(monkeypatch, use_xvfb=False)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(server_module, "managed_signals", lambda **kwargs: nullcontext())
 
     def timeout(**kwargs: Any) -> None:
@@ -1204,7 +1316,6 @@ def test_start_does_not_report_old_or_new_log_warnings_as_startup_errors(
     _state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text("old-error-from-previous-run\n", encoding="utf-8")
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     monkeypatch.setattr(
         commands_module,
@@ -1244,7 +1355,6 @@ def test_only_same_port_waits_and_signal_does_not_stop_first_server(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signum: int, expected_code: int
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
     child = FakeBackgroundPopen(pid=9000)
     spawned = []
@@ -1282,7 +1392,6 @@ def test_run_serve_start_stops_child_and_returns_signal_exit_code_when_interrupt
     expected_code: int,
 ) -> None:
     _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     fake_child = FakeBackgroundPopen(pid=9300)
     monkeypatch.setattr(
@@ -1330,7 +1439,6 @@ def test_interrupted_start_warns_when_cleanup_is_unconfirmed(
         exit_on_terminate=failure not in ("launcher", "forced"),
         exit_on_kill=failure == "forced",
     )
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     def fail_inspection(*args: Any) -> None:
         raise ServeStateError("state unavailable")
@@ -1812,7 +1920,6 @@ def test_run_serve_start_errors_when_spawning_background_process_fails(
     tmp_path: Path,
 ) -> None:
     _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     def fail_spawn(**_kwargs: Any) -> Any:
         raise OSError("cannot execute python")
@@ -2027,7 +2134,6 @@ def test_stale_state_does_not_signal_unknown_owner(
     monkeypatch.setattr(
         commands_module, "_send_signal_to_pid", lambda *args: pytest.fail("wrong owner")
     )
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     spawned = []
 
     def spawn(**kwargs):
@@ -2057,7 +2163,6 @@ def test_start_rejects_state_published_at_ninety_second_deadline(
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
     clock = [0.0]
     child = FakeBackgroundPopen(pid=9000)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda rec: [])
     monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
 
@@ -2571,7 +2676,6 @@ def test_run_serve_start_recognizes_ready_when_windows_launcher_pid_differs_from
     tmp_path: Path,
 ) -> None:
     state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
 
     captured_launch_ids: list[str | None] = []
 
@@ -2638,7 +2742,6 @@ def test_run_serve_start_timeout_stops_launcher_body_children_and_removes_state_
     stopped_bodies: list[int] = []
     cleaned_states: list[ServeState] = []
 
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(
         commands_module, "is_stealthweb_serve_process", lambda state, _p: state.pid == 8500
@@ -2694,7 +2797,6 @@ def test_run_serve_start_timeout_preserves_state_when_body_fails_to_stop(
     clock = [0.0]
     launcher = FakeBackgroundPopen(pid=8400)
 
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda state, _p: True)
     monkeypatch.setattr(commands_module, "_stop_serve_process", lambda **_kwargs: False)
@@ -2733,7 +2835,6 @@ def test_run_serve_start_exit_failure_cleans_body_children_and_removes_state_whe
     stopped_bodies: list[int] = []
     cleaned_states: list[ServeState] = []
 
-    monkeypatch.setattr(commands_module, "is_camoufox_installed", lambda: True)
     monkeypatch.setattr(
         commands_module, "is_stealthweb_serve_process", lambda state, _p: state.pid == 8500
     )

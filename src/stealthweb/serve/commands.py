@@ -1,5 +1,4 @@
 import asyncio
-import math
 import os
 import signal
 import subprocess
@@ -13,15 +12,15 @@ from pathlib import Path
 from typing import Literal, TextIO
 
 from stealthweb.args import DEFAULT_SERVE_PORT, ServeCommand
-from stealthweb.browser.camoufox import CamoufoxError, is_camoufox_installed
 from stealthweb.paths import get_serve_log_path, get_serve_state_path
-from stealthweb.serve.playwright_node import PlaywrightLaunchInterruptedError, run_launch_step
+from stealthweb.serve.playwright_node import PlaywrightLaunchInterruptedError
 from stealthweb.serve.server import (
     SERVE_LAUNCH_ID_ENV,
     SERVE_LOG_FILE_ENV,
     SERVE_STARTUP_ERROR_FILE_ENV,
     STARTUP_TIMEOUT_PREFIX,
     ServeError,
+    StartupFiles,
     run_serve,
 )
 from stealthweb.serve.slots import client_slot, idle_browser, is_closing
@@ -182,6 +181,15 @@ def _ensure_server(
 
     state_path = get_serve_state_path(port)
     log_path = get_serve_log_path(port)
+    install_notified = False
+
+    def report_install() -> None:
+        nonlocal install_notified
+        if stdout is not None:
+            print(f"Log: {log_path}", file=stderr, flush=True)
+        print(_CAMOUFOX_INSTALL_NOTICE, file=stderr, flush=True)
+        install_notified = True
+
     with ExitStack() as stack:
         try:
             lock = stack.enter_context(open_startup_lock(state_path))
@@ -202,25 +210,22 @@ def _ensure_server(
                 check_cleanup_wait=check_cancelled if verify_children else None,
             )
             check_cancelled()
-            needs_install = False
             if endpoint is None:
-                needs_install = not run_launch_step(is_camoufox_installed, math.inf, cancelled)
-                check_cancelled()
                 endpoint = _start_background_server(
                     port=port,
                     state_path=state_path,
                     log_path=log_path,
-                    ready_timeout_sec=None if needs_install else ready_timeout_sec,
-                    log_stream=stderr if stdout is not None else None,
+                    ready_timeout_sec=ready_timeout_sec,
+                    on_install=report_install,
                     check_cancelled=check_cancelled,
                     stderr=stderr,
                 )
-        except (ServeStateError, CamoufoxError) as exc:
+        except ServeStateError as exc:
             raise ServeError(_single_line(str(exc))) from exc
 
         if stdout is not None:
             print(endpoint, file=stdout, flush=True)
-            if not needs_install:
+            if not install_notified:
                 print(f"Log: {log_path}", file=stderr, flush=True)
         return endpoint
 
@@ -230,29 +235,25 @@ def _start_background_server(
     port: int,
     state_path: Path,
     log_path: Path,
-    ready_timeout_sec: float | None,
-    log_stream: TextIO | None,
+    ready_timeout_sec: float,
+    on_install: Callable[[], None],
     check_cancelled: Callable[[], None],
     stderr: TextIO,
 ) -> str:
-    startup_error_path = _build_startup_error_path(state_path)
+    files = StartupFiles(_build_startup_error_path(state_path))
     launch_id = uuid.uuid4().hex
-    deadline = time.monotonic() + ready_timeout_sec if ready_timeout_sec is not None else None
+    deadline = time.monotonic() + ready_timeout_sec
     try:
         child = _spawn_background_server(
             port=port,
             log_path=log_path,
-            startup_error_path=startup_error_path,
+            startup_error_path=files.error,
             launch_id=launch_id,
         )
     except OSError as exc:
         raise ServeError(f"Failed to start background server: {exc}") from exc
 
     try:
-        if ready_timeout_sec is None:
-            if log_stream is not None:
-                print(f"Log: {log_path}", file=log_stream, flush=True)
-            print(_CAMOUFOX_INSTALL_NOTICE, file=stderr, flush=True)
         return _wait_for_background_ready(
             child=child,
             port=port,
@@ -261,18 +262,20 @@ def _start_background_server(
             ready_timeout_sec=ready_timeout_sec,
             check_cancelled=check_cancelled,
             launch_id=launch_id,
-            startup_error_path=startup_error_path,
+            files=files,
+            on_install=on_install,
         )
     except BaseException:
         with suppress(OSError):
-            startup_error_path.touch()
+            files.error.touch()
         _stop_background_child(
             child, port=port, state_path=state_path, launch_id=launch_id, stderr=stderr
         )
         raise
     finally:
-        with suppress(OSError):
-            startup_error_path.unlink(missing_ok=True)
+        for path in (files.error, files.checking, files.installing):
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
 
 
 def run_serve_stop(
@@ -423,14 +426,33 @@ def _wait_for_background_ready(
     port: int,
     state_path: Path,
     deadline: float | None,
-    ready_timeout_sec: float | None,
+    ready_timeout_sec: float,
     check_cancelled: Callable[[], None],
     launch_id: str,
-    startup_error_path: Path,
+    files: StartupFiles,
+    on_install: Callable[[], None],
 ) -> str:
+    checking_since: float | None = None
+
     def check_interruption() -> None:
+        nonlocal deadline, checking_since
         check_cancelled()
-        if deadline is not None and time.monotonic() >= deadline:
+        if deadline is None:
+            return
+        checking = files.checking.exists()
+        if files.installing.exists():
+            deadline = None
+            on_install()
+            return
+        now = time.monotonic()
+        if checking:
+            if checking_since is None:
+                checking_since = now
+            return
+        if checking_since is not None:
+            deadline += now - checking_since
+            checking_since = None
+        if now >= deadline:
             raise TimeoutError(
                 f"Timed out waiting for background server after {ready_timeout_sec:g}s."
             )
@@ -441,14 +463,14 @@ def _wait_for_background_ready(
         exited = child.poll() is not None
         check_interruption()
         if exited:
-            raise _read_background_startup_error(startup_error_path)
+            raise _read_background_startup_error(files.error)
         if isinstance(inspection, ValidState) and _state_matches_background_child(
             inspection.state, child, launch_id
         ):
             return inspection.state.ws_endpoint
 
         wait_sec = SERVE_POLL_INTERVAL_SEC
-        if deadline is not None:
+        if deadline is not None and checking_since is None:
             wait_sec = min(wait_sec, max(0.0, deadline - time.monotonic()))
         time.sleep(wait_sec)
 
