@@ -9,7 +9,6 @@ from stealthweb.args import (
     DisplayCommand,
     FetchCommand,
     HelpCommand,
-    LoginTwitterCommand,
     McpCommand,
     ParsedCommand,
     SearchCommand,
@@ -21,6 +20,8 @@ from stealthweb.args import (
 from stealthweb.usage import FULL_USAGE
 
 if TYPE_CHECKING:
+    from playwright.async_api import StorageStateCookie
+
     from stealthweb.browser.session import SharedBrowserSession
     from stealthweb.fetch.types import FetchResponse
     from stealthweb.search import SearchResponse
@@ -74,12 +75,8 @@ def _dispatch(command: ParsedCommand) -> int:
     match command:
         case SearchCommand(json_output=json_output, query=query, lang=lang):
             return asyncio.run(_run_search(query, lang, json_output))
-        case FetchCommand(json_output=json_output, url=url):
-            return asyncio.run(_run_fetch(url, json_output))
-        case LoginTwitterCommand():
-            from stealthweb.login import run_login_twitter
-
-            return asyncio.run(run_login_twitter())
+        case FetchCommand():
+            return asyncio.run(_run_fetch(command))
         case McpCommand():
             from stealthweb.mcp_server import run_mcp_server
 
@@ -107,22 +104,22 @@ async def _run_search(query: str, lang: str | None, json_output: bool) -> int:
     return _EXIT_OK
 
 
-async def _run_fetch(url: str, json_output: bool) -> int:
-    from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
+async def _run_fetch(command: FetchCommand) -> int:
     from stealthweb.fetch.format import format_fetch_json
     from stealthweb.fetch.types import FetchFailedError, InvalidFetchUrlError
     from stealthweb.signals import SignalInterrupted, run_with_signal_handling
 
-    session = SharedBrowserSession()
     try:
-        response = await run_with_signal_handling(_fetch_then_close(session, url))
+        response = await run_with_signal_handling(_fetch_with_cookies(command))
     except SignalInterrupted as interrupted:
         return interrupted.exit_code
-    except (FetchFailedError, InvalidFetchUrlError, BrowserLaunchError) as exc:
+    except (FetchFailedError, InvalidFetchUrlError) as exc:
         _write_error(sys.stderr, str(exc))
         return _EXIT_FAILURE
+    if response is None:
+        return _EXIT_FAILURE
 
-    if json_output:
+    if command.json_output:
         _write_output(json.dumps(format_fetch_json(response), ensure_ascii=False))
     else:
         _write_output(response.body)
@@ -142,11 +139,53 @@ async def _search_then_close(
         await _close_session(session)
 
 
-async def _fetch_then_close(session: SharedBrowserSession, url: str) -> FetchResponse:
+async def _fetch_with_cookies(command: FetchCommand) -> FetchResponse | None:
+    from contextlib import nullcontext
+
+    from stealthweb.browser.session import (
+        BrowserLaunchError,
+        SharedBrowserSession,
+        protect_cookie_values,
+        redact_browser_secrets,
+        without_playwright_debug,
+    )
+    from stealthweb.fetch.router import validate_fetch_url
+    from stealthweb.fetch.types import FetchFailedError, InvalidFetchUrlError
+
+    cookies = None
+    if command.cookie_file is not None:
+        from stealthweb.fetch.cookies import load_cookies
+
+        cookies = load_cookies(command.cookie_file, validate_fetch_url(command.url))
+
+    with protect_cookie_values(cookies):
+        try:
+            with without_playwright_debug() if cookies is not None else nullcontext():
+                return await _fetch_then_close(SharedBrowserSession(), command, cookies)
+        except (FetchFailedError, InvalidFetchUrlError):
+            raise
+        except BrowserLaunchError as exc:
+            _write_error(sys.stderr, redact_browser_secrets(str(exc)))
+        except Exception as exc:
+            message = redact_browser_secrets(str(exc))
+            if message == str(exc):
+                raise
+            _write_error(sys.stderr, f"error: {message}")
+    return None
+
+
+async def _fetch_then_close(
+    session: SharedBrowserSession, command: FetchCommand, cookies: list[StorageStateCookie] | None
+) -> FetchResponse:
     from stealthweb.fetch.runner import execute_fetch
 
     try:
-        return await execute_fetch(url, session=session)
+        return await execute_fetch(
+            command.url,
+            session=session,
+            no_adapters=command.no_adapters,
+            cookies=cookies,
+        )
     finally:
         await _close_session(session)
 
@@ -163,9 +202,11 @@ async def _close_session(session: SharedBrowserSession) -> None:
 
 
 async def _close_and_report(session: SharedBrowserSession) -> None:
+    from stealthweb.browser.session import redact_browser_secrets
+
     warnings = await session.close()
     for warning in warnings:
-        _write_error(sys.stderr, f"Warning: {warning}")
+        _write_error(sys.stderr, f"Warning: {redact_browser_secrets(warning)}")
 
 
 def _configure_stdio_utf8() -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import signal
 import sys
 import textwrap
@@ -17,6 +18,7 @@ from urllib.parse import urlsplit
 import pytest
 from mcp import types
 from playwright._impl._errors import TargetClosedError
+from playwright.async_api import StorageStateCookie
 
 from stealthweb import mcp_server as mcp_server_module
 from stealthweb import search as search_module
@@ -115,7 +117,11 @@ EXPECTED_SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
 
 EXPECTED_FETCH_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"url": {"type": "string"}},
+    "properties": {
+        "url": {"type": "string"},
+        "noAdapters": {"type": "boolean", "default": False},
+        "cookies": {"type": "string"},
+    },
     "required": ["url"],
     "additionalProperties": False,
 }
@@ -496,6 +502,8 @@ class _FakeFetch:
         url: str,
         *,
         session: SharedBrowserSession | None = None,
+        no_adapters: bool = False,
+        cookies: list[StorageStateCookie] | None = None,
         deadline: float | None = None,
     ) -> FetchResponse:
         self.urls.append(url)
@@ -742,6 +750,198 @@ async def test_fetch_returns_cli_json_as_structured_content_and_markdown_body_as
     assert fake_fetch.urls == ["https://example.test/article"]
 
 
+def _fetch_session() -> AsyncMock:
+    session = AsyncMock()
+    session.close.return_value = []
+    page = session.new_context.return_value.new_page.return_value
+    page.url = ARTICLE_URL
+    page.goto.return_value = Mock(status=200)
+    page.content.return_value = (Path(__file__).parent / "fixtures/flow/article.html").read_text()
+    return session
+
+
+@pytest.mark.parametrize("directory_setting", [None, "", "custom"])
+async def test_fetch_uses_only_the_named_cookie_file_for_this_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, directory_setting: str | None
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    directory = tmp_path / "stealthweb" / "cookies"
+    if directory_setting is None:
+        monkeypatch.delenv("STEALTHWEB_COOKIES_DIR", raising=False)
+    elif directory_setting == "":
+        monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", "")
+    else:
+        directory = tmp_path / directory_setting
+        monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+    directory.mkdir(parents=True)
+    cookie = {"domain": "example.test", "path": "/", "name": "session", "value": "private-token"}
+    state = {"cookies": [cookie, {**cookie, "domain": "other.test"}]}
+    (directory / "state").write_text(json.dumps(state), encoding="utf-8")
+    first, second = _fetch_session(), _fetch_session()
+    rss = AsyncMock(return_value=BackendOutcome(body="Feed"))
+    _install_execute_fetch_overrides(monkeypatch, {"rss": rss})
+    runtime = McpToolRuntime(session_factory=Mock(side_effect=[first, second, _SpySession()]))
+    async with _McpTestClient(runtime) as client:
+        response = await client.call_tool(
+            "fetch", {"url": f"  {ARTICLE_URL}  ", "cookies": "state", "noAdapters": False}
+        )
+        direct = await client.call_tool("fetch", {"url": ARTICLE_URL, "noAdapters": True})
+        rss.assert_not_awaited()
+        normal = await client.call_tool("fetch", {"url": ARTICLE_URL, "noAdapters": False})
+
+    for result in (response, direct):
+        assert _assert_success(result)["structuredContent"]["backend"] == "camoufox+trafilatura"
+    context = first.new_context.return_value
+    context.add_cookies.assert_awaited_once_with([{**cookie, "expires": -1}])
+    assert context.mock_calls[0][0] == "add_cookies"
+    assert context.new_page.return_value.goto.await_args.args == (ARTICLE_URL,)
+    context.close.assert_awaited_once()
+    second.new_context.return_value.add_cookies.assert_not_awaited()
+    assert _assert_success(normal)["structuredContent"]["backend"] == "RSS"
+
+
+async def test_invalid_cookie_files_never_start_a_browser_or_end_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = tmp_path / "configured"
+    default = tmp_path / "stealthweb" / "cookies"
+    default.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+    valid = '{"cookies": []}'
+    (default / "state").write_text(valid)
+    outside = tmp_path / "outside"
+    outside.write_text(valid)
+    session = _fetch_session()
+    runtime = McpToolRuntime(session_factory=lambda: session)
+    async with _McpTestClient(runtime) as client:
+
+        async def reject(filename: str) -> None:
+            response = await client.call_tool("fetch", {"url": ARTICLE_URL, "cookies": filename})
+            assert "cookies" in _tool_error_text(response), filename
+            assert "private-token" not in str(response)
+            session.ensure_started.assert_not_awaited()
+            session.new_context.assert_not_awaited()
+
+        await reject("state")
+        directory.mkdir()
+        await reject("state")
+        (directory / "sub").mkdir()
+        (directory / "sub" / "state").write_text(valid)
+        for name in (
+            "",
+            ".",
+            "..",
+            "sub",
+            "sub/state",
+            r"sub\state",
+            "../outside",
+            str(outside),
+            r"C:\state",
+            "C:state",
+            "state\0",
+        ):
+            await reject(name)
+        for content in (b"\xffprivate-token", b"{private-token", b"bad\tprivate-token"):
+            (directory / "state").write_bytes(content)
+            await reject("state")
+        (directory / "state").write_text(valid)
+        response = await client.call_tool("fetch", {"url": ARTICLE_URL, "cookies": "state"})
+        assert _assert_success(response)["structuredContent"]["backend"] == "camoufox+trafilatura"
+    captured = capsys.readouterr()
+    assert "private-token" not in captured.err + captured.out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Requires POSIX file operations")
+async def test_cookie_files_cannot_escape_through_links_or_block_on_a_pipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory = tmp_path / "configured"
+    directory.mkdir()
+    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+    outside = tmp_path / "outside"
+    outside.write_text('{"cookies": []}')
+    (directory / "link").symlink_to(outside)
+    (directory / "hardlink").hardlink_to(outside)
+    os.mkfifo(directory / "fifo")
+    session = _SpySession()
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        for filename in ("link", "hardlink", "fifo"):
+            response = await client.call_tool("fetch", {"url": ARTICLE_URL, "cookies": filename})
+            assert "cookies" in _tool_error_text(response)
+    assert session.ensure_started_calls == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Requires renaming an open file")
+async def test_fetch_reads_the_verified_cookie_file_even_if_the_name_is_replaced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory = tmp_path / "configured"
+    directory.mkdir()
+    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+    path = directory / "state"
+    path.write_text("example.test\tFALSE\t/\tTRUE\t0\tsid\toriginal\n")
+    outside = tmp_path / "outside"
+    outside.write_text("example.test\tFALSE\t/\tTRUE\t0\tsid\treplacement\n")
+    original = path.stat()
+    fstat = os.fstat
+
+    def replace_after_stat(fd: int) -> os.stat_result:
+        opened = fstat(fd)
+        if os.path.samestat(opened, original) and not path.is_symlink():
+            path.rename(directory / "previous")
+            path.symlink_to(outside)
+        return opened
+
+    monkeypatch.setattr(os, "fstat", replace_after_stat)
+    session = _fetch_session()
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("fetch", {"url": ARTICLE_URL, "cookies": "state"})
+    _assert_success(response)
+    assert path.is_symlink()
+    applied = session.new_context.return_value.add_cookies.await_args.args[0]
+    assert [cookie["value"] for cookie in applied] == ["original"]
+
+
+async def test_concurrent_cookie_fetches_keep_playwright_debug_off_until_shutdown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    debug = {"DEBUGP": "1", "DEBUG": "pw:*", "DEBUG_FILE": str(tmp_path / "protocol.log")}
+    for key, value in debug.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(tmp_path))
+    (tmp_path / "session").write_text("example.test\tFALSE\t/\tTRUE\t0\tsid\tprivate-token\n")
+    first, second = _fetch_session(), _fetch_session()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def wait_to_apply(cookies: list[StorageStateCookie]) -> None:
+        assert cookies[0]["value"] == "private-token"
+        assert debug.keys().isdisjoint(os.environ)
+        started.set()
+        await release.wait()
+        assert debug.keys().isdisjoint(os.environ)
+        raise RuntimeError("bad cookie: private-token")
+
+    first.new_context.return_value.add_cookies.side_effect = wait_to_apply
+    first.new_context.return_value.close.side_effect = RuntimeError("context failed: private-token")
+    first.close.return_value = ["session failed: private-token"]
+    runtime = McpToolRuntime(session_factory=Mock(side_effect=[first, second]))
+    arguments = {"url": ARTICLE_URL, "cookies": "session"}
+    async with _McpTestClient(runtime) as client:
+        pending = client.send_tool_call("fetch", arguments)
+        await asyncio.wait_for(started.wait(), RESPONSE_TIMEOUT_SEC)
+        _assert_success(await client.call_tool("fetch", arguments))
+        assert debug.keys().isdisjoint(os.environ)
+        release.set()
+        error = _tool_error_text(await client.stdout.wait_for_response(pending))
+    assert error == "Fetch failed: camoufox: error: could not apply cookies"
+    captured = capsys.readouterr()
+    assert "private-token" not in captured.out + captured.err
+    assert "context failed" in captured.err
+    assert "session failed" in captured.err
+    assert {key: os.environ[key] for key in debug} == debug
+
+
 async def test_fetch_omits_title_when_the_page_has_none(monkeypatch: pytest.MonkeyPatch) -> None:
     untitled = FetchResponse(
         url="https://example.test/article",
@@ -874,6 +1074,11 @@ async def test_invalid_search_arguments_return_tool_error_without_starting_brows
         pytest.param({"url": "example.test"}, "url", id="scheme-missing"),
         pytest.param({}, "url", id="url-missing"),
         pytest.param({"url": 7}, "url", id="url-not-string"),
+        pytest.param({"url": ARTICLE_URL, "noAdapters": 1}, "noAdapters", id="integer-flag"),
+        pytest.param({"url": ARTICLE_URL, "noAdapters": "true"}, "noAdapters", id="string-flag"),
+        pytest.param({"url": ARTICLE_URL, "noAdapters": None}, "noAdapters", id="null-flag"),
+        pytest.param({"url": ARTICLE_URL, "cookies": None}, "cookies", id="null-cookies"),
+        pytest.param({"url": ARTICLE_URL, "cookies": []}, "cookies", id="cookie-array"),
         pytest.param({"url": "https://example.test", "depth": 2}, "depth", id="unknown-property"),
     ],
 )
@@ -1348,6 +1553,8 @@ def _install_execute_fetch_overrides(
         url: str,
         *,
         session: SharedBrowserSession | None = None,
+        no_adapters: bool = False,
+        cookies: list[StorageStateCookie] | None = None,
         backend_overrides: Mapping[BackendName, BackendHandler] | None = None,
         deadline: float | None = None,
     ) -> FetchResponse:
@@ -1355,6 +1562,8 @@ def _install_execute_fetch_overrides(
         return await real_execute_fetch(
             url,
             session=session,
+            no_adapters=no_adapters,
+            cookies=cookies,
             backend_overrides=merged_overrides,
             deadline=deadline,
         )

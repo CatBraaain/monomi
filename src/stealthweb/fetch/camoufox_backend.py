@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import trafilatura
+from playwright.async_api import BrowserContext, StorageStateCookie
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb.browser.camoufox import PAGE_OPEN_TIMEOUT_SEC
@@ -13,9 +14,12 @@ from stealthweb.browser.session import (
     PAGE_OPERATION_ERRORS,
     BrowserClient,
     BrowserConnectionError,
+    BrowserDisconnectedError,
     BrowserLaunchError,
     close_context_safely,
     is_browser_disconnect_error,
+    protect_cookie_values,
+    redact_browser_secrets,
 )
 from stealthweb.detect import is_fetch_challenge
 from stealthweb.fetch.format import format_camoufox_markdown, format_error_reason
@@ -29,6 +33,7 @@ CHALLENGE_POLL_INTERVAL_SEC = 0.25
 
 _MS_PER_SEC = 1000.0
 _MAX_ATTEMPTS = 2
+_FIREFOX_MAX_COOKIE_AGE_SECONDS = 400 * 24 * 60 * 60
 _HTTP_ERROR_MIN = 400
 _HTTP_ERROR_MAX = 599
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
@@ -96,6 +101,7 @@ async def fetch_via_camoufox(
     session: BrowserClient | Any,
     url: str,
     *,
+    cookies: list[StorageStateCookie] | None = None,
     challenge_checker: Callable[[str], bool] | None = None,
     extractor: Callable[[str, str], tuple[str | None, str | None]] | None = None,
 ) -> BackendOutcome:
@@ -113,9 +119,9 @@ async def fetch_via_camoufox(
                 await session.ensure_started()
 
             attempt_started_at = time.monotonic()
-            outcome = await _run_camoufox_attempt(session, url, checker, extract_fn)
+            outcome = await _run_camoufox_attempt(session, url, cookies, checker, extract_fn)
         except BrowserConnectionError as exc:
-            reason = str(exc)
+            reason = redact_browser_secrets(str(exc))
             raise BackendFailedError(reason, stage_failures=(*stage_failures, reason)) from exc
 
         if outcome.kind == "success":
@@ -126,11 +132,15 @@ async def fetch_via_camoufox(
                 stage_failures=tuple(stage_failures),
             )
 
-        stage_failures.append(outcome.reason)
+        reason = outcome.reason
+        if cookies and reason.startswith("error: "):
+            with protect_cookie_values(cookies):
+                reason = "error: " + redact_browser_secrets(reason.removeprefix("error: "))
+        stage_failures.append(reason)
         needs_restart = outcome.disconnected
         is_last_attempt = attempt_index + 1 >= _MAX_ATTEMPTS
         if not outcome.retryable or is_last_attempt:
-            raise BackendFailedError(outcome.reason, stage_failures=tuple(stage_failures))
+            raise BackendFailedError(reason, stage_failures=tuple(stage_failures))
 
     raise BackendFailedError(
         "error: camoufox exhausted attempts", stage_failures=tuple(stage_failures)
@@ -140,6 +150,7 @@ async def fetch_via_camoufox(
 async def _run_camoufox_attempt(
     session: BrowserClient | Any,
     url: str,
+    cookies: list[StorageStateCookie] | None,
     challenge_checker: Callable[[str], bool],
     extractor: Callable[[str, str], tuple[str | None, str | None]],
 ) -> _AttemptOutcome:
@@ -149,6 +160,8 @@ async def _run_camoufox_attempt(
             open_deadline = asyncio.get_running_loop().time() + PAGE_OPEN_TIMEOUT_MS / _MS_PER_SEC
             async with asyncio.timeout_at(open_deadline):
                 context = await session.new_context()
+                if cookies:
+                    await _apply_cookies(context, cookies)
                 page = await context.new_page()
                 response = await page.goto(
                     url,
@@ -170,6 +183,23 @@ async def _run_camoufox_attempt(
     finally:
         if context is not None:
             await close_context_safely(context)
+
+
+async def _apply_cookies(context: BrowserContext, cookies: list[StorageStateCookie]) -> None:
+    latest_expiry = int(time.time()) + _FIREFOX_MAX_COOKIE_AGE_SECONDS
+    try:
+        await context.add_cookies(
+            [
+                {**cookie, "expires": min(cookie.get("expires", -1), latest_expiry)}
+                for cookie in cookies
+            ]
+        )
+    except Exception as exc:  # noqa: BLE001
+        if _is_timeout_error(exc):
+            raise TimeoutError from None
+        if is_browser_disconnect_error(exc):
+            raise BrowserDisconnectedError("disconnected while applying cookies") from None
+        raise BackendFailedError("error: could not apply cookies") from None
 
 
 async def _wait_and_extract(

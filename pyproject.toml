@@ -15,7 +15,6 @@ dependencies = [
     "playwright==1.62.0",
     "trafilatura",
     "yt-dlp[default]",
-    "twifork",
     "mcp>=2,<3",
     "anyio",
     "beautifulsoup4",

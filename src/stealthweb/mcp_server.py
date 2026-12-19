@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import os
 import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Protocol, Self, TextIO
 
@@ -21,12 +23,17 @@ from stealthweb.browser.session import (
     BrowserLaunchError,
     SharedBrowserSession,
     finish_before_cancelling,
+    protect_cookie_values,
+    redact_browser_secrets,
+    without_playwright_debug,
 )
 from stealthweb.engines.registry import ENGINE_ORDER
+from stealthweb.fetch.cookies import load_cookies_from_directory
 from stealthweb.fetch.format import BACKEND_DISPLAY_NAMES, format_fetch_json
 from stealthweb.fetch.router import validate_fetch_url
 from stealthweb.fetch.runner import execute_fetch
 from stealthweb.fetch.types import FetchFailedError, InvalidFetchUrlError
+from stealthweb.paths import get_state_dir
 from stealthweb.search import (
     SearchFailedError,
     execute_search,
@@ -102,7 +109,11 @@ SEARCH_OUTPUT_SCHEMA: dict[str, Any] = {
 
 FETCH_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"url": {"type": "string"}},
+    "properties": {
+        "url": {"type": "string"},
+        "noAdapters": {"type": "boolean", "default": False},
+        "cookies": {"type": "string"},
+    },
     "required": ["url"],
     "additionalProperties": False,
 }
@@ -150,7 +161,8 @@ async def _serve_over_stdio(
     server = create_mcp_server(runtime)
     async with stdio_server(stdin=stdin, stdout=stdout) as (read_stream, write_stream):
         checked_stream = _RejectingInvalidMessagesStream(source=read_stream, sink=write_stream)
-        await server.run(checked_stream, write_stream, server.create_initialization_options())
+        with without_playwright_debug():
+            await server.run(checked_stream, write_stream, server.create_initialization_options())
 
 
 # `mcp` does not guarantee underscore-prefixed names like `_stream_protocols` across minor releases.
@@ -288,31 +300,57 @@ class McpToolRuntime:
     async def _run_tool_call(
         self, name: str, arguments: dict[str, Any], deadline: float
     ) -> types.CallToolResult:
+        cookies = None
+        if "cookies" in arguments:
+            configured = os.environ.get("STEALTHWEB_COOKIES_DIR")
+            try:
+                directory = Path(configured) if configured else get_state_dir() / "cookies"
+                cookies = await asyncio.to_thread(
+                    load_cookies_from_directory,
+                    directory,
+                    arguments["cookies"],
+                    arguments["url"].strip(),
+                )
+            except (OSError, ValueError, RuntimeError):
+                return _tool_error(
+                    "Invalid arguments for fetch: cookies must name a readable Playwright storage "
+                    "state or Netscape cookies.txt file in the cookies directory"
+                )
+
         session = self._session_factory()
-        try:
-            if name == SEARCH_TOOL_NAME:
-                response = await execute_search(
-                    session,
-                    arguments["query"],
-                    lang=arguments.get("lang"),
+        with protect_cookie_values(cookies):
+            try:
+                if name == SEARCH_TOOL_NAME:
+                    response = await execute_search(
+                        session,
+                        arguments["query"],
+                        lang=arguments.get("lang"),
+                        deadline=deadline,
+                    )
+                    return _text_result(
+                        format_search_markdown(response), format_search_json(response)
+                    )
+                response = await execute_fetch(
+                    arguments["url"].strip(),
+                    session=session,
+                    no_adapters=arguments.get("noAdapters", False),
+                    cookies=cookies,
                     deadline=deadline,
                 )
-                return _text_result(format_search_markdown(response), format_search_json(response))
-            response = await execute_fetch(
-                arguments["url"].strip(),
-                session=session,
-                deadline=deadline,
-            )
-            return _text_result(response.body, format_fetch_json(response))
-        except (SearchFailedError, FetchFailedError, BrowserLaunchError) as exc:
-            return _tool_error(str(exc))
-        finally:
-            warnings, cancelled = await finish_before_cancelling(session.close())
-            err_stream = self._stderr if self._stderr is not None else sys.stderr
-            for warning in warnings:
-                print(f"Warning: {warning}", file=err_stream, flush=True)
-            if cancelled is not None:
-                raise cancelled
+                return _text_result(response.body, format_fetch_json(response))
+            except (SearchFailedError, FetchFailedError) as exc:
+                return _tool_error(str(exc))
+            except BrowserLaunchError as exc:
+                return _tool_error(redact_browser_secrets(str(exc)))
+            finally:
+                warnings, cancelled = await finish_before_cancelling(session.close())
+                err_stream = self._stderr if self._stderr is not None else sys.stderr
+                for warning in warnings:
+                    print(
+                        f"Warning: {redact_browser_secrets(warning)}", file=err_stream, flush=True
+                    )
+                if cancelled is not None:
+                    raise cancelled
 
 
 async def _cancel_work_and_wait(work_task: asyncio.Task[types.CallToolResult]) -> None:
@@ -361,7 +399,7 @@ def _validate_search_arguments(arguments: dict[str, Any]) -> str | None:
 
 
 def _validate_fetch_arguments(arguments: dict[str, Any]) -> str | None:
-    reason = _describe_unknown_properties(arguments, ("url",))
+    reason = _describe_unknown_properties(arguments, tuple(FETCH_INPUT_SCHEMA["properties"]))
     if reason is not None:
         return reason
     url = arguments.get("url")
@@ -371,6 +409,10 @@ def _validate_fetch_arguments(arguments: dict[str, Any]) -> str | None:
         validate_fetch_url(url.strip())
     except InvalidFetchUrlError:
         return "url must be an absolute http or https URL"
+    if "noAdapters" in arguments and not isinstance(arguments["noAdapters"], bool):
+        return "noAdapters must be a boolean"
+    if "cookies" in arguments and not isinstance(arguments["cookies"], str):
+        return "cookies must be a string"
     return None
 
 

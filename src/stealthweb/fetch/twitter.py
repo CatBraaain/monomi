@@ -1,36 +1,22 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import re
-import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
-from stealthweb.fetch.format import format_error_reason
 from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, fetch_http
 from stealthweb.fetch.types import BackendFailedError, BackendOutcome, RouteMatch
-from stealthweb.paths import get_twitter_cookies_path
 
 if TYPE_CHECKING:
     from stealthweb.browser.session import BrowserSession
 
-TWIFORK_TIMEOUT_SEC = 120.0
-MISSING_TWITTER_COOKIES_ERROR = "No Twitter cookies found. Run: stealthweb login twitter"
-
-_FXTWITTER_API_BASE = "https://api.fxtwitter.com/status"
-_TWIFORK_USER_TWEET_COUNT = 40
-_TWIFORK_SEARCH_TWEET_COUNT = 20
+_FXTWITTER_API_BASE = "https://api.fxtwitter.com/2/conversation"
 _TWITTER_TIMESTAMP_FORMAT = "%a %b %d %H:%M:%S %z %Y"
-_TWIKIT_HTTP_STATUS_RE = re.compile(r"^status: ([45]\d\d), message:")
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
-_CLIENT_CLOSE_ERRORS = (httpx.HTTPError, OSError, RuntimeError)
 
 
 @dataclass(frozen=True)
@@ -74,48 +60,17 @@ async def fetch_fxtwitter(
         headers={"Accept": "application/json"},
         timeout_sec=HTTP_REQUEST_TIMEOUT_SEC,
     )
-    parsed_tweet = parse_fxtwitter_response(http_response.text)
+    tweet, replies = parse_fxtwitter_response(http_response.text)
     markdown = render_tweet_markdown(
-        tweet=parsed_tweet,
+        tweet=tweet,
         permalink=route.normalized_url,
+        replies=replies,
     )
     return BackendOutcome(body=markdown)
 
 
-async def fetch_twifork(
-    route: RouteMatch,
-    session: BrowserSession | None = None,
-) -> BackendOutcome:
-    _ = session
-    cookies = _load_twitter_cookies(get_twitter_cookies_path())
-    try:
-        async with asyncio.timeout(TWIFORK_TIMEOUT_SEC):
-            from twikit import Client
-
-            client = Client("en-US")
-            try:
-                client.set_cookies(cookies)
-                markdown = await _fetch_via_twikit_client(client, route)
-            finally:
-                await _close_twikit_client(client)
-    except BackendFailedError:
-        raise
-    except httpx.HTTPStatusError as exc:
-        raise BackendFailedError(f"http {exc.response.status_code}") from None
-    except Exception as exc:
-        status = _TWIKIT_HTTP_STATUS_RE.match(str(exc))
-        if status:
-            raise BackendFailedError(f"http {status.group(1)}") from None
-        raise BackendFailedError(format_error_reason(exc)) from exc
-
-    return BackendOutcome(body=markdown)
-
-
-def parse_fxtwitter_response(
-    raw_json: str,
-    *,
-    fallback_screen_name: str | None = None,
-) -> ParsedTweet:
+def parse_fxtwitter_response(raw_json: str) -> tuple[ParsedTweet, tuple[ParsedTweet, ...]]:
+    """Return the main tweet of the conversation and the replies to it."""
     try:
         payload = json.loads(raw_json)
     except ValueError as exc:
@@ -124,20 +79,20 @@ def parse_fxtwitter_response(
     if not isinstance(payload, dict):
         raise BackendFailedError("error: fxtwitter returned no tweet")
 
-    raw_tweet = payload.get("tweet")
-    if not isinstance(raw_tweet, dict):
+    raw_tweet = payload.get("status")
+    if not isinstance(raw_tweet, Mapping):
         code = payload.get("code")
         code_suffix = f" (code {code})" if code is not None else ""
         raise BackendFailedError(f"error: fxtwitter returned no tweet{code_suffix}")
 
-    return _parse_fxtwitter_tweet(raw_tweet, fallback_screen_name=fallback_screen_name)
+    return _parse_fxtwitter_tweet(raw_tweet), _parse_fxtwitter_replies(payload.get("replies"))
 
 
 def render_tweet_markdown(
     *,
     tweet: ParsedTweet,
     permalink: str,
-    replies: tuple[ParsedTweet, ...] | None = None,
+    replies: tuple[ParsedTweet, ...],
 ) -> str:
     author = _format_author(tweet.author_name, tweet.screen_name)
     lines = [f"# {author}", ""] if author else []
@@ -172,31 +127,9 @@ def render_tweet_markdown(
         if quote.text:
             lines.extend(["", quote.text])
 
-    if replies is not None:
-        lines.extend(["", f"## Replies ({len(replies)} retrieved)"])
-        for index, reply in enumerate(replies, start=1):
-            lines.extend(_numbered_tweet(index, reply))
-
-    return "\n".join(lines).strip()
-
-
-def render_twitter_list_markdown(
-    *,
-    header: str,
-    url: str,
-    tweets: tuple[ParsedTweet, ...],
-    bio: str | None = None,
-) -> str:
-    lines = [f"# {header}", ""] if header else []
-    lines.append(f"- URL: {url}")
-    if bio:
-        lines.append(f"- Bio: {bio}")
-
-    lines.extend(["", f"## Tweets ({len(tweets)} retrieved)"])
-    for index, tweet in enumerate(tweets, start=1):
-        lines.extend(_numbered_tweet(index, tweet))
-        for media_url in tweet.media_urls:
-            lines.append(f"- Media: {media_url}")
+    lines.extend(["", f"## Replies ({len(replies)} retrieved)"])
+    for index, reply in enumerate(replies, start=1):
+        lines.extend(_numbered_tweet(index, reply))
 
     return "\n".join(lines).strip()
 
@@ -215,146 +148,19 @@ def _numbered_tweet(index: int, tweet: ParsedTweet) -> list[str]:
     return lines
 
 
-def _load_twitter_cookies(cookie_path: Path) -> dict[str, str]:
-    try:
-        raw_text = cookie_path.read_text(encoding="utf-8")
-    except (FileNotFoundError, UnicodeDecodeError) as exc:
-        raise BackendFailedError(MISSING_TWITTER_COOKIES_ERROR) from exc
-    except OSError as exc:
-        raise BackendFailedError(format_error_reason(exc)) from exc
-
-    if not raw_text.strip():
-        raise BackendFailedError(MISSING_TWITTER_COOKIES_ERROR)
-
-    try:
-        parsed_payload = json.loads(raw_text)
-    except ValueError as exc:
-        raise BackendFailedError(MISSING_TWITTER_COOKIES_ERROR) from exc
-
-    cookies = _normalize_cookie_payload(parsed_payload)
-    if not cookies:
-        raise BackendFailedError(MISSING_TWITTER_COOKIES_ERROR)
-    return cookies
-
-
-def _normalize_cookie_payload(raw_payload: Any) -> dict[str, str]:
-    if isinstance(raw_payload, dict):
-        return {
-            key: value
-            for key, value in raw_payload.items()
-            if isinstance(key, str) and bool(key) and isinstance(value, str)
-        }
-
-    return {}
-
-
-async def _close_twikit_client(client: Any) -> None:
-    http_client = getattr(client, "http", None)
-    aclose = getattr(http_client, "aclose", None)
-    if not callable(aclose):
-        return
-
-    try:
-        close_result = aclose()
-        if asyncio.iscoroutine(close_result):
-            await close_result
-    except _CLIENT_CLOSE_ERRORS as exc:
-        print(f"Warning: failed to close twikit HTTP client: {exc}", file=sys.stderr)
-
-
-async def _fetch_via_twikit_client(client: Any, route: RouteMatch) -> str:
-    twitter_kind = route.params.get("twitter_kind")
-    if twitter_kind == "tweet":
-        return await _fetch_twifork_tweet(client, route)
-    if twitter_kind == "user":
-        return await _fetch_twifork_user(client, route)
-    if twitter_kind == "search":
-        return await _fetch_twifork_search(client, route)
-    raise BackendFailedError(f"error: unsupported twitter route kind: {twitter_kind}")
-
-
-async def _fetch_twifork_tweet(client: Any, route: RouteMatch) -> str:
-    tweet_id = route.params.get("tweet_id")
-    if not tweet_id:
-        raise BackendFailedError("error: missing tweet_id")
-
-    raw_tweet = await client.get_tweet_by_id(tweet_id)
-    if raw_tweet is None:
-        raise BackendFailedError(f"error: tweet not available: {tweet_id}")
-
-    parsed_tweet = _extract_twikit_tweet(raw_tweet)
-    raw_replies = getattr(raw_tweet, "replies", None)
-    replies = _extract_twikit_tweet_sequence(raw_replies)
-    return render_tweet_markdown(
-        tweet=parsed_tweet,
-        permalink=route.normalized_url,
-        replies=replies,
-    )
-
-
-async def _fetch_twifork_user(client: Any, route: RouteMatch) -> str:
-    screen_name = route.params.get("user")
-    if not screen_name:
-        raise BackendFailedError("error: missing Twitter username")
-
-    user_obj = await client.get_user_by_screen_name(screen_name)
-    user_id = getattr(user_obj, "id", None) if user_obj is not None else None
-    if not user_id:
-        raise BackendFailedError(f"error: user not found: {screen_name}")
-
-    raw_tweets = await client.get_user_tweets(
-        str(user_id),
-        "Tweets",
-        count=_TWIFORK_USER_TWEET_COUNT,
-    )
-    tweets = _extract_twikit_tweet_sequence(raw_tweets)
-    resolved_name = _clean_single_line(getattr(user_obj, "name", "") or "")
-    resolved_screen = _clean_single_line(getattr(user_obj, "screen_name", "") or "")
-    header = _format_author(resolved_name or "", resolved_screen or "")
-    raw_bio = getattr(user_obj, "description", None)
-    bio = _clean_single_line(raw_bio) if isinstance(raw_bio, str) else None
-
-    return render_twitter_list_markdown(
-        header=header,
-        url=route.normalized_url,
-        tweets=tweets,
-        bio=bio,
-    )
-
-
-async def _fetch_twifork_search(client: Any, route: RouteMatch) -> str:
-    search_query = route.params.get("search_query")
-    if not search_query:
-        raise BackendFailedError("error: missing Twitter search query")
-
-    raw_tweets = await client.search_tweet(
-        search_query,
-        "Top",
-        count=_TWIFORK_SEARCH_TWEET_COUNT,
-    )
-    tweets = _extract_twikit_tweet_sequence(raw_tweets)
-    return render_twitter_list_markdown(
-        header=f"Twitter search: {search_query}",
-        url=route.normalized_url,
-        tweets=tweets,
-    )
-
-
-def _extract_twikit_tweet_sequence(raw_tweets: Any) -> tuple[ParsedTweet, ...]:
-    if not isinstance(raw_tweets, Iterable) or isinstance(raw_tweets, (str, bytes)):
+def _parse_fxtwitter_replies(raw_replies: Any) -> tuple[ParsedTweet, ...]:
+    if not isinstance(raw_replies, list):
         return ()
-    return tuple(_extract_twikit_tweet(item) for item in raw_tweets)
+    return tuple(
+        _parse_fxtwitter_tweet(reply) for reply in raw_replies if isinstance(reply, Mapping)
+    )
 
 
-def _parse_fxtwitter_tweet(
-    raw_tweet: Mapping[str, Any],
-    *,
-    fallback_screen_name: str | None = None,
-) -> ParsedTweet:
+def _parse_fxtwitter_tweet(raw_tweet: Mapping[str, Any]) -> ParsedTweet:
     raw_author = raw_tweet.get("author")
     author_dict = raw_author if isinstance(raw_author, Mapping) else {}
     author_name = _extract_str_field(author_dict, "name") or ""
-    screen_name = _extract_str_field(author_dict, "screen_name") or fallback_screen_name or ""
+    screen_name = _extract_str_field(author_dict, "screen_name") or ""
 
     posted_iso = _format_posted_iso8601(
         raw_tweet.get("created_at"),
@@ -368,7 +174,7 @@ def _parse_fxtwitter_tweet(
         screen_name=screen_name,
         posted_iso=posted_iso,
         likes=_parse_optional_int(raw_tweet.get("likes")),
-        retweets=_parse_optional_int(raw_tweet.get("retweets")),
+        retweets=_parse_optional_int(raw_tweet.get("reposts")),
         replies=_parse_optional_int(raw_tweet.get("replies")),
         text=text,
         media_urls=_extract_fxtwitter_media_urls(raw_tweet.get("media")),
@@ -424,56 +230,6 @@ def _extract_fxtwitter_quote(raw_quote: Any) -> QuotedTweet | None:
     return QuotedTweet(author_name=author_name, screen_name=screen_name, text=text)
 
 
-def _extract_twikit_tweet(raw_tweet: Any) -> ParsedTweet:
-    user = getattr(raw_tweet, "user", None)
-    author_name = _clean_single_line(getattr(user, "name", "") or "") or ""
-    screen_name = _clean_single_line(getattr(user, "screen_name", "") or "") or ""
-
-    posted_iso = _format_posted_iso8601(getattr(raw_tweet, "created_at", None))
-    raw_full_text = getattr(raw_tweet, "full_text", None)
-    raw_text = (
-        raw_full_text
-        if isinstance(raw_full_text, str) and raw_full_text.strip()
-        else getattr(raw_tweet, "text", None)
-    )
-    text = raw_text.strip() if isinstance(raw_text, str) else ""
-
-    return ParsedTweet(
-        author_name=author_name,
-        screen_name=screen_name,
-        posted_iso=posted_iso,
-        likes=_parse_optional_int(getattr(raw_tweet, "favorite_count", None)),
-        retweets=_parse_optional_int(getattr(raw_tweet, "retweet_count", None)),
-        replies=_parse_optional_int(getattr(raw_tweet, "reply_count", None)),
-        text=text,
-        media_urls=_extract_twikit_media_urls(getattr(raw_tweet, "media", None)),
-        poll_choices=_extract_twikit_poll_choices(getattr(raw_tweet, "poll", None)),
-        quote=_extract_twikit_quote(getattr(raw_tweet, "quote", None)),
-    )
-
-
-def _extract_twikit_media_urls(raw_media: Any) -> tuple[str, ...]:
-    if not isinstance(raw_media, Iterable) or isinstance(raw_media, (str, bytes)):
-        return ()
-
-    urls: list[str] = []
-    for item in raw_media:
-        media_url = getattr(item, "media_url", None) or getattr(item, "url", None)
-        if isinstance(media_url, str) and media_url.strip():
-            urls.append(media_url.strip())
-    return tuple(urls)
-
-
-def _extract_twikit_poll_choices(raw_poll: Any) -> tuple[PollChoice, ...]:
-    if raw_poll is None:
-        return ()
-
-    raw_choices = getattr(raw_poll, "choices", None)
-    if not isinstance(raw_choices, list):
-        raw_choices = getattr(raw_poll, "options", None)
-    return _parse_poll_choice_items(raw_choices)
-
-
 def _parse_poll_choice_items(raw_choices: Any) -> tuple[PollChoice, ...]:
     if not isinstance(raw_choices, list):
         return ()
@@ -490,22 +246,6 @@ def _parse_poll_choice_items(raw_choices: Any) -> tuple[PollChoice, ...]:
         votes = str(raw_votes) if raw_votes is not None else ""
         choices.append(PollChoice(label=label, votes=votes))
     return tuple(choices)
-
-
-def _extract_twikit_quote(raw_quote: Any) -> QuotedTweet | None:
-    if raw_quote is None:
-        return None
-    user = getattr(raw_quote, "user", None)
-    author_name = _clean_single_line(getattr(user, "name", "") or "") or ""
-    screen_name = _clean_single_line(getattr(user, "screen_name", "") or "") or ""
-    raw_full_text = getattr(raw_quote, "full_text", None)
-    raw_text = (
-        raw_full_text
-        if isinstance(raw_full_text, str) and raw_full_text.strip()
-        else getattr(raw_quote, "text", None)
-    )
-    text = raw_text.strip() if isinstance(raw_text, str) else ""
-    return QuotedTweet(author_name=author_name, screen_name=screen_name, text=text)
 
 
 def _format_stats_line(tweet: ParsedTweet) -> str | None:

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
-from collections.abc import Coroutine
-from contextlib import AsyncExitStack
+from collections.abc import Coroutine, Generator
+from contextlib import AsyncExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -20,7 +22,13 @@ from stealthweb.browser.camoufox import (
 from stealthweb.browser.xvfb import XvfbProcess, start_xvfb, stop_xvfb
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, BrowserContext, Playwright, PlaywrightContextManager
+    from playwright.async_api import (
+        Browser,
+        BrowserContext,
+        Playwright,
+        PlaywrightContextManager,
+        StorageStateCookie,
+    )
 
     PAGE_OPERATION_ERRORS: tuple[type[Exception], ...]
 
@@ -32,6 +40,7 @@ _PLAYWRIGHT_STOP_TIMEOUT_SEC = 10.0
 _MIN_LAUNCH_TIMEOUT_SEC = 0.001
 _MS_PER_SEC = 1000.0
 _CLEANUP_ERRORS = (Exception, asyncio.CancelledError)
+_browser_secrets: ContextVar[tuple[str, ...]] = ContextVar("browser_secrets", default=())
 
 _DISCONNECT_ERROR_PHRASES = (
     "target page, context or browser has been closed",
@@ -85,6 +94,18 @@ def _page_operation_errors() -> tuple[type[Exception], ...]:
         ValueError,
         asyncio.InvalidStateError,
     )
+
+
+@contextmanager
+def without_playwright_debug() -> Generator[None, None, None]:
+    saved = {}
+    for key in ("DEBUGP", "DEBUG", "DEBUG_FILE"):
+        if key in os.environ:
+            saved[key] = os.environ.pop(key)
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
 
 
 def async_playwright() -> PlaywrightContextManager:
@@ -483,5 +504,21 @@ async def _stop_xvfb_async(xvfb: XvfbProcess) -> str | None:
     return None
 
 
+@contextmanager
+def protect_cookie_values(cookies: list[StorageStateCookie] | None) -> Generator[None, None, None]:
+    values = {cookie["value"] for cookie in cookies or () if cookie["value"]}
+    token = _browser_secrets.set(tuple(sorted(values, key=len, reverse=True)))
+    try:
+        yield
+    finally:
+        _browser_secrets.reset(token)
+
+
+def redact_browser_secrets(message: str) -> str:
+    for secret in _browser_secrets.get():
+        message = message.replace(secret, "*")
+    return message
+
+
 def _single_line(message: str) -> str:
-    return " ".join(message.split()) or "unknown error"
+    return " ".join(redact_browser_secrets(message).split()) or "unknown error"

@@ -9,6 +9,7 @@ from io import BytesIO, StringIO, TextIOWrapper
 from typing import Any, ClassVar
 
 import pytest
+from playwright.async_api import StorageStateCookie
 
 from stealthweb import cli
 from stealthweb.browser.camoufox import CamoufoxError
@@ -99,7 +100,13 @@ def _stub_execute_search(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[
 def _stub_execute_fetch(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[str]:
     calls: list[str] = []
 
-    async def fake_execute_fetch(url: str, *, session: Any = None) -> Any:
+    async def fake_execute_fetch(
+        url: str,
+        *,
+        session: Any = None,
+        no_adapters: bool = False,
+        cookies: list[StorageStateCookie] | None = None,
+    ) -> Any:
         calls.append(url)
         if isinstance(outcome, BaseException):
             raise outcome
@@ -157,7 +164,7 @@ import sys
 from stealthweb.cli import main
 
 exit_code = main(["--help"])
-for name in ("browse", "browser", "display", "fetch", "login", "mcp_server", "search", "serve", "setup"):
+for name in ("browse", "browser", "display", "fetch", "mcp_server", "search", "serve", "setup", "x11vnc"):
     if f"stealthweb.{name}" in sys.modules:
         sys.exit(f"Unexpected import: stealthweb.{name}")
 sys.exit(exit_code)
@@ -444,7 +451,13 @@ def test_fetch_signal_closes_connection_and_exits_with_signal_code(
     signum: int,
     expected_exit_code: int,
 ) -> None:
-    async def interrupted_execute_fetch(url: str, *, session: Any = None) -> Any:
+    async def interrupted_execute_fetch(
+        url: str,
+        *,
+        session: Any = None,
+        no_adapters: bool = False,
+        cookies: list[StorageStateCookie] | None = None,
+    ) -> Any:
         loop = asyncio.get_running_loop()
         loop.call_later(0.05, signal.raise_signal, signum)
         await asyncio.sleep(5)
@@ -480,19 +493,6 @@ def test_fetch_signal_during_final_close_still_closes_connection(
     assert exit_code == expected_exit_code
     assert stdout.getvalue() == ""
     assert [session.is_closed for session in fake_sessions] == [True]
-
-
-def test_login_delegates_to_run_login_twitter(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[str] = []
-
-    async def fake_run_login_twitter() -> int:
-        calls.append("login")
-        return 0
-
-    monkeypatch.setattr("stealthweb.login.run_login_twitter", fake_run_login_twitter)
-
-    assert cli.main(["login", "twitter"]) == 0
-    assert calls == ["login"]
 
 
 def test_display_delegates_to_run_display(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -573,7 +573,6 @@ def test_backend_import_specs_match_fixed_module_and_function_contract() -> None
         "stackexchange": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
         "youtube": ("stealthweb.fetch.youtube", "fetch_youtube"),
         "fxtwitter": ("stealthweb.fetch.twitter", "fetch_fxtwitter"),
-        "twifork": ("stealthweb.fetch.twitter", "fetch_twifork"),
         "github": ("stealthweb.fetch.github", "fetch_github"),
         "gitlab": ("stealthweb.fetch.gitlab", "fetch_gitlab"),
         "devto": ("stealthweb.fetch.devto", "fetch_devto"),
@@ -596,26 +595,23 @@ def test_backend_import_specs_match_fixed_module_and_function_contract() -> None
 async def test_execute_fetch_falls_back_on_unlisted_backend_exceptions(
     exc: Exception,
     expected_error: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("stealthweb.paths.get_cache_dir", lambda: tmp_path)
-
-    async def broken_fxtwitter(_route: RouteMatch, _session: Any) -> BackendOutcome:
+    async def broken_github(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise exc
 
-    async def ok_twifork(_route: RouteMatch, _session: Any) -> BackendOutcome:
+    async def ok_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
         return BackendOutcome(
-            body="# Tweet\n\n- URL: https://x.com/alice/status/123\n\nHello",
+            body="# Repo\n\n- URL: https://github.com/octocat/hello\n\nREADME",
         )
 
     response = await execute_fetch(
-        "https://x.com/alice/status/123",
-        backend_overrides={"fxtwitter": broken_fxtwitter, "twifork": ok_twifork},
+        "https://github.com/octocat/hello",
+        session=SpyBrowserSession(),
+        backend_overrides={"github": broken_github, "camoufox": ok_camoufox},
     )
 
-    assert response.backend == "twifork"
-    assert response.fallbacks == [FetchFallback(backend="fxtwitter", error=expected_error)]
+    assert response.backend == "camoufox"
+    assert response.fallbacks == [FetchFallback(backend="github", error=expected_error)]
 
 
 async def test_execute_fetch_stops_before_next_backend_when_deadline_expires(
@@ -658,9 +654,7 @@ async def test_execute_fetch_stops_before_next_backend_when_deadline_expires(
 
 async def test_execute_fetch_propagates_deadline_exceeded_from_backend_without_fallback(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr("stealthweb.paths.get_cache_dir", lambda: tmp_path)
     now = 40.0
     monkeypatch.setattr(signals_module, "_monotonic_clock", lambda: now)
     first_called = False
@@ -680,8 +674,9 @@ async def test_execute_fetch_propagates_deadline_exceeded_from_backend_without_f
 
     with pytest.raises(DeadlineExceededError):
         await execute_fetch(
-            "https://x.com/alice/status/999",
-            backend_overrides={"fxtwitter": first_backend, "twifork": second_backend},
+            "https://github.com/octocat/hello",
+            session=SpyBrowserSession(),
+            backend_overrides={"github": first_backend, "camoufox": second_backend},
             deadline=50.0,
         )
 

@@ -1,10 +1,8 @@
-import os
 import re
 from urllib.parse import SplitResult, parse_qs, unquote, urlencode, urlsplit
 
 from stealthweb.fetch.stackexchange_sites import stackexchange_site
 from stealthweb.fetch.types import InvalidFetchUrlError, RouteMatch
-from stealthweb.paths import get_twitter_cookies_path
 
 X_FUNCTION_PAGES: frozenset[str] = frozenset(
     {
@@ -301,13 +299,9 @@ def _match_x_tweet(
         return None
 
     return RouteMatch(
-        backends=(
-            ("twifork", "fxtwitter")
-            if os.path.isfile(get_twitter_cookies_path())
-            else ("fxtwitter", "twifork")
-        ),
+        backends=("fxtwitter",),
         normalized_url=f"https://x.com/{user}/status/{tweet_id}",
-        params={"twitter_kind": "tweet", "user": user, "tweet_id": tweet_id},
+        params={"user": user, "tweet_id": tweet_id},
         input_url=input_url,
     )
 
@@ -326,9 +320,9 @@ def _match_x_search(
         return None
 
     return RouteMatch(
-        backends=("twifork",),
+        backends=("camoufox",),
         normalized_url=input_url,
-        params={"twitter_kind": "search", "search_query": search_query},
+        params={"search_query": search_query},
         input_url=input_url,
     )
 
@@ -347,9 +341,9 @@ def _match_x_user(
         return None
 
     return RouteMatch(
-        backends=("twifork",),
+        backends=("camoufox",),
         normalized_url=input_url,
-        params={"twitter_kind": "user", "user": user},
+        params={"user": user},
         input_url=input_url,
     )
 

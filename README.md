@@ -4,8 +4,7 @@ stealthweb is a CLI that searches the web and fetches page content with [Camouca
 
 - `search`: Combine results from Google, Startpage, DuckDuckGo, Bing, and Brave and output them as Markdown or JSON.
 - `fetch`: Output the main content of a page as Markdown. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
-- `login twitter`: Log in to X by hand in a browser and save the cookies. `fetch` uses the saved cookies for X.
-- `display`: Open and close the screen sharing of the login browser and the `serve` browser (Linux only).
+- `display`: Start or stop screen sharing for the `serve` browser (Linux only).
 - `serve`: Manage the local Playwright server that runs the shared browser.
 - `browse`: Control the shared browser with the built-in Playwright CLI.
 - `mcp`: Start an MCP server over stdio that provides `search` and `fetch` to MCP clients.
@@ -15,13 +14,12 @@ stealthweb is a CLI that searches the web and fetches page content with [Camouca
 
 - Python 3.12 to 3.14 and [`uv`](https://docs.astral.sh/uv/). You can run the commands with `uvx stealthweb`.
 - Linux: Camoucat uses the system's GTK 3, Pango, NSS, dbus, ALSA, and X11 shared libraries. On Debian or Ubuntu, `stealthweb setup` installs missing libraries. It asks for sudo unless you run it as root.
-- `login twitter` and `display` on Linux: `Xvfb` and `x11vnc` in `PATH`. Bring your own VNC client.
+- `display` on Linux: `Xvfb` and `x11vnc` in `PATH`. Bring your own VNC client.
 - Browser control: stealthweb uses the Node.js runtime and CLI bundled with Playwright for Python. You do not need to install Node.js, npm, or `playwright-cli` separately.
 - Some YouTube videos in `fetch`: `yt-dlp` needs a separate JavaScript runtime. It looks for Deno (`deno`) first, then Node.js (`node`) in `PATH`. If neither is available, fetching those videos fails.
 - GitHub Discussions in `fetch`: the `GITHUB_TOKEN` or `GH_TOKEN` environment variable. Repositories, issues, and pull requests work without a token. With a token, stealthweb calls the API with authentication.
-- X search, user pages, and replies in `fetch`: an X account and the cookies saved by `login twitter`. For individual posts, `fetch` tries the saved cookies first. If that fails or there are no saved cookies, it uses the public API.
 
-The browser display mode depends on the OS. On Linux, stealthweb starts the browser headed on a virtual display when `Xvfb` is in `PATH`, and headless otherwise. On macOS and Windows, it starts the browser headless. Except for `login twitter`, no browser window appears on the screen in either mode. `login twitter` starts `Xvfb` and `x11vnc` (listening on `127.0.0.1:5900` only) on Linux, and opens a window on the real screen on macOS and Windows.
+The browser display mode depends on the OS. On Linux, stealthweb starts the browser headed on a virtual display when `Xvfb` is in `PATH`, and headless otherwise. On macOS and Windows, it starts the browser headless. No browser window appears on your screen in either mode.
 
 Camoucat is not bundled. The first time stealthweb needs the browser, it automatically downloads, verifies, and extracts Camoucat. To download it in advance, run `stealthweb setup`. To use an existing Camoucat installation, set `CAMOUFOX_EXECUTABLE_PATH` to the path of the executable.
 
@@ -82,10 +80,18 @@ stealthweb fetch "https://news.ycombinator.com/item?id=<itemId>"
 stealthweb fetch https://en.wikipedia.org/wiki/Camouflage
 stealthweb fetch https://arxiv.org/abs/2401.12345
 stealthweb fetch https://hnrss.org/newest
+stealthweb fetch https://github.com/daijro/camoufox --no-adapters
+stealthweb fetch https://example.com/ --cookies cookies.json
+stealthweb fetch https://example.com/ --cookies cookies.txt
 stealthweb fetch <url> --json
 ```
 
-Pass an absolute `http:` or `https:` URL. For each URL pattern, stealthweb fetches the page with the API of the site (subtitles, tweets and replies, the README of a repository, issue comments, posts and comments, questions and answers, comment trees, article text, abstracts, feed entries) or renders the page with Camoucat and extracts the main content with [trafilatura](https://trafilatura.readthedocs.io/). For GitHub, stealthweb uses Camoucat when the API fails. For other URLs, stealthweb first tries to fetch the URL as an RSS, Atom, or RDF feed. If the page is not a feed, stealthweb extracts the main content with Camoucat.
+Pass an absolute `http:` or `https:` URL. By default, `fetch` uses a site-specific adapter when one matches the URL. For example, it uses the FxTwitter API v2 to retrieve public X posts and replies without signing in. It opens X search results and user pages directly in Camoucat. For GitHub, it uses Camoucat if the API fails.
+
+For URLs that do not match a site-specific adapter, `fetch` first checks for an RSS, Atom, or RDF feed. If the page is not a feed, it opens the page in Camoucat and extracts the main content with [trafilatura](https://trafilatura.readthedocs.io/).
+
+- `--no-adapters` opens the URL directly in Camoucat. It skips both site-specific adapters and the feed check.
+- `--cookies <file>` also enables `--no-adapters`. It detects the file format automatically: Playwright storage state JSON or Netscape `cookies.txt`. It uses only cookies that apply to the URL's host, and only for this request.
 
 Example output when using Camoucat (`- URL:` is the first line when no title is found):
 
@@ -98,23 +104,6 @@ HTTP is a protocol for fetching resources such as HTML documents.
 ```
 
 `--json` outputs a single JSON object with `url`, `backend`, `body`, `tookMs`, and `title` when available. `backend` uses a display name such as `GitHub`, `arXiv`, `camoufox+trafilatura`, or `Twitter`. When `fetch` uses Camoucat, `url` is the final URL after redirects. `fallbacks` appears only if an attempt failed. It also lists the RSS attempt if stealthweb could not parse the response as a feed.
-
-### Log in to X: `login twitter`
-
-```sh
-stealthweb login twitter
-```
-
-stealthweb opens the X login page in Camoucat. When you log in by hand in the browser, stealthweb saves the cookies of x.com and twitter.com to `twitter-cookies.json` in the cache directory and prints `Logged in. Cookies saved to <path>`. The CLI does not accept credentials. If the login is not completed within 10 minutes, the command fails.
-
-On Linux, the screen is shared over VNC. Connect a VNC client to `127.0.0.1:5900`. Sharing starts open. These commands close and open it:
-
-```sh
-stealthweb display hide
-stealthweb display show
-```
-
-`display show` prints the VNC endpoint on one line. `display hide` rejects new connections and disconnects connected clients. It does not stop `x11vnc`. On macOS and Windows, stealthweb opens a window on the real screen, and `display` is not available.
 
 ### Control the shared browser: `browse`
 
@@ -150,11 +139,13 @@ ws://127.0.0.1:9379/camoufox
 
 Use `--port <port>` to choose another port. Pass the same port when you stop the server (for example, `stealthweb serve stop --port 9380`).
 
-The state file (`serve-<port>.json`) and the log file of servers started with `serve start` (`serve-<port>.log`) are stored in the `stealthweb` directory under the OS default state directory. On Linux, stealthweb uses `$XDG_STATE_HOME/stealthweb` if `XDG_STATE_HOME` is an absolute path, or `~/.local/state/stealthweb` otherwise. `serve start` prints the log file path to stderr. In the foreground, server logs go directly to stderr.
+On all operating systems, the default state directory is `~/.local/state/stealthweb`. If `XDG_STATE_HOME` is an absolute path, stealthweb uses `$XDG_STATE_HOME/stealthweb` instead.
+
+`serve` stores its state file (`serve-<port>.json`) in this directory. `serve start` also writes `serve-<port>.log` there and prints the log file path to stderr. In the foreground, server logs go directly to stderr.
 
 `serve` starts with the screen private. To operate the browser by hand, pause the Playwright client and run `stealthweb display show`. Then connect a VNC client to `127.0.0.1:5900`. When you are done, run `stealthweb display hide`. The browser keeps its pages and the Playwright connection, so the client can resume in the same session. For the `serve` screen, `display hide` stops `x11vnc`. If the server stops while the screen is shared, stealthweb disconnects the VNC clients and ends the sharing.
 
-`display` shares a screen only when exactly one of `login twitter` and `serve` uses a virtual display. If there is no candidate, there is more than one, or stealthweb cannot verify the target, `display` fails and shares nothing.
+On Linux, `display show` prints the VNC endpoint only if exactly one running `serve` instance uses a virtual display and stealthweb can verify the target. Otherwise, it fails without starting a new share.
 
 ### Connect an external Playwright client
 
@@ -200,7 +191,14 @@ Register `stealthweb mcp` as the stdio server command in the configuration of yo
 }
 ```
 
-The server provides two tools, `search` and `fetch`. Their input and output use the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`.
+The server provides two tools, `search` and `fetch`. Their output uses the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`.
+
+The `fetch` tool requires `url` and accepts two optional arguments:
+
+- Set `noAdapters` to `true` to open the URL directly in Camoucat, skipping site-specific adapters and the feed check.
+- Set `cookies` to a file name such as `twitter.json`, not a path. This also skips adapters and the feed check. If you omit `cookies`, the tool does not load a cookie file.
+
+Place cookie files directly in the `cookies` folder under the state directory (by default, `~/.local/state/stealthweb/cookies/`). To use a different folder, set `STEALTHWEB_COOKIES_DIR` in the MCP server's environment.
 
 The CLI and MCP tools share four browser slots for `search` and `fetch`. Each call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
 
@@ -219,7 +217,7 @@ Run `stealthweb setup` to install Camoucat before the first browser launch. On D
 - On success, commands exit with code `0` and write only the result to stdout. `display hide` and `serve stop` print nothing on success.
 - On failure, commands exit with code `1`, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write the applicable usage to stderr.
 - Progress messages and warnings go to stderr. This includes cleanup warnings when foreground `serve` cannot confirm that the browser or `Xvfb` stopped. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
-- `search`, `fetch`, `login twitter`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. `search`, `fetch`, and `mcp` disconnect from the shared browser without stopping it. `login twitter` closes its own browser and stops `Xvfb` and, on Linux, `x11vnc` if they are running. `setup` exits with the same codes and stops the download or the installation. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
+- `search`, `fetch`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. They disconnect from the shared browser without stopping it. `setup` exits with the same codes and stops the download or the installation. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
 
 ## License
 

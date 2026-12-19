@@ -8,8 +8,7 @@ SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
 
 EXPECTED_FULL_USAGE = (
     'usage: stealthweb search "<query>" [--lang <code>] [--json]\n'
-    "       stealthweb fetch <url> [--json]\n"
-    "       stealthweb login twitter\n"
+    "       stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]\n"
     "       stealthweb display show\n"
     "       stealthweb display hide\n"
     "       stealthweb serve [--port <port>]\n"
@@ -22,9 +21,9 @@ EXPECTED_FULL_USAGE = (
 )
 
 
-def test_full_usage_matches_expected_twelve_lines() -> None:
+def test_full_usage_matches_expected_eleven_lines() -> None:
     assert usage.FULL_USAGE == EXPECTED_FULL_USAGE
-    assert len(usage.FULL_USAGE.splitlines()) == 12
+    assert len(usage.FULL_USAGE.splitlines()) == 11
 
 
 def test_full_usage_matches_spec_markdown_block() -> None:
@@ -42,11 +41,9 @@ def test_search_usage_matches_spec() -> None:
 
 
 def test_fetch_usage_matches_spec() -> None:
-    assert usage.FETCH_USAGE == "usage: stealthweb fetch <url> [--json]"
-
-
-def test_login_usage_matches_spec() -> None:
-    assert usage.LOGIN_USAGE == "usage: stealthweb login twitter"
+    assert usage.FETCH_USAGE == (
+        "usage: stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]"
+    )
 
 
 def test_display_usage_matches_spec() -> None:
@@ -76,7 +73,6 @@ def test_setup_usage_matches_spec() -> None:
     [
         usage.SEARCH_USAGE,
         usage.FETCH_USAGE,
-        usage.LOGIN_USAGE,
         usage.DISPLAY_USAGE,
         usage.SERVE_USAGE,
         usage.MCP_USAGE,

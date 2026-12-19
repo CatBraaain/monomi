@@ -442,12 +442,12 @@ def _cleanup_serve_resources(*, port: int, resources: _ServeResources) -> list[s
             warnings.append(f"Could not confirm process exit: {', '.join(remaining)}.")
 
     if xvfb is not None:
-        from stealthweb import login
+        from stealthweb import x11vnc
 
         if (
             published_contents is not None
             and resources.xvfb_started_at
-            and not login.stop_x11vnc_sharing(
+            and not x11vnc.stop_x11vnc_sharing(
                 xvfb, resources.xvfb_started_at, log_path=get_serve_log_path(port)
             )
         ):

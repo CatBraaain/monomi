@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TextIO
 
-from stealthweb import login
+from stealthweb import x11vnc
 from stealthweb.paths import (
     get_serve_log_path,
     get_serve_state_path,
@@ -31,24 +31,7 @@ class DisplayError(Exception):
     pass
 
 
-_UNVERIFIABLE_STATE_ERRORS = (DisplayError, login.LoginTwitterError, ServeStateError, OSError)
-
-
-@dataclass(frozen=True)
-class _LoginScreen:
-    state: login.LoginTwitterState
-
-    @property
-    def label(self) -> str:
-        return "login twitter"
-
-    @property
-    def display(self) -> str:
-        return self.state.display
-
-    @property
-    def x11vnc_pid(self) -> int:
-        return self.state.x11vnc_pid
+_UNVERIFIABLE_STATE_ERRORS = (DisplayError, x11vnc.X11vncError, ServeStateError, OSError)
 
 
 @dataclass(frozen=True)
@@ -56,7 +39,7 @@ class _ServeScreen:
     port: int
     display: str
     xvfb_identity: str
-    share: login.X11vncShare | None
+    share: x11vnc.X11vncShare | None
 
     @property
     def label(self) -> str:
@@ -69,9 +52,6 @@ class _ServeScreen:
     @property
     def x11vnc_pid(self) -> int | None:
         return self.share.pid if self.share else None
-
-
-_Screen = _LoginScreen | _ServeScreen
 
 
 def run_display(
@@ -119,25 +99,25 @@ def _show(x11vnc_executable: str, out_stream: TextIO) -> None:
         raise DisplayError(_describe_show_targets(screens))
 
     screen = screens[0]
-    if isinstance(screen, _ServeScreen) and screen.share is None:
-        if login.is_vnc_port_in_use(login.VNC_PORT) or login.read_vnc_listeners():
-            raise DisplayError(f"VNC port {login.VNC_PORT} is already in use.")
-        with login.start_x11vnc(
+    if screen.share is None:
+        if x11vnc.is_vnc_port_in_use(x11vnc.VNC_PORT) or x11vnc.read_vnc_listeners():
+            raise DisplayError(f"VNC port {x11vnc.VNC_PORT} is already in use.")
+        with x11vnc.start_x11vnc(
             x11vnc_executable, screen.display, screen.log_path, screen.xvfb_identity
         ) as (share, deadline):
             shared_screen = replace(screen, share=share)
             _send_to_x11vnc(x11vnc_executable, shared_screen, "nodeny", deadline)
             if time.monotonic() >= deadline or _serve_screen(screen.port) != shared_screen:
                 raise DisplayError(f"Could not confirm x11vnc startup on display {screen.display}.")
-            print(login.VNC_ENDPOINT, file=out_stream, flush=True)
+            print(x11vnc.VNC_ENDPOINT, file=out_stream, flush=True)
         return
     _send_to_x11vnc(x11vnc_executable, screen, "nodeny")
-    print(login.VNC_ENDPOINT, file=out_stream, flush=True)
+    print(x11vnc.VNC_ENDPOINT, file=out_stream, flush=True)
 
 
 def _hide(x11vnc_executable: str) -> None:
-    if not login.read_vnc_listeners():
-        raise DisplayError(f"Nothing to hide: no x11vnc is listening on {login.VNC_ENDPOINT}.")
+    if not x11vnc.read_vnc_listeners():
+        raise DisplayError(f"Nothing to hide: no x11vnc is listening on {x11vnc.VNC_ENDPOINT}.")
 
     targets = [
         screen
@@ -146,36 +126,36 @@ def _hide(x11vnc_executable: str) -> None:
     ]
     if not targets:
         raise DisplayError(
-            f"Cannot identify the x11vnc listening on {login.VNC_ENDPOINT}: "
-            "it does not belong to login twitter or serve."
+            f"Cannot identify the x11vnc listening on {x11vnc.VNC_ENDPOINT}: "
+            "it does not belong to serve."
         )
     if len(targets) > 1:
         raise DisplayError(
-            f"Cannot uniquely identify the x11vnc listening on {login.VNC_ENDPOINT}."
+            f"Cannot uniquely identify the x11vnc listening on {x11vnc.VNC_ENDPOINT}."
         )
 
     screen = targets[0]
     for remote_command in ("deny", "disconnect:all"):
         _send_to_x11vnc(x11vnc_executable, screen, remote_command)
-    if isinstance(screen, _ServeScreen) and screen.share is not None:
+    if screen.share is not None:
         if _serve_screen(screen.port) != screen:
             raise DisplayError(f"Cannot verify {screen.label} on display {screen.display}.")
-        if not login.stop_x11vnc_process(screen.share, screen.display, log_path=screen.log_path):
+        if not x11vnc.stop_x11vnc_process(screen.share, screen.display, log_path=screen.log_path):
             raise DisplayError(f"Could not confirm x11vnc (pid {screen.share.pid}) exit.")
 
 
-def _describe_show_targets(screens: list[_Screen]) -> str:
+def _describe_show_targets(screens: list[_ServeScreen]) -> str:
     if not screens:
-        return "Nothing to show: no login twitter or serve is running on a virtual display."
+        return "Nothing to show: no serve is running on a virtual display."
     labels = ", ".join(screen.label for screen in screens)
     return f"Cannot choose a screen to show: {labels} are running. Stop all but one."
 
 
 def _send_to_x11vnc(
-    x11vnc_executable: str, screen: _Screen, remote_command: str, deadline: float | None = None
+    x11vnc_executable: str, screen: _ServeScreen, remote_command: str, deadline: float | None = None
 ) -> None:
     pid = screen.x11vnc_pid
-    if pid is None or not login.x11vnc_pid_matches(
+    if pid is None or not x11vnc.x11vnc_pid_matches(
         x11vnc_executable, screen.display, pid, deadline=deadline
     ):
         raise DisplayError(f"Cannot verify x11vnc on display {screen.display}.")
@@ -187,7 +167,7 @@ def _send_to_x11vnc(
         elif screen not in _list_screens(for_hide=True):
             raise DisplayError(f"Cannot verify {screen.label} on display {screen.display}.")
 
-    login.send_x11vnc_command(
+    x11vnc.send_x11vnc_command(
         x11vnc_executable,
         screen.display,
         remote_command,
@@ -199,19 +179,15 @@ def _send_to_x11vnc(
 
 def _owns_vnc_listener(pid: int) -> bool:
     try:
-        login.verify_vnc_listeners(pid)
-    except login.LoginTwitterError:
+        x11vnc.verify_vnc_listeners(pid)
+    except x11vnc.X11vncError:
         return False
     return True
 
 
-def _list_screens(*, for_hide: bool = False) -> list[_Screen]:
-    screens: list[_Screen] = []
+def _list_screens(*, for_hide: bool = False) -> list[_ServeScreen]:
+    screens: list[_ServeScreen] = []
     ignored = _UNVERIFIABLE_STATE_ERRORS if for_hide else ()
-    with suppress(*ignored):
-        state = login.read_running_login_state()
-        if state is not None:
-            screens.append(_LoginScreen(state))
     for port in _serve_state_ports():
         with suppress(*ignored):
             screen = _serve_screen(port)
@@ -245,8 +221,8 @@ def _serve_screen(port: int) -> _ServeScreen | None:
     if len(argv) < 2 or Path(argv[0]).name != "Xvfb" or not _DISPLAY_RE.fullmatch(argv[1]):
         raise DisplayError(f"Cannot verify Xvfb (pid {xvfb_pid}) of serve on port {port}.")
     display = argv[1]
-    identity = login.serve_xvfb_identity(xvfb_pid, display, state.pid, state.xvfb_started_at)
-    share = login.read_x11vnc_share(display, get_serve_log_path(port), identity)
+    identity = x11vnc.serve_xvfb_identity(xvfb_pid, display, state.pid, state.xvfb_started_at)
+    share = x11vnc.read_x11vnc_share(display, get_serve_log_path(port), identity)
     return _ServeScreen(port, display, identity, share)
 
 

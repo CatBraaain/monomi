@@ -29,12 +29,9 @@ class SearchCommand:
 class FetchCommand:
     url: str
     json_output: bool = False
+    no_adapters: bool = False
+    cookie_file: str | None = None
     kind: Literal["fetch"] = "fetch"
-
-
-@dataclass(frozen=True)
-class LoginTwitterCommand:
-    kind: Literal["login_twitter"] = "login_twitter"
 
 
 @dataclass(frozen=True)
@@ -70,7 +67,6 @@ ParsedCommand = (
     HelpCommand
     | SearchCommand
     | FetchCommand
-    | LoginTwitterCommand
     | DisplayCommand
     | ServeCommand
     | BrowseCommand
@@ -96,8 +92,6 @@ def parse_args(argv: Sequence[str]) -> ParsedCommand:
             return _parse_search(rest)
         case "fetch":
             return _parse_fetch(rest)
-        case "login":
-            return _parse_login(rest)
         case "display":
             return _parse_display(rest)
         case "serve":
@@ -135,19 +129,15 @@ def _parse_search(rest: Sequence[str]) -> SearchCommand:
 
 
 def _parse_fetch(rest: Sequence[str]) -> FetchCommand:
-    tokens = _tokenize(rest, value_flags=(), boolean_flags=("--json",))
+    tokens = _tokenize(rest, value_flags=("--cookies",), boolean_flags=("--no-adapters", "--json"))
     if tokens is None or len(tokens.positionals) != 1:
         raise UsageError(usage.FETCH_USAGE)
     return FetchCommand(
         url=tokens.positionals[0],
         json_output="--json" in tokens.booleans,
+        no_adapters="--no-adapters" in tokens.booleans,
+        cookie_file=tokens.values.get("--cookies"),
     )
-
-
-def _parse_login(rest: Sequence[str]) -> LoginTwitterCommand:
-    if list(rest) != ["twitter"]:
-        raise UsageError(usage.LOGIN_USAGE)
-    return LoginTwitterCommand()
 
 
 def _parse_display(rest: Sequence[str]) -> DisplayCommand:

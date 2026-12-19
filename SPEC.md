@@ -1,13 +1,12 @@
 # stealthweb CLI spec
 
-コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `login` / `display` / `serve` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、X への手動ログイン、常駐ブラウザの Playwright server の公開と操作、ログイン中や Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `display` / `serve` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
 
 usage:
 
 ```
 usage: stealthweb search "<query>" [--lang <code>] [--json]
-       stealthweb fetch <url> [--json]
-       stealthweb login twitter
+       stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]
        stealthweb display show
        stealthweb display hide
        stealthweb serve [--port <port>]
@@ -45,14 +44,12 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 ## 前提と依存
 
-- Camoucat 本体は配布物に同梱しない。本体が無いときは、`setup` の実行時、または server か `login twitter` が最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
+- Camoucat 本体は配布物に同梱しない。本体が無いときは、`setup` の実行時、または server が最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
 - 同じ導入先を使う複数の `stealthweb` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
 - Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る。共有ライブラリの導入は、利用者が `stealthweb setup` を実行したときに限る
-- `display` は Linux 専用で、PATH に `x11vnc` が要る。Linux の `login twitter` は PATH に `Xvfb` と `x11vnc` を要る。macOS・Windows の `login twitter` はこれらを要しない。VNC クライアントは利用者が用意する
+- `display` は Linux 専用で、PATH に `x11vnc` が要る。VNC クライアントは利用者が用意する
 - `fetch` の YouTube は `yt-dlp` を使う。一部の動画では字幕などの解決に外部の JavaScript runtime が必要になる。PATH 上で `yt-dlp` が利用できる Deno（`deno`）、Node.js（`node`）の順に自動選択する。どちらも使えないときは、runtime が必要な動画の取得は失敗する
 - `fetch` の GitHub は、`GITHUB_TOKEN` または `GH_TOKEN` 環境変数があれば認証付きで API を呼ぶ。Discussion は token が必須で、無いときは `github` の試行は失敗する
-- `login twitter` と `fetch` の `twifork` は X のアカウントを要る。`twifork` は `login twitter` が保存した Cookie を要る
-- `twifork[impersonate]` と `yt-dlp[curl-cffi]` は `curl-cffi` のバージョンが衝突するため、同時に有効化した環境では動作を保証しない
 - `mcp` は、MCP クライアントが `stealthweb mcp` を stdio のサーバーコマンド（`command` が `stealthweb`、`args` が `["mcp"]`）として起動することを前提とする。クライアント側のツール呼び出しの待機上限は、サーバー側の 300 秒より長くする
 
 ## 用語
@@ -70,32 +67,26 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 - ws エンドポイント: `serve` が公開する Playwright server の接続先 URL
 - 常駐ブラウザ: 既定のポート（9379）で待ち受ける `serve` の server が起動して所有する Camoucat
 - 枠: 常駐ブラウザを同時に使える `search` と `fetch` の件数。全エージェント合わせて4つ
-- VNC の接続先: Linux で `login twitter` または `serve` の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
-- state directory: OS 既定の state directory（Linux では `$XDG_STATE_HOME`、無ければ `~/.local/state`）配下の `stealthweb`。Linux 以外の置き場所は実装に委ねる
-- cache directory: OS 既定の cache directory（Linux では `$XDG_CACHE_HOME`、無ければ `~/.cache`）配下の `stealthweb`。Windows では `%LOCALAPPDATA%\stealthweb\Cache`
+- VNC の接続先: Linux で `serve` の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
+- state directory: 全 OS 共通で、`XDG_STATE_HOME` が絶対パスならその直下の `stealthweb`、それ以外は `~/.local/state/stealthweb`。`~` はユーザーのホームディレクトリを表す
 
 ## 共通の振る舞い
 
 ### ブラウザの表示モード
 
-| 条件 | 表示モード | `login twitter` |
-| --- | --- | --- |
-| Linux で `Xvfb` がある | 仮想ディスプレイ。stealthweb が `Xvfb` を空きのディスプレイ番号で起動し、そのディスプレイへ headed でブラウザを起動する。同時に複数起動してもディスプレイ番号が衝突しない番号を選ぶ | 同じ。専用の `Xvfb` と `x11vnc` を起動する |
-| Linux で `Xvfb` が無い | headless | 起動できない（「`stealthweb login twitter`」の表） |
-| macOS・Windows | headless | 実画面へ headed |
+| 条件 | 表示モード |
+| --- | --- |
+| Linux で `Xvfb` がある | 仮想ディスプレイ。stealthweb が `Xvfb` を空きのディスプレイ番号で起動し、そのディスプレイへ headed でブラウザを起動する。同時に複数起動してもディスプレイ番号が衝突しない番号を選ぶ |
+| Linux で `Xvfb` が無い | headless |
+| macOS・Windows | headless |
 
-`login twitter` 以外では、いずれのモードでも実画面にブラウザのウィンドウを表示しない。
+いずれのモードでも実画面にブラウザのウィンドウを表示しない。
 
 ### ブラウザの所有
 
-server と `login twitter` はそれぞれ専用のブラウザを所有する。`search`、`fetch`、`stealthweb browse` は常駐ブラウザを使い回し、利用終了後も server と常駐ブラウザは動き続ける。
+各 server は起動時に専用のブラウザを立ち上げ、所有する。`search`、`fetch`、`stealthweb browse` は常駐ブラウザを使い回し、利用終了後も server と常駐ブラウザは動き続ける。
 
-| ブラウザを使う主体 | 起動するタイミング | 閉じるタイミング |
-| --- | --- | --- |
-| `serve` / `serve start` / `serve restart` の server | server の起動時 | server の終了時 |
-| `login twitter` | コマンドの開始時（Linux では `Xvfb` と `x11vnc` も一緒に） | コマンドの終了時（Linux では `Xvfb` と `x11vnc` も一緒に） |
-
-`login twitter` では、ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗したときは、エラー 1行を stderr へ出力して終了コード 1 で終わる。Linux で共有ライブラリの不足によりブラウザを起動できないときは、そのエラーの行に `stealthweb setup` を実行する案内を添える。`login twitter` と server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
+server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
 
 ### 常駐ブラウザの利用
 
@@ -124,9 +115,7 @@ server と `login twitter` はそれぞれ専用のブラウザを所有する�
 | `fetch` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
 | `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
-| `fetch` の X の Cookie 認証による取得（`twifork`） | 120秒 |
-| Linux の `login twitter` または `display show` による `x11vnc` の起動完了待ち | 10秒 |
-| `login twitter` のログイン待ち（`auth_token` の出現待ち） | 10分（5秒間隔で検査） |
+| Linux の `display show` による `x11vnc` の起動完了待ち | 10秒 |
 | `serve stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
 | `serve stop` の、強制終了してからのプロセスの終了待ち | 2秒 |
 | `serve start` の、バックグラウンドの server の準備完了待ち（Camoucat 本体が導入済みのとき。ブラウザの起動と状態ファイルの書き込みを含む） | 90秒 |
@@ -161,12 +150,12 @@ server と `login twitter` はそれぞれ専用のブラウザを所有する�
 
 | 条件 | 結果 |
 | --- | --- |
-| 成功 | 結果（Markdown、JSON、ws エンドポイント、VNC の接続先、保存完了のメッセージ）だけを stdout へ出力し、終了コード 0 で終わる。各サブコマンドの表に stdout への出力が無いときは、stdout には何も出さない |
+| 成功 | 結果（Markdown、JSON、ws エンドポイント、VNC の接続先）だけを stdout へ出力し、終了コード 0 で終わる。各サブコマンドの表に stdout への出力が無いときは、stdout には何も出さない |
 | 失敗 | エラーの内容を 1行の stderr へ出力し、stdout には何も出さず、終了コード 1 で終わる |
-| 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログ、`login twitter` のログイン待ちの案内など） | stderr へ出力する。stdout には出さない |
+| 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログなど） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
-| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
-| `search`・`fetch`・`login twitter`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、`search`・`fetch`・`mcp` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放ち、`login twitter` はブラウザと `Xvfb`（Linux では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
+| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
+| `search`・`fetch`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。`search`・`fetch`・`mcp` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
 
@@ -299,7 +288,7 @@ Google は `hl` に常に `<code>` を設定する。Google の `gl`、Startpage
 
 ## `stealthweb fetch <url>`
 
-`<url>` のパターンごとに、サイト別の backend か Camoucat 経路で取得する。
+URL と CLI のオプションまたは MCP の引数に応じて、サイト別の backend か Camoucat 経路で取得する。
 
 ### 共通の規定
 
@@ -312,9 +301,22 @@ Google は `hl` に常に `<code>` を設定する。Google の `gl`、Startpage
 | 試行が失敗し、経路に次の backend がある | 取得 | 失敗した試行を `fallbacks` に記録し、次の backend を試行する |
 | 経路の最後の backend の試行が失敗した | 実行 | `Fetch failed: <backend>: <失敗理由>; <backend>: <失敗理由>` の形の 1行を stderr へ出力し、終了コード 1 で終わる。失敗理由は backend ごとに最後に失敗した段のものを、試行順に並べる |
 
+### Cookie ファイル
+
+CLI の `--cookies <file>` にはファイルのパスを、MCP の `cookies` には「ツールの入力」で定めるディレクトリ内のファイル名を指定する。
+
+ファイルの内容から Playwright の storage state JSON と Netscape 形式の `cookies.txt` を自動判別する。JSON では `cookies` 配列だけを使う。ファイルを読み込めない、または形式が不正なときは、ページを取得しない。CLI ではエラー 1行を stderr へ出力して終了コード 1 で終わる。MCP では `cookies` のツールエラーを返す。Cookie の値はエラーやログに出力しない。
+
+入力 URL のホストに適用できる Cookie だけを、このリクエストのブラウザコンテキストに限って使う。再試行時もページを開く前に適用する。ドメイン、サブドメインへの適用範囲、パス、有効期限、Secure などの制約を保ち、リダイレクトやページ内のリソースの取得でも、ファイル中の他サイトの Cookie は送信しない。
+
 ### 経路の選択
 
-URL のパターンは上から順に照合し、最初に一致した経路を使う。path は完全一致と明記したものを除き前方一致で、segment の境界で判定する（`/watch` は `/watch?v=<videoId>` に一致し、`/watchlater` には一致しない）。`<postId>`・`<questionId>`・`<arxivId>`・`<title>` のあとの path は無視する。`<postId>` は英数字、`<questionId>` は数字、`<tweetId>` は数字、`<videoId>` は英数字と `_`・`-`、`<arxivId>` は末尾に `v<n>` を含んでよい。GitHub の `<n>` は 1 以上の整数を表す数字で、先頭の `0` を除いた値を使う。X の検索の `q` と Hacker News の `id` は、値が空の parameter もあるものとして扱い、Hacker News の `id` の値は数字に限らない。例外として、X のユーザーページの `/<user>` は path が 1 segment のときだけ、GitHub の `/<owner>/<repo>` は path が 2 segment のときだけ一致する。
+次のいずれかに当てはまるときは、入力 URL をそのまま Camoucat 経路だけで取得する。`rss` を含むサイト別の backend は、取得に失敗した場合も試行しない。
+
+- CLI で `--no-adapters` または `--cookies <file>` を指定した
+- MCP で `noAdapters` が `true`、または `cookies` を指定した
+
+それ以外の場合は、URL のパターンを上から順に照合し、最初に一致した経路を使う。path は完全一致と明記したものを除き前方一致で、segment の境界で判定する（`/watch` は `/watch?v=<videoId>` に一致し、`/watchlater` には一致しない）。`<postId>`・`<questionId>`・`<arxivId>`・`<title>` のあとの path は無視する。`<postId>` は英数字、`<questionId>` は数字、`<tweetId>` は数字、`<videoId>` は英数字と `_`・`-`、`<arxivId>` は末尾に `v<n>` を含んでよい。GitHub の `<n>` は 1 以上の整数を表す数字で、先頭の `0` を除いた値を使う。X の検索の `q` と Hacker News の `id` は、値が空の parameter もあるものとして扱い、Hacker News の `id` の値は数字に限らない。例外として、X のユーザーページの `/<user>` は path が 1 segment のときだけ、GitHub の `/<owner>/<repo>` は path が 2 segment のときだけ一致する。
 
 | URL のパターン | 経路 |
 | --- | --- |
@@ -322,9 +324,9 @@ URL のパターンは上から順に照合し、最初に一致した経路を�
 | Stack Overflow の質問。host が `stackoverflow.com` または `www.stackoverflow.com` で、path が `/questions/<questionId>` | `stackoverflow` → `camoufox` |
 | Stack Exchange の他の全サイトの質問。host が Stack Exchange API のサイト一覧にある本サイトまたは Meta サイトのホスト名で、path が `/questions/<questionId>` | `stackexchange` → `camoufox` |
 | YouTube の動画。host が `youtube.com`・`www.youtube.com`・`m.youtube.com`・`music.youtube.com` で path が `/watch` に `v=<videoId>` の parameter を伴うもの、または `/shorts/<videoId>`。あるいは host が `youtu.be` で path が `/<videoId>` | `youtube` |
-| X のツイート。host が `x.com`・`twitter.com`（`www.`・`mobile.` の接頭辞を含む。以下同じ）で、path が `/<user>/status/<tweetId>`（`statuses` も同じ） | `login twitter` の Cookie ファイルの存在を確認できたときは `twifork` → `fxtwitter`、それ以外は `fxtwitter` → `twifork` |
-| X の検索。path が `/search` で `q` の parameter がある | `twifork` |
-| X のユーザーページ。path が `/<user>` で、`<user>` が X の機能ページの名前でない | `twifork` |
+| X のツイート。host が `x.com`・`twitter.com`（`www.`・`mobile.` の接頭辞を含む。以下同じ）で、path が `/<user>/status/<tweetId>`（`statuses` も同じ） | `fxtwitter` |
+| X の検索。path が `/search` で `q` の parameter がある | `camoufox` |
+| X のユーザーページ。path が `/<user>` で、`<user>` が X の機能ページの名前でない | `camoufox` |
 | GitHub のリポジトリ。host が `github.com` または `www.github.com` で、path が `/<owner>/<repo>` | `github` → `camoufox` |
 | GitHub の Issue・PR・Discussion。同じ host で、path が `/<owner>/<repo>/` のあとに `issues`・`pull`・`discussions` のいずれかと `/<n>` が続く | `github` → `camoufox` |
 | GitLab の公開リポジトリ。host が `gitlab.com` で、path が公開プロジェクトのルート `/<namespace>/<project>` に完全一致。`<namespace>` はサブグループを含んでよい。`/-/` 以降はプロジェクトのルートに含めない | `gitlab` → `camoufox` |
@@ -343,15 +345,14 @@ X の機能ページの名前は、`home`、`explore`、`notifications`、`messa
 
 ### サイト別の取得方法
 
-Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
 | `reddit` | RSS（正規化した URL の末尾に `.rss` を付けた URL。コメントは最大 500件）→ embed（`embed.reddit.com` で正規化した URL と同じ path）→ oEmbed（`www.reddit.com/oembed`）の順で取得する。前の段が失敗したときだけ次の段を試す |
 | `stackoverflow`、`stackexchange` | Stack Exchange API で入力 URL のサイトの質問と回答、各投稿の投票スコア（`score`）、各回答がベストアンサー（`accepted`）かどうかを取得する。回答は投票順・1ページ 100件・最大 500件。API が `backoff` を返したときは指定された秒数だけ待つ。API が失敗したときは同じサイトの質問フィード（正規化した URL と同じ host の `/feeds/question/<questionId>`）で質問と回答を取得する |
 | `youtube` | `yt-dlp` でメタデータと字幕 URL を取得する。字幕は手動字幕を優先し、無ければ自動字幕にする。言語は `ja` → `en` の順で、利用可能なものを使う。字幕の VTT を plain text に変換する。字幕を取得できないときは失敗にせず、字幕なしで出力する |
-| `fxtwitter` | `api.fxtwitter.com/status/<tweetId>` で本文・統計・メディア・引用ツイートを取得する |
-| `twifork` | `login twitter` が保存した Cookie で認証する。ツイートでは本文とリプライ、ユーザーページではツイート一覧、検索では検索結果を取得する。Cookie が無いときは `No Twitter cookies found. Run: stealthweb login twitter` を理由に失敗する |
+| `fxtwitter` | FxTwitter API v2（`api.fxtwitter.com/2/conversation/<tweetId>`）からログインなしで公開投稿の本文・統計・メディア・投票・引用ツイートとリプライを取得する |
 | `github` | REST API でリポジトリのメタデータと README、Issue・PR の本文とコメントを取得する。Issue・PR の通常コメントと PR のレビューコメントは、それぞれ API が返す順に先頭 500件まで取得する。Discussion は GraphQL で本文とコメントを取得し、token が必須である。token が無いときは `GitHub discussions require a GITHUB_TOKEN (or GH_TOKEN)` を理由に失敗する |
 | `gitlab` | GitLab REST API でリポジトリのメタデータと README、Issue・MR の本文を取得する。README が存在しない場合はメタデータだけで成功とする。Issue・MR のコメント（返信を含む）は GitLab GraphQL API で取得する。いずれも API キーは不要とする |
 | `devto` | Forem API で記事本文とコメント（返信を含む）を取得する |
@@ -369,8 +370,7 @@ Markdown の `- URL:`・`- Permalink:` と `--json` の `url` には、経路ご
 | `reddit` | `https://www.reddit.com/r/<sub>/comments/<postId>/`（slug があれば `<slug>/` を続ける） |
 | `stackoverflow`、`stackexchange` | `https://<host>/questions/<questionId>`（`www.stackoverflow.com` は `stackoverflow.com` とする） |
 | `youtube` | `https://www.youtube.com/watch?v=<videoId>` |
-| `fxtwitter`、ツイートの `twifork` | `https://x.com/<user>/status/<tweetId>` |
-| ユーザーページ・検索の `twifork` | 入力 URL |
+| `fxtwitter` | `https://x.com/<user>/status/<tweetId>` |
 | `github` | リポジトリは `https://github.com/<owner>/<repo>`。Issue・PR・Discussion は `https://github.com/<owner>/<repo>/` のあとに `issues`・`pull`・`discussions` のいずれかと `/<n>`（先頭の `0` を除いた値）を続けた URL |
 | `gitlab`、`devto` | API が返すプロジェクト・Issue・MR・記事の Web ページの URL |
 | `hackernews` | `https://news.ycombinator.com/item?id=<itemId>` |
@@ -381,7 +381,7 @@ Markdown の `- URL:`・`- Permalink:` と `--json` の `url` には、経路ご
 
 ### Camoucat 経路
 
-「経路の選択」で `camoufox` を含む経路では、直前の backend のすべての段が失敗したときに Camoucat で入力 URL を開く。
+「経路の選択」でほかの backend の後に `camoufox` を試す経路では、直前の backend のすべての段が失敗したときに Camoucat で入力 URL を開く。
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
@@ -405,13 +405,10 @@ Markdown の `- URL:`・`- Permalink:` と `--json` の `url` には、経路ご
 - YouTube
   - ヘッダー行は `# <title>`、`- Channel:`、`- URL:`、`- Published:`（upload_date が取れたとき）、`- Duration:`、`- Views:`（取れたとき）
   - `## Description` に説明、`## Transcript` に字幕の plain text を置く。字幕が無いときは `## Transcript` の下に `No subtitles available` を置く
-- ツイート（`fxtwitter`、ツイートの `twifork`）
+- ツイート（`fxtwitter`）
   - ヘッダー行は `# <author name> (@<screen_name>)`、`- Posted:`（ISO 8601。取れたとき）、`- URL:`、`- Stats:`（likes・retweets・replies のうち取れたものを `, ` で連結）
   - `## Tweet` に本文を置く。メディアがあるときは本文の後に `- Media: <url>` を 1行ずつ、投票があるときは `## Poll` に選択肢と票数、引用ツイートがあるときは `## Quoted tweet` に著者と本文を置く
-  - `twifork` のときは、`## Replies (<n> retrieved)` と `### <番号>. <author> (@<screen_name>)` のリプライを続ける
-- X のユーザーページ・検索（`twifork`）
-  - ヘッダー行は `# <header>`（ユーザーページは `<name> (@<screen_name>)`、検索は `Twitter search: <query>`）、`- URL:`。Cookie から取得した情報があれば補足する
-  - `## Tweets (<n> retrieved)` に、`### <番号>. <author> (@<screen_name>)` と本文を置く。メディア URL があるときは `- Media: <url>` を置く
+  - `## Replies (<n> retrieved)` に取得したリプライの件数を示し、リプライごとに `### <番号>. <author> (@<screen_name>)` と本文を置く
 - GitHub のリポジトリ
   - ヘッダー行は `# <owner>/<repo>`、`- Author:`（owner の login）、`- URL:`、`- Description:`（あれば）、`- Stars: <n>`、`- Language:`（あれば）
   - `## README` に README の原文を置く。README が無いときは `No README found` を置く
@@ -476,7 +473,6 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 | `stackexchange` | `StackExchange` |
 | `youtube` | `YouTube` |
 | `fxtwitter` | `Twitter` |
-| `twifork` | `Twitter` |
 | `github` | `GitHub` |
 | `gitlab` | `GitLab` |
 | `devto` | `DEV Community` |
@@ -486,52 +482,15 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 | `rss` | `RSS` |
 | `camoufox` | `camoufox+trafilatura` |
 
-## `stealthweb login twitter`
-
-Camoucat で X のログイン画面を開き、利用者がブラウザで手動でログインしたら、その Cookie を保存する。保存した Cookie は `fetch` の `twifork` が使う。CLI は認証情報を受け取らない。Linux・macOS・Windows で動く。
-
-### OS ごとの準備と終了
-
-| OS | 準備 | 終了時（成否にかかわらず） |
-| --- | --- | --- |
-| Linux | 空きのディスプレイ番号で `Xvfb` を起動する。そのディスプレイで `x11vnc` を接続拒否の状態で起動する。下記の待受確認に成功したら接続受付を開く。ブラウザをそのディスプレイへ headed で起動する。準備ができた時点で状態ファイルを書く | ブラウザ、`x11vnc`、`Xvfb` を止める。止まったことを確認できたら状態ファイルを削除する。確認できなかったときは状態ファイルを残す |
-| macOS・Windows | ブラウザを実画面へ headed で起動する。`Xvfb`・`x11vnc`・状態ファイル・ログファイルは使わず、二重起動も防がない | ブラウザを閉じる |
-
-### 状態ファイルとログファイル
-
-Linux の `login twitter` は、`Xvfb`・`x11vnc`・ブラウザの準備ができた時点で、自分のプロセス ID、`x11vnc` と `Xvfb` のプロセス ID、ディスプレイ番号を、state directory の `login-twitter.json` へ書く。`display show` / `display hide` は、ログイン画面の `x11vnc` をこのファイルで特定する。
-
-Linux の `login twitter` が起動した `Xvfb` と `x11vnc` の出力は、state directory の `login-twitter.log` へ追記する。`login twitter` 自身の stderr はログファイルに書かず、そのまま出力する。
-
-Linux の `login twitter` と `display` は、記録したプロセスを PID だけでなく、所有者・実行ファイル・起動時刻で識別する。PID が別のプロセスに再利用されていれば、元のプロセスは終了したものとして扱い、別のプロセスは操作しない。
-
-### 画面共有の待受確認
-
-`login twitter` と `display show` は、接続受付を開く前に、`127.0.0.1:5900` で待ち受けていることを確認する。IPv4・IPv6 の 5900 番ポートの待受先がすべてループバックで、待受プロセスがすべて対象の `x11vnc` であることも確認する。確認できなければ接続受付を開かず、エラー 1行を stderr へ出力し、終了コード 1 で終了する。
-
-### 振る舞い
-
-| 条件・状態 | 操作 | 結果 |
-| --- | --- | --- |
-| 実行 | 起動 | OS ごとの準備を行い、`https://x.com/login` を開く |
-| Linux で PATH に `Xvfb` または `x11vnc` が無い | 実行 | 未対応である旨をエラー 1行として stderr へ出力し、終了コード 1 で終了する |
-| Linux で同じ state directory を使う `login twitter` が準備中、または状態ファイルに記録された `login twitter` が生存している | 実行 | `login twitter is already running.` を stderr へ出力し、終了コード 1 で終了する |
-| Linux で記録された `login twitter` の同一性を判定できない | 起動 | 状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する |
-| Linux で状態ファイルがあるが、記録された `login twitter` のプロセスが生存していない | 起動 | 記録された `x11vnc` と `Xvfb` のプロセスが生存していれば止める。止められたことを確認できたら状態ファイルを削除して続行する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する |
-| Linux でポート 5900 が既に使われている | 起動 | `VNC port 5900 is already in use.` を stderr へ出力し、終了コード 1 で終了する |
-| Linux で `x11vnc` が上限内に起動しない、または起動に失敗した | 起動 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
-| 準備後 | 待ち合わせ | ログイン待ちである旨を stderr へ出力する。Linux ではあわせて、VNC クライアントで VNC の接続先へ接続できる旨と、`stealthweb display show` / `stealthweb display hide` で共有を開閉できる旨を出力する。x.com または twitter.com のいずれかのドメインの Cookie に `auth_token` が現れるまで検査する |
-| `auth_token` を確認した | 保存 | x.com と twitter.com の Cookie を `{<name>: <value>}` の JSON にして、cache directory の `twitter-cookies.json` へ保存する（既にあれば上書きする。同名の Cookie があるときは、x.com の値が空でなければ（`auth_token` は空白のみでなければ）x.com の値を使う）。`Logged in. Cookies saved to <path>` を 1行 stdout へ出力し、終了コード 0 で終了する |
-| ログイン待ちが上限の 10分に達した | 実行 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
-| 実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 処理を完了せず、OS ごとの表の「終了時」に従ってプロセスを止め、終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
-
 ## `stealthweb display show` / `stealthweb display hide`
 
 `display` は Linux で既存の仮想ディスプレイを VNC で共有する。`serve` の自動操作は Playwright クライアント側で一時中断する。利用者は共有中のブラウザを手動操作できる。`show` / `hide` はブラウザを再起動せず、ページと Playwright の接続を維持する。共有終了後は手動操作の結果を保った同じセッションで自動操作を再開できる。
 
-`show` の候補は、同じ state directory の状態ファイルで確認できる、稼働中の `login twitter` と仮想ディスプレイを使う各 `serve` の画面。ポートや起動順で優先しない。終了済みのプロセスと headless のブラウザは候補に含めない。
+`show` の候補は、同じ state directory の状態ファイルで確認できる、仮想ディスプレイを使って稼働中の各 `serve` の画面。ポートや起動順で優先しない。終了済みのプロセスと headless のブラウザは候補に含めない。
 
-`hide` の対象は、同じ state directory の `login twitter` または `serve` に属し、ポート 5900 で待ち受けていると確認できた `x11vnc`。他に未共有の画面があっても、その待受だけを操作する。
+`hide` の対象は、同じ state directory の `serve` に属し、ポート 5900 で待ち受けていると確認できた `x11vnc`。他に未共有の画面があっても、その待受だけを操作する。
+
+`display` は、記録したプロセスを PID だけでなく、所有者・実行ファイル・起動時刻で識別する。PID が別のプロセスに再利用されていれば、元のプロセスは終了したものとして扱い、別のプロセスは操作しない。
 
 `serve` の画面では、その server が現在使っている `Xvfb` と、その画面の共有のために `show` で起動した `x11vnc` の両方の同一性を確認する。ディスプレイ番号の一致だけでは対象とみなさない。`x11vnc` の出力は対象の `serve-<port>.log` に追記し、`display` の stdout・stderr には流さない。
 
@@ -540,12 +499,15 @@ Linux の `login twitter` と `display` は、記録したプロセスを PID �
 | Linux 以外である、または PATH に `x11vnc` が無い | `show` / `hide` | 理由を示して失敗する |
 | 候補が無い、複数ある、または状態ファイルの破損などで対象を一意に確認できない | `show` | 共有状態を変えず、理由を示して失敗する |
 | 候補が 1つで、対象の `x11vnc` が稼働中 | `show` | 「画面共有の待受確認」後に接続受付を開く。既に受付中の場合も含め、VNC の接続先を 1行 stdout へ出力する |
-| 唯一の候補が `serve` で、対象の `x11vnc` は未起動、ポート 5900 は空き | `show` | その画面で `x11vnc` を接続拒否の状態で起動する。「画面共有の待受確認」後に接続受付を開き、VNC の接続先を 1行 stdout へ出力する |
+| 候補が 1つで、対象の `x11vnc` は未起動、ポート 5900 は空き | `show` | その画面で `x11vnc` を接続拒否の状態で起動する。「画面共有の待受確認」後に接続受付を開き、VNC の接続先を 1行 stdout へ出力する |
 | 共有対象の `x11vnc` を確認できず、新規起動の条件も満たさない | `show` | 他の画面やプロセスを操作せず、理由を示して失敗する |
 | 対象の待受を一意に確認できない（待受が無い場合を含む） | `hide` | `x11vnc` を起動せず、他の画面やプロセスを操作せずに失敗する |
-| `login twitter` の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` は止めない |
-| `serve` の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` を止め、ログイン画面の共有に使えるようポート 5900 を解放する |
+| `serve` の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` を止め、ポート 5900 を解放する |
 | `x11vnc` が上限内に起動しない、起動に失敗した、または接続受付の開閉に失敗した | `show` / `hide` | 理由を示して失敗する。`show` で起動した `x11vnc` はその `show` が失敗したら止める |
+
+### 画面共有の待受確認
+
+`display show` は、接続受付を開く前に、`127.0.0.1:5900` で待ち受けていることを確認する。IPv4・IPv6 の 5900 番ポートの待受先がすべてループバックで、待受プロセスがすべて対象の `x11vnc` であることも確認する。確認できなければ接続受付を開かず、エラー 1行を stderr へ出力し、終了コード 1 で終了する。
 
 ## `stealthweb serve`
 
@@ -636,9 +598,13 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 | ツール | `inputSchema` | 枠を取る前に行う検証 |
 | --- | --- | --- |
 | `search` | `query`（必須、文字列）、`lang`（任意、文字列） | `query` が空白だけではない |
-| `fetch` | `url`（必須、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL |
+| `fetch` | `url`（必須、文字列）、`noAdapters`（任意、真偽値、既定は `false`）、`cookies`（任意、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`cookies` を指定した場合は、下記のファイル名・読み取り範囲と「Cookie ファイル」の形式を満たす |
 
 `inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。
+
+`cookies` には、MCP サーバーの環境変数 `STEALTHWEB_COOKIES_DIR` が指すディレクトリ直下のファイル名だけを指定できる。環境変数が未設定または空文字列なら、state directory 直下の `cookies` ディレクトリを使う。指定したディレクトリやファイルが存在しない場合、別の場所は探さない。`cookies` を省略した呼び出しでは、Cookie ファイルを読み込まない。
+
+空の名前、`.`、`..`、絶対パス、ディレクトリを含むパスは受け付けない。シンボリックリンクなどを介してディレクトリ外のファイルを読み取らない。指定範囲内の通常ファイルと確認できない場合は、ブラウザを起動せず `cookies` のツールエラーを返す。
 
 ### ツールの出力
 

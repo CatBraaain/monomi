@@ -10,7 +10,6 @@ BACKEND_DISPLAY_NAMES: dict[BackendName, str] = {
     "stackexchange": "StackExchange",
     "youtube": "YouTube",
     "fxtwitter": "Twitter",
-    "twifork": "Twitter",
     "github": "GitHub",
     "gitlab": "GitLab",
     "devto": "DEV Community",

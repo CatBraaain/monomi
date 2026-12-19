@@ -10,7 +10,6 @@ BackendName = Literal[
     "stackexchange",
     "youtube",
     "fxtwitter",
-    "twifork",
     "github",
     "gitlab",
     "devto",

@@ -17,7 +17,7 @@ from typing import Any, Literal, cast
 
 import pytest
 
-from stealthweb import login as login_module
+from stealthweb import x11vnc as x11vnc_module
 from stealthweb.args import ServeCommand
 from stealthweb.browser.xvfb import XvfbProcess
 from stealthweb.serve import commands as commands_module
@@ -170,7 +170,7 @@ def _configure_serve_paths(
         "get_serve_log_path",
         lambda port: state_dir / f"serve-{port}.log",
     )
-    monkeypatch.setattr(login_module, "stop_x11vnc_sharing", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(x11vnc_module, "stop_x11vnc_sharing", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(commands_module, "SERVE_POLL_INTERVAL_SEC", 0.005)
     return state_dir / "serve-9379.json", state_dir / "serve-9379.log"
 
@@ -391,7 +391,7 @@ def test_run_serve_stops_screen_sharing_before_xvfb_on_exit(
     _, xvfb = _patch_foreground_happy_deps(monkeypatch, use_xvfb=True)
     shutdown_order: list[tuple[Any, ...]] = []
     monkeypatch.setattr(
-        login_module,
+        x11vnc_module,
         "stop_x11vnc_sharing",
         lambda screen, started_at, *, log_path: (
             shutdown_order.append(("x11vnc", screen is xvfb, started_at, log_path)) or True
@@ -417,7 +417,7 @@ def test_run_serve_warns_but_removes_state_when_x11vnc_exit_is_unconfirmed(
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
     _patch_foreground_happy_deps(monkeypatch, use_xvfb=True)
-    monkeypatch.setattr(login_module, "stop_x11vnc_sharing", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(x11vnc_module, "stop_x11vnc_sharing", lambda *_args, **_kwargs: False)
 
     err_stream = io.StringIO()
     assert run_serve(port=9379, stdout=io.StringIO(), stderr=err_stream) == 0
@@ -2017,10 +2017,7 @@ def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_pat
     }
     if "SYSTEMROOT" in os.environ:
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
-    state_root = (
-        tmp_path / "Library" / "Application Support" if sys.platform == "darwin" else tmp_path
-    )
-    state_dir = state_root / "stealthweb"
+    state_dir = tmp_path / "stealthweb"
     state_dir.mkdir(parents=True)
     log = state_dir / f"serve-{port}.log"
     state = state_dir / f"serve-{port}.json"

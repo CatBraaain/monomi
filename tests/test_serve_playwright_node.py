@@ -82,6 +82,7 @@ def test_launch_playwright_server_passes_options_strips_pwdebug_and_closes_clean
 ) -> None:
     capture_file = tmp_path / "captured.json"
     log_file = tmp_path / "serve.log"
+    monkeypatch.setenv("DEBUG", "pw:protocol")
     monkeypatch.setenv("PWDEBUG", "1")
     monkeypatch.setenv("npm_config_pwdebug", "1")
     monkeypatch.setenv("npm_package_config_pwdebug", "1")
@@ -96,6 +97,7 @@ module.exports = {{
       console.error("stub-node-stderr-line");
       fs.writeFileSync({json.dumps(str(capture_file))}, JSON.stringify({{
         options,
+        debug: process.env.DEBUG ?? null,
         pwdebug: process.env.PWDEBUG ?? null,
         npmPwdebug: process.env.npm_config_pwdebug ?? null,
         npmPkgPwdebug: process.env.npm_package_config_pwdebug ?? null,
@@ -140,6 +142,7 @@ module.exports = {{
         assert captured["options"]["handleSIGINT"] is False
         assert captured["options"]["handleSIGTERM"] is False
         assert captured["options"]["handleSIGHUP"] is False
+        assert captured["debug"] is None
         assert captured["pwdebug"] is None
         assert captured["npmPwdebug"] is None
         assert captured["npmPkgPwdebug"] is None

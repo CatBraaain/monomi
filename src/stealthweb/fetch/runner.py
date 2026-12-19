@@ -4,6 +4,7 @@ import importlib
 import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from functools import partial
 from typing import TYPE_CHECKING
 
 from stealthweb.fetch.format import extract_title_from_markdown, format_error_reason
@@ -23,6 +24,8 @@ from stealthweb.fetch.types import (
 from stealthweb.signals import DeadlineExceededError, check_deadline, current_deadline
 
 if TYPE_CHECKING:
+    from playwright.async_api import StorageStateCookie
+
     from stealthweb.browser.session import BrowserClient, BrowserSession
 
 BackendHandler = Callable[[RouteMatch, "BrowserClient | None"], Awaitable[BackendOutcome]]
@@ -34,7 +37,6 @@ _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
     "stackexchange": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
     "youtube": ("stealthweb.fetch.youtube", "fetch_youtube"),
     "fxtwitter": ("stealthweb.fetch.twitter", "fetch_fxtwitter"),
-    "twifork": ("stealthweb.fetch.twitter", "fetch_twifork"),
     "github": ("stealthweb.fetch.github", "fetch_github"),
     "gitlab": ("stealthweb.fetch.gitlab", "fetch_gitlab"),
     "devto": ("stealthweb.fetch.devto", "fetch_devto"),
@@ -50,11 +52,18 @@ async def execute_fetch(
     url: str,
     *,
     session: BrowserClient | None = None,
+    no_adapters: bool = False,
+    cookies: list[StorageStateCookie] | None = None,
     backend_overrides: Mapping[BackendName, BackendHandler] | None = None,
     deadline: float | None = None,
 ) -> FetchResponse:
-    validated_url = validate_fetch_url(url)
-    route = route_url(validated_url)
+    if no_adapters or cookies is not None:
+        validated_url = validate_fetch_url(url)
+        route = RouteMatch(
+            backends=("camoufox",), normalized_url=validated_url, params={}, input_url=validated_url
+        )
+    else:
+        route = route_url(url)
 
     fallbacks: list[FetchFallback] = []
     last_failures: list[FetchFallback] = []
@@ -65,7 +74,7 @@ async def execute_fetch(
     try:
         for backend in route.backends:
             check_deadline(deadline)
-            handler = _resolve_backend_handler(backend, backend_overrides)
+            handler = _resolve_backend_handler(backend, backend_overrides, cookies or [])
             if backend == "camoufox" and active_session is None:
                 from stealthweb.browser.session import BrowserSession
 
@@ -91,11 +100,11 @@ async def execute_fetch(
                 last_failures.append(FetchFallback(backend=backend, error=exc.error))
                 continue
             except Exception as exc:
-                from stealthweb.browser.session import BrowserLaunchError
+                from stealthweb.browser.session import BrowserLaunchError, redact_browser_secrets
 
                 if isinstance(exc, BrowserLaunchError):
                     raise
-                reason = format_error_reason(exc)
+                reason = redact_browser_secrets(format_error_reason(exc))
                 fallbacks.append(FetchFallback(backend=backend, error=reason))
                 last_failures.append(FetchFallback(backend=backend, error=reason))
                 continue
@@ -132,15 +141,12 @@ async def execute_fetch(
 def _resolve_backend_handler(
     backend: BackendName,
     backend_overrides: Mapping[BackendName, BackendHandler] | None,
+    cookies: list[StorageStateCookie],
 ) -> BackendHandler:
     if backend_overrides is not None and backend in backend_overrides:
         return backend_overrides[backend]
-    return _load_backend_handler(backend)
-
-
-def _load_backend_handler(backend: BackendName) -> BackendHandler:
     if backend == "camoufox":
-        return _camoufox_backend_handler
+        return partial(_camoufox_backend_handler, cookies=cookies)
     module_name, attr_name = _BACKEND_IMPORT_SPECS[backend]
     module = importlib.import_module(module_name)
     handler: BackendHandler = getattr(module, attr_name)
@@ -150,9 +156,11 @@ def _load_backend_handler(backend: BackendName) -> BackendHandler:
 async def _camoufox_backend_handler(
     route: RouteMatch,
     session: BrowserClient | None,
+    *,
+    cookies: list[StorageStateCookie],
 ) -> BackendOutcome:
     from stealthweb.fetch.camoufox_backend import fetch_via_camoufox
 
     if session is None:
         raise RuntimeError("BrowserSession is required for camoufox backend")
-    return await fetch_via_camoufox(session, route.input_url)
+    return await fetch_via_camoufox(session, route.input_url, cookies=cookies)

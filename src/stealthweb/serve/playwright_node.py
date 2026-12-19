@@ -29,7 +29,9 @@ _RESOURCE_CLEANUP_TIMEOUT_SEC = 8.0
 _ConfigPhase = Literal["pending", "sending", "sent"]
 _MIN_LAUNCH_TIMEOUT_MS = 1
 _MS_PER_SEC = 1000.0
-_PWDEBUG_ENV_KEYS_LOWER = frozenset({"pwdebug", "npm_config_pwdebug", "npm_package_config_pwdebug"})
+_PWDEBUG_ENV_KEYS_LOWER = frozenset(
+    {"debug", "pwdebug", "npm_config_pwdebug", "npm_package_config_pwdebug"}
+)
 _LAUNCH_STEP_ERRORS = (
     CamoufoxError,
     XvfbError,
