@@ -2,6 +2,7 @@ import os
 import re
 from urllib.parse import SplitResult, parse_qs, unquote, urlencode, urlsplit
 
+from stealthweb.fetch.stackexchange_sites import stackexchange_site
 from stealthweb.fetch.types import InvalidFetchUrlError, RouteMatch
 from stealthweb.paths import get_twitter_cookies_path
 
@@ -27,7 +28,6 @@ X_FUNCTION_PAGES: frozenset[str] = frozenset(
 )
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
-_STACKOVERFLOW_HOSTS = frozenset({"stackoverflow.com", "www.stackoverflow.com"})
 _YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
 _X_HOSTS = frozenset(
     {
@@ -45,6 +45,70 @@ _GITHUB_SECTION_KINDS = {
     "pull": "pull",
     "discussions": "discussion",
 }
+_GITLAB_TOP_LEVEL_ROUTES = frozenset(
+    [
+        "-",
+        ".well-known",
+        "404.html",
+        "422.html",
+        "500.html",
+        "502.html",
+        "503.html",
+        "admin",
+        "api",
+        "apple-touch-icon.png",
+        "assets",
+        "dashboard",
+        "deploy.html",
+        "explore",
+        "favicon.ico",
+        "favicon.png",
+        "groups",
+        "health_check",
+        "help",
+        "import",
+        "jwt",
+        "login",
+        "o",
+        "oauth",
+        "profile",
+        "projects",
+        "public",
+        "robots.txt",
+        "s",
+        "search",
+        "sitemap",
+        "sitemap.xml",
+        "sitemap.xml.gz",
+        "slash-command-logo.png",
+        "snippets",
+        "unsubscribes",
+        "uploads",
+        "users",
+        "v2",
+    ]
+)
+_GITLAB_WILDCARD_ROUTES = frozenset(
+    [
+        "badges",
+        "blame",
+        "blob",
+        "builds",
+        "commits",
+        "create",
+        "create_dir",
+        "edit",
+        "files",
+        "find_file",
+        "new",
+        "preview",
+        "raw",
+        "refs",
+        "tree",
+        "update",
+        "wikis",
+    ]
+)
 _WIKIPEDIA_NON_LANG_SUBDOMAINS = frozenset({"www", "m"})
 _TWEET_STATUS_SEGMENTS = frozenset({"status", "statuses"})
 
@@ -59,7 +123,7 @@ _CONTROL_CHAR_LIMIT = 0x20
 _DEL_CHAR_CODE = 0x7F
 _REDDIT_MIN_SEGMENTS = 4
 _REDDIT_SLUG_INDEX = 4
-_SO_MIN_SEGMENTS = 2
+_SE_MIN_SEGMENTS = 2
 _YOUTUBE_SHORTS_MIN_SEGMENTS = 2
 _TWEET_MIN_SEGMENTS = 3
 _GITHUB_REPO_SEGMENTS = 2
@@ -102,13 +166,15 @@ def route_url(url: str) -> RouteMatch:
 
     matchers = (
         _match_reddit,
-        _match_stackoverflow,
+        _match_stackexchange,
         _match_youtube,
         _match_x_tweet,
         _match_x_search,
         _match_x_user,
         _match_github_repo,
         _match_github_item,
+        _match_gitlab,
+        _match_devto,
         _match_hackernews,
         _match_wikipedia,
         _match_arxiv,
@@ -163,25 +229,30 @@ def _match_reddit(
     )
 
 
-def _match_stackoverflow(
+def _match_stackexchange(
     input_url: str,
     _parsed: SplitResult,
     hostname: str,
     segments: list[str],
 ) -> RouteMatch | None:
-    if hostname not in _STACKOVERFLOW_HOSTS or len(segments) < _SO_MIN_SEGMENTS:
+    if len(segments) < _SE_MIN_SEGMENTS or segments[0] != "questions":
         return None
-    if segments[0] != "questions":
-        return None
-
     question_id = segments[1]
     if not _is_ascii_digits(question_id):
         return None
 
+    host = "stackoverflow.com" if hostname == "www.stackoverflow.com" else hostname
+    site = stackexchange_site(host)
+    if site is None:
+        return None
+
+    params = {"question_id": question_id}
+    if site != "stackoverflow":
+        params["site"] = site
     return RouteMatch(
-        backends=("stackoverflow",),
-        normalized_url=f"https://stackoverflow.com/questions/{question_id}",
-        params={"question_id": question_id},
+        backends=("stackoverflow" if site == "stackoverflow" else "stackexchange", "camoufox"),
+        normalized_url=f"https://{host}/questions/{question_id}",
+        params=params,
         input_url=input_url,
     )
 
@@ -329,6 +400,69 @@ def _match_github_item(
             "repo": repo,
             "number": number,
         },
+        input_url=input_url,
+    )
+
+
+def _match_gitlab(
+    input_url: str,
+    _parsed: SplitResult,
+    hostname: str,
+    segments: list[str],
+) -> RouteMatch | None:
+    if hostname != "gitlab.com" or segments[0].lower() in _GITLAB_TOP_LEVEL_ROUTES:
+        return None
+
+    params = {}
+    project = segments
+    if "-" in segments:
+        separator = segments.index("-")
+        project = segments[:separator]
+        match segments[separator + 1 :]:
+            case ["issues" | "work_items" | "merge_requests" as section, iid]:
+                if not _is_ascii_digits(iid) or not iid.lstrip("0"):
+                    return None
+                api_section = "issues" if section == "work_items" else section
+                params = {"section": api_section, "iid": iid.lstrip("0")}
+            case _:
+                return None
+
+    if len(project) < 2 or any(part.lower() in _GITLAB_WILDCARD_ROUTES for part in project[1:]):
+        return None
+    for part in project:
+        if part in {".", ".."} or part.lower().endswith((".atom", ".git")):
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*", part):
+            return None
+
+    params["project"] = "/".join(project)
+    return RouteMatch(
+        backends=("gitlab", "camoufox"),
+        normalized_url=input_url,
+        params=params,
+        input_url=input_url,
+    )
+
+
+def _match_devto(
+    input_url: str,
+    _parsed: SplitResult,
+    hostname: str,
+    segments: list[str],
+) -> RouteMatch | None:
+    if hostname != "dev.to" or len(segments) != 2:
+        return None
+
+    author, slug = segments
+    if author in {"feed", "t", "tags", "search", "api", "settings", "comments"}:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", author) or not re.fullmatch(r"[A-Za-z0-9_-]+", slug):
+        return None
+
+    return RouteMatch(
+        backends=("devto", "camoufox"),
+        normalized_url=input_url,
+        params={"author": author, "slug": slug},
         input_url=input_url,
     )
 

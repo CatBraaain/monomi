@@ -105,10 +105,13 @@ def test_format_camoufox_markdown_ends_with_url_line_when_only_the_title_heading
     [
         ("reddit", "Reddit"),
         ("stackoverflow", "StackOverflow"),
+        ("stackexchange", "StackExchange"),
         ("youtube", "YouTube"),
         ("fxtwitter", "Twitter"),
         ("twifork", "Twitter"),
         ("github", "GitHub"),
+        ("gitlab", "GitLab"),
+        ("devto", "DEV Community"),
         ("hackernews", "HackerNews"),
         ("wikipedia", "Wikipedia"),
         ("arxiv", "arXiv"),

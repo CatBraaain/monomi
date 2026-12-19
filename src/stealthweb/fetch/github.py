@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import httpx
 
-from stealthweb.fetch.format import format_error_reason
+from stealthweb.fetch.format import ThreadComment, format_error_reason, render_thread_markdown
 from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, fetch_http
 from stealthweb.fetch.types import BackendFailedError, BackendOutcome, RouteMatch
 
@@ -72,12 +72,6 @@ class _ThreadTarget:
 
 
 _GitHubTarget = _RepoTarget | _ThreadTarget
-
-
-@dataclass(frozen=True)
-class _GitHubComment:
-    author: str | None
-    body: str
 
 
 async def fetch_github(
@@ -210,13 +204,13 @@ async def _fetch_issue_markdown(
         token=token,
         client=client,
     )
-    return _render_thread_markdown(
+    return render_thread_markdown(
         title=_optional_single_line(issue_payload.get("title")),
         author=_nested_login(issue_payload, "user"),
         url=target.normalized_url,
         state=_optional_single_line(issue_payload.get("state")),
         labels=_extract_rest_labels(issue_payload.get("labels")),
-        body=_optional_str(issue_payload.get("body")) or "",
+        body=(_optional_str(issue_payload.get("body")) or "").strip(),
         comments=comments,
     )
 
@@ -243,13 +237,13 @@ async def _fetch_pull_markdown(
         token=token,
         client=client,
     )
-    return _render_thread_markdown(
+    return render_thread_markdown(
         title=_optional_single_line(pull_payload.get("title")),
         author=_nested_login(pull_payload, "user"),
         url=target.normalized_url,
         state=_resolve_pull_state(pull_payload),
         labels=_extract_rest_labels(pull_payload.get("labels")),
-        body=_optional_str(pull_payload.get("body")) or "",
+        body=(_optional_str(pull_payload.get("body")) or "").strip(),
         comments=[*issue_comments, *review_comments],
     )
 
@@ -272,7 +266,7 @@ async def _fetch_discussion_markdown(
     page = discussion
     seen_comments: set[str] = set()
     seen_labels: set[str] = set()
-    comments: list[_GitHubComment] = []
+    comments: list[ThreadComment] = []
     labels: list[str] = []
 
     while True:
@@ -293,13 +287,13 @@ async def _fetch_discussion_markdown(
         )
         page = await _fetch_discussion_page(variables, token=token, client=client)
 
-    return _render_thread_markdown(
+    return render_thread_markdown(
         title=_optional_single_line(discussion.get("title")),
         author=_nested_login(discussion, "author"),
         url=target.normalized_url,
         state=_resolve_discussion_state(discussion),
         labels=labels,
-        body=_optional_str(discussion.get("body")) or "",
+        body=(_optional_str(discussion.get("body")) or "").strip(),
         comments=comments,
     )
 
@@ -370,8 +364,8 @@ async def _fetch_paginated_comments(
     *,
     token: str | None,
     client: httpx.AsyncClient | None,
-) -> list[_GitHubComment]:
-    comments: list[_GitHubComment] = []
+) -> list[ThreadComment]:
+    comments: list[ThreadComment] = []
     page = 1
     seen_pages: set[bytes] = set()
     while True:
@@ -393,7 +387,7 @@ async def _fetch_paginated_comments(
             if not isinstance(raw_comment, Mapping):
                 continue
             comments.append(
-                _GitHubComment(
+                ThreadComment(
                     author=_nested_login(raw_comment, "user"),
                     body=(_optional_str(raw_comment.get("body")) or "").strip(),
                 )
@@ -435,38 +429,6 @@ def _render_repo_markdown(
         ["", "## README", "", readme_text if readme_text is not None else "No README found"]
     )
     return "\n".join(lines)
-
-
-def _render_thread_markdown(
-    *,
-    title: str | None,
-    author: str | None,
-    url: str,
-    state: str | None,
-    labels: list[str],
-    body: str,
-    comments: list[_GitHubComment],
-) -> str:
-    lines = [f"# {title}", ""] if title else []
-    if author is not None:
-        lines.append(f"- Author: {author}")
-    lines.append(f"- URL: {url}")
-    if state is not None:
-        lines.append(f"- State: {state}")
-    if labels:
-        lines.append(f"- Labels: {', '.join(labels)}")
-
-    lines.extend(["", "## Body"])
-    if body:
-        lines.extend(["", body.strip()])
-    lines.extend(["", f"## Comments ({len(comments)} retrieved)"])
-    for index, comment in enumerate(comments, start=1):
-        if comment.author:
-            lines.extend(["", f"### {index}. {comment.author}"])
-        if comment.body:
-            lines.extend(["", comment.body])
-
-    return "\n".join(lines).strip()
 
 
 def _repo_api_path(owner: str, repo: str) -> str:
@@ -513,7 +475,7 @@ def _extract_graphql_labels(raw_labels: Any) -> list[str]:
     return _extract_rest_labels(raw_labels.get("nodes"))
 
 
-def _extract_discussion_comments(discussion: Mapping[str, Any]) -> list[_GitHubComment]:
+def _extract_discussion_comments(discussion: Mapping[str, Any]) -> list[ThreadComment]:
     comments_block = discussion.get("comments")
     if not isinstance(comments_block, Mapping):
         return []
@@ -521,12 +483,12 @@ def _extract_discussion_comments(discussion: Mapping[str, Any]) -> list[_GitHubC
     if not isinstance(nodes, list):
         return []
 
-    comments: list[_GitHubComment] = []
+    comments: list[ThreadComment] = []
     for node in nodes:
         if not isinstance(node, Mapping):
             continue
         comments.append(
-            _GitHubComment(
+            ThreadComment(
                 author=_nested_login(node, "author"),
                 body=(_optional_str(node.get("body")) or "").strip(),
             )

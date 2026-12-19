@@ -7,10 +7,13 @@ from typing import Literal
 BackendName = Literal[
     "reddit",
     "stackoverflow",
+    "stackexchange",
     "youtube",
     "fxtwitter",
     "twifork",
     "github",
+    "gitlab",
+    "devto",
     "hackernews",
     "wikipedia",
     "arxiv",

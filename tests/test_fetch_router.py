@@ -132,9 +132,61 @@ def test_route_url_matches_stackoverflow_questions(
     expected_question_id: str,
 ) -> None:
     route = route_url(input_url)
-    assert route.backends == ("stackoverflow",)
+    assert route.backends == ("stackoverflow", "camoufox")
     assert route.normalized_url == f"https://stackoverflow.com/questions/{expected_question_id}"
     assert route.params == {"question_id": expected_question_id}
+
+
+@pytest.mark.parametrize(
+    ("hostname", "site"),
+    [
+        ("meta.stackoverflow.com", "meta.stackoverflow"),
+        ("ja.stackoverflow.com", "ja.stackoverflow"),
+        ("superuser.com", "superuser"),
+        ("mathoverflow.net", "mathoverflow.net"),
+        ("unix.stackexchange.com", "unix"),
+        ("unix.meta.stackexchange.com", "unix.meta"),
+    ],
+)
+def test_route_url_normalizes_stackexchange_question(hostname: str, site: str) -> None:
+    url = f"http://{hostname}/questions/123/slug?x=1#456"
+    route = route_url(url)
+    assert route.backends == ("stackexchange", "camoufox")
+    assert route.normalized_url == f"https://{hostname}/questions/123"
+    assert route.params == {"site": site, "question_id": "123"}
+    assert route.input_url == url
+
+
+@pytest.mark.parametrize("project", ["alice/tool", "org/sub-group/team/tool.py"])
+@pytest.mark.parametrize(
+    ("path_section", "api_section"),
+    [
+        ("issues", "issues"),
+        ("work_items", "issues"),
+        ("merge_requests", "merge_requests"),
+        (None, None),
+    ],
+)
+def test_route_url_matches_gitlab_project_and_threads(
+    project: str, path_section: str | None, api_section: str | None
+) -> None:
+    path = f"{project}/-/{path_section}/007" if path_section else project
+    url = f"https://gitlab.com/{path}/?foo=bar#note_1"
+    route = route_url(url)
+    assert route.backends == ("gitlab", "camoufox")
+    params = {"project": project}
+    if api_section:
+        params.update(section=api_section, iid="7")
+    assert route.params == params
+    assert route.input_url == url
+
+
+def test_route_url_matches_devto_article() -> None:
+    url = "https://dev.to/my_org/my-article-2ev8?ref=home"
+    route = route_url(url)
+    assert route.backends == ("devto", "camoufox")
+    assert route.params == {"author": "my_org", "slug": "my-article-2ev8"}
+    assert route.input_url == url
 
 
 @pytest.mark.parametrize(
@@ -409,7 +461,32 @@ def test_route_url_matches_arxiv_new_and_old_ids(
         "https://notreddit.com/r/python/comments/abc123/",
         "https://www.reddit.com/r/python/comments/not-alnum/",
         "https://stackoverflow.com/questions/tagged/python",
-        "https://meta.stackoverflow.com/questions/12345",
+        "https://unknown.stackexchange.com/questions/12345",
+        "https://superuser.com/questions/tagged/python",
+        "https://gitlab.example.com/org/project",
+        "https://gitlab.com/group//project",
+        "https://gitlab.com/users/sign_in",
+        "https://gitlab.com/explore/projects",
+        "https://gitlab.com/api/v4/projects",
+        "https://gitlab.com/groups/org/subgroup",
+        "https://gitlab.com/group/project/blob/main/README.md",
+        "https://gitlab.com/group/project.git",
+        "https://gitlab.com/group/../project",
+        "https://gitlab.com/group/project.atom",
+        "https://gitlab.com/group/project/-/issues.atom",
+        "https://gitlab.com/group/project/-/tree/main",
+        "https://gitlab.com/group/project/-/issues/0",
+        "https://gitlab.com/group/project/-/work_items/0",
+        "https://gitlab.com/group/project/-/work_items/3/extra",
+        "https://gitlab.com/group/project/-/merge_requests/1/diffs",
+        "https://gitlab.com/group/project/-/issues/3/extra",
+        "https://gitlab.com/group/project/-/issues/3.atom",
+        "https://dev.to/feed/alice",
+        "https://dev.to/t/python",
+        "https://dev.to/alice",
+        "https://dev.to/alice/article/comments",
+        "https://dev.to//article",
+        "https://dev.to/alice/..",
         "https://www.youtube.com/watch",
         "https://www.youtube.com/channel/UC123",
         "https://x.com/search",

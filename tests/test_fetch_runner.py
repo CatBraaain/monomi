@@ -100,6 +100,10 @@ async def test_execute_fetch_reuses_one_client_per_fetch_without_sharing_cookies
         return client
 
     monkeypatch.setattr(httpx, "AsyncClient", make_client)
+
+    async def fail_browser(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BackendFailedError("captcha")
+
     url = "https://stackoverflow.com/questions/12345"
     for attempt in (1, 2):
         if question_status == 200:
@@ -108,14 +112,48 @@ async def test_execute_fetch_reuses_one_client_per_fetch_without_sharing_cookies
             expected_paths = [question_path, f"{question_path}/answers"]
         else:
             with pytest.raises(FetchFailedError) as failure:
-                await execute_fetch(url)
-            assert failure.value.failures == [FetchFallback("stackoverflow", "http 502")]
+                await execute_fetch(url, backend_overrides={"camoufox": fail_browser})
+            assert failure.value.failures == [
+                FetchFallback("stackoverflow", "http 502"),
+                FetchFallback("camoufox", "captcha"),
+            ]
             expected_paths = [question_path, "/feeds/question/12345"]
 
         assert [request.url.path for request in requests] == expected_paths * attempt
         assert all("cookie" not in request.headers for request in requests)
         assert len(clients) == attempt
         assert clients[-1].is_closed
+
+
+@pytest.mark.parametrize(
+    ("url", "backend", "errors"),
+    [
+        ("https://stackoverflow.com/questions/1/title", "stackoverflow", ["http 403", "http 502"]),
+        ("https://askubuntu.com/questions/1/title", "stackexchange", ["http 403", "http 502"]),
+        ("https://gitlab.com/group/project/-/issues/1", "gitlab", ["http 403"]),
+        ("https://dev.to/org/article", "devto", ["http 403"]),
+    ],
+)
+async def test_site_failure_opens_original_url_and_preserves_failed_stages(
+    monkeypatch: pytest.MonkeyPatch, url: str, backend: BackendName, errors: list[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502 if request.url.path.startswith("/feeds/") else 403)
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda: client_class(transport=httpx.MockTransport(handler))
+    )
+
+    async def browser(_session: Any, input_url: str) -> BackendOutcome:
+        assert input_url == url
+        return BackendOutcome(body="Page", url=input_url)
+
+    monkeypatch.setattr(camoufox_backend, "fetch_via_camoufox", browser)
+    result = await execute_fetch(url, session=SpyBrowserSession())
+    assert result.backend == "camoufox"
+    assert result.url == url
+    assert result.fallbacks == [FetchFallback(backend, error) for error in errors]
 
 
 async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_backend(
@@ -532,10 +570,13 @@ def test_backend_import_specs_match_fixed_module_and_function_contract() -> None
     expected: dict[BackendName, tuple[str, str]] = {
         "reddit": ("stealthweb.fetch.reddit", "fetch_reddit"),
         "stackoverflow": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
+        "stackexchange": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
         "youtube": ("stealthweb.fetch.youtube", "fetch_youtube"),
         "fxtwitter": ("stealthweb.fetch.twitter", "fetch_fxtwitter"),
         "twifork": ("stealthweb.fetch.twitter", "fetch_twifork"),
         "github": ("stealthweb.fetch.github", "fetch_github"),
+        "gitlab": ("stealthweb.fetch.gitlab", "fetch_gitlab"),
+        "devto": ("stealthweb.fetch.devto", "fetch_devto"),
         "hackernews": ("stealthweb.fetch.hackernews", "fetch_hackernews"),
         "wikipedia": ("stealthweb.fetch.wikipedia", "fetch_wikipedia"),
         "arxiv": ("stealthweb.fetch.arxiv", "fetch_arxiv"),

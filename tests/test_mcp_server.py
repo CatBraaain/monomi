@@ -123,9 +123,12 @@ EXPECTED_FETCH_INPUT_SCHEMA: dict[str, Any] = {
 EXPECTED_BACKENDS = [
     "Reddit",
     "StackOverflow",
+    "StackExchange",
     "YouTube",
     "Twitter",
     "GitHub",
+    "GitLab",
+    "DEV Community",
     "HackerNews",
     "Wikipedia",
     "arXiv",

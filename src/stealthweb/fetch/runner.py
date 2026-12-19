@@ -31,10 +31,13 @@ _MS_PER_SEC = 1000.0
 _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
     "reddit": ("stealthweb.fetch.reddit", "fetch_reddit"),
     "stackoverflow": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
+    "stackexchange": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
     "youtube": ("stealthweb.fetch.youtube", "fetch_youtube"),
     "fxtwitter": ("stealthweb.fetch.twitter", "fetch_fxtwitter"),
     "twifork": ("stealthweb.fetch.twitter", "fetch_twifork"),
     "github": ("stealthweb.fetch.github", "fetch_github"),
+    "gitlab": ("stealthweb.fetch.gitlab", "fetch_gitlab"),
+    "devto": ("stealthweb.fetch.devto", "fetch_devto"),
     "hackernews": ("stealthweb.fetch.hackernews", "fetch_hackernews"),
     "wikipedia": ("stealthweb.fetch.wikipedia", "fetch_wikipedia"),
     "arxiv": ("stealthweb.fetch.arxiv", "fetch_arxiv"),

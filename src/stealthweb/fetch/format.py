@@ -1,4 +1,5 @@
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from stealthweb.fetch.types import BackendName, FetchResponse
@@ -6,10 +7,13 @@ from stealthweb.fetch.types import BackendName, FetchResponse
 BACKEND_DISPLAY_NAMES: dict[BackendName, str] = {
     "reddit": "Reddit",
     "stackoverflow": "StackOverflow",
+    "stackexchange": "StackExchange",
     "youtube": "YouTube",
     "fxtwitter": "Twitter",
     "twifork": "Twitter",
     "github": "GitHub",
+    "gitlab": "GitLab",
+    "devto": "DEV Community",
     "hackernews": "HackerNews",
     "wikipedia": "Wikipedia",
     "arxiv": "arXiv",
@@ -20,6 +24,45 @@ BACKEND_DISPLAY_NAMES: dict[BackendName, str] = {
 _H1_HEADING_RE = re.compile(r"^# (.+)$", re.MULTILINE)
 _NUMBERED_SUBHEADING_RE = re.compile(r"^#{2,3} \d+\. (.+)$", re.MULTILINE)
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
+
+
+@dataclass(frozen=True)
+class ThreadComment:
+    author: str | None
+    body: str
+
+
+def render_thread_markdown(
+    *,
+    title: str | None,
+    author: str | None,
+    url: str,
+    body: str,
+    comments: list[ThreadComment],
+    body_heading: str = "Body",
+    state: str | None = None,
+    labels: list[str] | None = None,
+) -> str:
+    lines = [f"# {title}", ""] if title else []
+    if author is not None:
+        lines.append(f"- Author: {author}")
+    lines.append(f"- URL: {url}")
+    if state is not None:
+        lines.append(f"- State: {state}")
+    if labels:
+        lines.append(f"- Labels: {', '.join(labels)}")
+
+    lines.extend(["", f"## {body_heading}"])
+    if body:
+        lines.extend(["", body.strip("\r\n")])
+    lines.extend(["", f"## Comments ({len(comments)} retrieved)"])
+    for index, comment in enumerate(comments, start=1):
+        if comment.author:
+            lines.extend(["", f"### {index}. {comment.author}"])
+        if comment.body:
+            lines.extend(["", comment.body])
+
+    return "\n".join(lines).strip()
 
 
 def extract_title_from_markdown(markdown: str) -> str | None:

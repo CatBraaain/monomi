@@ -6,6 +6,7 @@ import json
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin
 
 from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, fetch_http
 from stealthweb.fetch.markup import (
@@ -22,7 +23,6 @@ if TYPE_CHECKING:
     from stealthweb.browser.session import BrowserSession
 
 _SE_API_BASE_URL = "https://api.stackexchange.com/2.3"
-_SO_FEED_BASE_URL = "https://stackoverflow.com/feeds/question"
 _ANSWERS_PAGE_SIZE = 100
 _MAX_ANSWERS = 500
 _FEED_ACCEPT_HEADER = "application/atom+xml, application/xml, */*"
@@ -69,13 +69,15 @@ async def fetch_stackoverflow(
     _ = session
     question_id = route.params.get("question_id")
     if not question_id:
-        raise BackendFailedError("error: missing Stack Overflow question_id")
+        site_name = route.params.get("site", "Stack Overflow")
+        raise BackendFailedError(f"error: missing {site_name} question_id")
 
     permalink = route.normalized_url
     stage_failures: list[str] = []
 
     try:
-        api_result = await _fetch_from_stackexchange_api(question_id)
+        site = route.params.get("site", "stackoverflow")
+        api_result = await _fetch_from_stackexchange_api(question_id, site)
         markdown = render_stackoverflow_markdown(
             permalink=permalink,
             question_id=question_id,
@@ -86,7 +88,7 @@ async def fetch_stackoverflow(
         stage_failures.append(exc.error)
 
     try:
-        feed_entries = await _fetch_from_question_feed(question_id)
+        feed_entries = await _fetch_from_question_feed(route, question_id)
         markdown = render_stackoverflow_markdown(
             permalink=permalink,
             question_id=question_id,
@@ -159,10 +161,10 @@ def render_stackoverflow_markdown(
     return "\n".join(lines).strip()
 
 
-async def _fetch_from_stackexchange_api(question_id: str) -> StackOverflowApiResult:
+async def _fetch_from_stackexchange_api(question_id: str, site: str) -> StackOverflowApiResult:
     question_payload = await _fetch_se_api_json(
         f"{_SE_API_BASE_URL}/questions/{question_id}",
-        params={"site": "stackoverflow", "filter": "withbody"},
+        params={"site": site, "filter": "withbody"},
     )
     question = _parse_api_question(question_payload, question_id)
 
@@ -172,7 +174,7 @@ async def _fetch_from_stackexchange_api(question_id: str) -> StackOverflowApiRes
         answers_payload = await _fetch_se_api_json(
             f"{_SE_API_BASE_URL}/questions/{question_id}/answers",
             params={
-                "site": "stackoverflow",
+                "site": site,
                 "filter": "withbody",
                 "order": "desc",
                 "sort": "votes",
@@ -181,12 +183,16 @@ async def _fetch_from_stackexchange_api(question_id: str) -> StackOverflowApiRes
             },
         )
         page_items = answers_payload.get("items")
-        if not isinstance(page_items, list) or not page_items:
+        if not isinstance(page_items, list) or not all(
+            isinstance(item, dict) for item in page_items
+        ):
+            raise BackendFailedError(
+                f"error: invalid StackExchange API answers for question {question_id}"
+            )
+        if not page_items:
             break
 
-        for raw_item in page_items:
-            if isinstance(raw_item, dict):
-                answers.append(_parse_api_answer(raw_item))
+        answers.extend(_parse_api_answer(item) for item in page_items)
 
         has_more = bool(answers_payload.get("has_more"))
         should_continue = has_more and len(answers) < _MAX_ANSWERS
@@ -233,16 +239,20 @@ async def _sleep_for_backoff(payload: dict[str, Any]) -> None:
         await asyncio.sleep(float(raw_backoff))
 
 
-async def _fetch_from_question_feed(question_id: str) -> tuple[StackOverflowFeedEntry, ...]:
+async def _fetch_from_question_feed(
+    route: RouteMatch, question_id: str
+) -> tuple[StackOverflowFeedEntry, ...]:
+    feed_url = urljoin(route.normalized_url, f"/feeds/question/{question_id}")
     http_response = await fetch_http(
-        f"{_SO_FEED_BASE_URL}/{question_id}",
+        feed_url,
         headers={"Accept": _FEED_ACCEPT_HEADER},
         timeout_sec=HTTP_REQUEST_TIMEOUT_SEC,
     )
     entries = parse_stackoverflow_atom(http_response.text)
     if not entries:
+        site_name = route.params.get("site", "Stack Overflow")
         raise BackendFailedError(
-            f"error: Stack Overflow question feed returned no entries for {question_id}"
+            f"error: {site_name} question feed returned no entries for {question_id}"
         )
     return entries
 

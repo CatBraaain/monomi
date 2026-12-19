@@ -61,7 +61,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 - engine: 検索エンジン。優先順は `google`（Google）、`startpage`（Startpage）、`duckduckgo`（DuckDuckGo）、`bing`（Bing）、`brave`（Brave）とする
 - parser: 検索ページの HTML から結果を取り出す処理
-- backend: `fetch` の取得方法の種別。`reddit`、`stackoverflow`、`youtube`、`fxtwitter`、`twifork`、`github`、`hackernews`、`wikipedia`、`arxiv`、`rss`、`camoufox` の 11つ
+- backend: `fetch` の取得方法の種別。経路の名前と表示名は「JSON の `backend` の値」に示す
 - 段: 1つの backend の中で順に試す取得方法の各段階（例: `reddit` の RSS・embed・oEmbed）。1つの backend が 1つの取得方法だけのとき、段は 1つである
 - 経路: `fetch` で、URL のパターンに対応して試行する backend の列。「経路の選択」で定める
 - Camoucat 経路: `camoufox` backend による取得。Camoucat でページを描き、trafilatura で本文を取り出す
@@ -122,7 +122,7 @@ server と `login twitter` はそれぞれ専用のブラウザを所有する�
 | 検索結果または challenge / captcha の出現待ち | 各試行で 10秒（250ms 間隔で検査） |
 | `search` の Google の opaque なリンクの解決 | リンクごとに 15秒 |
 | `fetch` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
-| `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、StackExchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
+| `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
 | `fetch` の X の Cookie 認証による取得（`twifork`） | 120秒 |
 | Linux の `login twitter` または `display show` による `x11vnc` の起動完了待ち | 10秒 |
@@ -314,22 +314,28 @@ Google は `hl` に常に `<code>` を設定する。Google の `gl`、Startpage
 
 ### 経路の選択
 
-URL のパターンは上から順に照合し、最初に一致した経路を使う。path はすべて前方一致で、segment の境界で判定する（`/watch` は `/watch?v=<videoId>` に一致し、`/watchlater` には一致しない）。`<postId>`・`<questionId>`・`<arxivId>`・`<title>` のあとの path は無視する。`<postId>` は英数字、`<questionId>` は数字、`<tweetId>` は数字、`<videoId>` は英数字と `_`・`-`、`<arxivId>` は末尾に `v<n>` を含んでよい。GitHub の `<n>` は 1 以上の整数を表す数字で、先頭の `0` を除いた値を使う。X の検索の `q` と Hacker News の `id` は、値が空の parameter もあるものとして扱い、Hacker News の `id` の値は数字に限らない。例外として、X のユーザーページの `/<user>` は path が 1 segment のときだけ、GitHub の `/<owner>/<repo>` は path が 2 segment のときだけ一致する。
+URL のパターンは上から順に照合し、最初に一致した経路を使う。path は完全一致と明記したものを除き前方一致で、segment の境界で判定する（`/watch` は `/watch?v=<videoId>` に一致し、`/watchlater` には一致しない）。`<postId>`・`<questionId>`・`<arxivId>`・`<title>` のあとの path は無視する。`<postId>` は英数字、`<questionId>` は数字、`<tweetId>` は数字、`<videoId>` は英数字と `_`・`-`、`<arxivId>` は末尾に `v<n>` を含んでよい。GitHub の `<n>` は 1 以上の整数を表す数字で、先頭の `0` を除いた値を使う。X の検索の `q` と Hacker News の `id` は、値が空の parameter もあるものとして扱い、Hacker News の `id` の値は数字に限らない。例外として、X のユーザーページの `/<user>` は path が 1 segment のときだけ、GitHub の `/<owner>/<repo>` は path が 2 segment のときだけ一致する。
 
 | URL のパターン | 経路 |
 | --- | --- |
 | Reddit の投稿。host が `reddit.com` または `*.reddit.com` で、path が `/r/<sub>/comments/<postId>` | `reddit` |
-| Stack Overflow の質問。host が `stackoverflow.com` または `www.stackoverflow.com` で、path が `/questions/<questionId>` | `stackoverflow` |
+| Stack Overflow の質問。host が `stackoverflow.com` または `www.stackoverflow.com` で、path が `/questions/<questionId>` | `stackoverflow` → `camoufox` |
+| Stack Exchange の他の全サイトの質問。host が Stack Exchange API のサイト一覧にある本サイトまたは Meta サイトのホスト名で、path が `/questions/<questionId>` | `stackexchange` → `camoufox` |
 | YouTube の動画。host が `youtube.com`・`www.youtube.com`・`m.youtube.com`・`music.youtube.com` で path が `/watch` に `v=<videoId>` の parameter を伴うもの、または `/shorts/<videoId>`。あるいは host が `youtu.be` で path が `/<videoId>` | `youtube` |
 | X のツイート。host が `x.com`・`twitter.com`（`www.`・`mobile.` の接頭辞を含む。以下同じ）で、path が `/<user>/status/<tweetId>`（`statuses` も同じ） | `login twitter` の Cookie ファイルの存在を確認できたときは `twifork` → `fxtwitter`、それ以外は `fxtwitter` → `twifork` |
 | X の検索。path が `/search` で `q` の parameter がある | `twifork` |
 | X のユーザーページ。path が `/<user>` で、`<user>` が X の機能ページの名前でない | `twifork` |
 | GitHub のリポジトリ。host が `github.com` または `www.github.com` で、path が `/<owner>/<repo>` | `github` → `camoufox` |
 | GitHub の Issue・PR・Discussion。同じ host で、path が `/<owner>/<repo>/` のあとに `issues`・`pull`・`discussions` のいずれかと `/<n>` が続く | `github` → `camoufox` |
+| GitLab の公開リポジトリ。host が `gitlab.com` で、path が公開プロジェクトのルート `/<namespace>/<project>` に完全一致。`<namespace>` はサブグループを含んでよい。`/-/` 以降はプロジェクトのルートに含めない | `gitlab` → `camoufox` |
+| GitLab の公開プロジェクトの Issue・マージリクエスト（MR）。同じ host で、path が上記ルートに、Issue は `/-/issues/<iid>` または `/-/work_items/<iid>`、MR は `/-/merge_requests/<iid>` を続けたものに完全一致。`<iid>` はプロジェクト内の番号（正の整数） | `gitlab` → `camoufox` |
+| DEV Community の記事。host が `dev.to` で、path が `/<author>/<slug>` に完全一致。`<author>` は記事を公開したユーザーまたは組織のアカウント名 | `devto` → `camoufox` |
 | Hacker News の item。host が `news.ycombinator.com` で、path が `/item` で `id` の parameter がある | `hackernews` |
 | Wikipedia の記事。host が `<lang>.wikipedia.org` で、path が `/wiki/<title>` | `wikipedia` |
 | arXiv の abs。host が `arxiv.org` で、path が `/abs/<arxivId>` | `arxiv` |
 | 上記以外 | `rss` → `camoufox` |
+
+GitLab の Atom フィードや DEV Community の `/feed/<user>` など、両サイトのフィード URL は「上記以外」に該当する。
 
 `rss` の HTTP 要求が失敗したときは、HTTP 要求の失敗理由を記録して `camoufox` へ進む。HTTP 要求が成功しても、応答を RSS / Atom / RDF のいずれとしても解析できない、またはエントリが 0件のときは、`fallbacks` に `{"backend":"RSS","error":"response is not a feed (no RSS/Atom entries)"}` を記録して `camoufox` へ進む。この解析失敗は、全経路が失敗したときの `Fetch failed:` の行には含めない。
 
@@ -337,16 +343,18 @@ X の機能ページの名前は、`home`、`explore`、`notifications`、`messa
 
 ### サイト別の取得方法
 
-Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`）では、途中の段が失敗して後の段で成功した試行でも、失敗した段を `{backend, error}` として `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`twifork` の Cookie が無いときと `github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
 | `reddit` | RSS（正規化した URL の末尾に `.rss` を付けた URL。コメントは最大 500件）→ embed（`embed.reddit.com` で正規化した URL と同じ path）→ oEmbed（`www.reddit.com/oembed`）の順で取得する。前の段が失敗したときだけ次の段を試す |
-| `stackoverflow` | StackExchange API（質問と、回答は投票順・1ページ 100件・最大 500件。API が `backoff` を返したときは指定された秒数だけ待つ）→ 質問フィード（`stackoverflow.com/feeds/question/<questionId>`）の順で取得する |
+| `stackoverflow`、`stackexchange` | Stack Exchange API で入力 URL のサイトの質問と回答、各投稿の投票スコア（`score`）、各回答がベストアンサー（`accepted`）かどうかを取得する。回答は投票順・1ページ 100件・最大 500件。API が `backoff` を返したときは指定された秒数だけ待つ。API が失敗したときは同じサイトの質問フィード（正規化した URL と同じ host の `/feeds/question/<questionId>`）で質問と回答を取得する |
 | `youtube` | `yt-dlp` でメタデータと字幕 URL を取得する。字幕は手動字幕を優先し、無ければ自動字幕にする。言語は `ja` → `en` の順で、利用可能なものを使う。字幕の VTT を plain text に変換する。字幕を取得できないときは失敗にせず、字幕なしで出力する |
 | `fxtwitter` | `api.fxtwitter.com/status/<tweetId>` で本文・統計・メディア・引用ツイートを取得する |
 | `twifork` | `login twitter` が保存した Cookie で認証する。ツイートでは本文とリプライ、ユーザーページではツイート一覧、検索では検索結果を取得する。Cookie が無いときは `No Twitter cookies found. Run: stealthweb login twitter` を理由に失敗する |
 | `github` | REST API でリポジトリのメタデータと README、Issue・PR の本文とコメントを取得する。Issue・PR の通常コメントと PR のレビューコメントは、それぞれ API が返す順に先頭 500件まで取得する。Discussion は GraphQL で本文とコメントを取得し、token が必須である。token が無いときは `GitHub discussions require a GITHUB_TOKEN (or GH_TOKEN)` を理由に失敗する |
+| `gitlab` | GitLab REST API でリポジトリのメタデータと README、Issue・MR の本文を取得する。README が存在しない場合はメタデータだけで成功とする。Issue・MR のコメント（返信を含む）は GitLab GraphQL API で取得する。いずれも API キーは不要とする |
+| `devto` | Forem API で記事本文とコメント（返信を含む）を取得する |
 | `hackernews` | Algolia API（`hn.algolia.com/api/v1/items/<itemId>`）でタイトル・ポイント・コメントツリーを取得する |
 | `wikipedia` | MediaWiki action API で plain text の本文を取得する |
 | `arxiv` | arXiv API でタイトル・著者・カテゴリ・abstract を取得する |
@@ -359,11 +367,12 @@ Markdown の `- URL:`・`- Permalink:` と `--json` の `url` には、経路ご
 | 経路 | 値 |
 | --- | --- |
 | `reddit` | `https://www.reddit.com/r/<sub>/comments/<postId>/`（slug があれば `<slug>/` を続ける） |
-| `stackoverflow` | `https://stackoverflow.com/questions/<questionId>` |
+| `stackoverflow`、`stackexchange` | `https://<host>/questions/<questionId>`（`www.stackoverflow.com` は `stackoverflow.com` とする） |
 | `youtube` | `https://www.youtube.com/watch?v=<videoId>` |
 | `fxtwitter`、ツイートの `twifork` | `https://x.com/<user>/status/<tweetId>` |
 | ユーザーページ・検索の `twifork` | 入力 URL |
 | `github` | リポジトリは `https://github.com/<owner>/<repo>`。Issue・PR・Discussion は `https://github.com/<owner>/<repo>/` のあとに `issues`・`pull`・`discussions` のいずれかと `/<n>`（先頭の `0` を除いた値）を続けた URL |
+| `gitlab`、`devto` | API が返すプロジェクト・Issue・MR・記事の Web ページの URL |
 | `hackernews` | `https://news.ycombinator.com/item?id=<itemId>` |
 | `wikipedia` | `https://<lang>.wikipedia.org/wiki/<title>` |
 | `arxiv` | `https://arxiv.org/abs/<arxivId>`（末尾の `v<n>` は除く） |
@@ -372,7 +381,7 @@ Markdown の `- URL:`・`- Permalink:` と `--json` の `url` には、経路ご
 
 ### Camoucat 経路
 
-Camoucat 経路へは、`github` の試行が失敗したあと、`rss` の試行が HTTP 要求に失敗したあと、`rss` の試行で HTTP 要求は成功したが応答を解析できなかったあとに進む。
+「経路の選択」で `camoufox` を含む経路では、直前の backend のすべての段が失敗したときに Camoucat で入力 URL を開く。
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
@@ -385,12 +394,12 @@ Camoucat 経路へは、`github` の試行が失敗したあと、`rss` の試�
 
 ### Markdown の出力
 
-サイト別の backend と `rss` は、`- URL:` または `- Permalink:` の行（どちらを出すかは以下のとおり）に「`url` の正規化」の値を置き、次の構造をとる。値を取得できたフィールドだけを出力し、取れなかったフィールドの行は出力しない。`<title>` が取れないときは `# <title>` の行と `### <番号>. <title>` の行を、`<author>` が取れないときは `- Author:` の行と `### <番号>. <author>` の行を出力しない。Stack Overflow の回答は、`accepted` または `score` があるときは `### <番号>. (<括弧内の項目>)` を出力する。
+サイト別の backend と `rss` は、`- URL:` または `- Permalink:` の行（どちらを出すかは以下のとおり）に「`url` の正規化」の値を置き、次の構造をとる。値を取得できたフィールドだけを出力し、取れなかったフィールドの行は出力しない。`<title>` が取れないときは `# <title>` の行と `### <番号>. <title>` の行を、`<author>` が取れないときは `- Author:` の行と `### <番号>. <author>` の行を出力しない。Stack Exchange（Stack Overflow を含む）の回答は、`accepted` または `score` があるときは `### <番号>. (<括弧内の項目>)` を出力する。
 
 - Reddit
   - ヘッダー行は `# <title>`、`- Author:`、`- Permalink:`、`- Updated:`（feed の更新日時を取得できたとき）、`- Comments:`（常に出力。feed を取得できたときは `<n> fetched`、feed に表示コメント数があるときは `<n> fetched / <m> displayed`、取得できなかったときは `unavailable`。embed から表示コメント数が取れるときは `unavailable (Reddit displays <m>)`）
   - `## Post` に投稿本文、`## Comments (<n> retrieved)`（feed を取得できたとき）にコメントを置く。コメントは `### <番号>. <author>` で、コメントのスコアと返信階層は RSS に無い旨の注記を入れる
-- Stack Overflow
+- Stack Exchange（Stack Overflow を含む）
   - ヘッダー行は `# <title>`、`- Author:`、`- Permalink:`。API で取得できたときは `- Score:`、`- Answers: <n> retrieved / <total> total`、`- Tags:` を加える
   - `## Question` に質問本文、`## Answers (<n> retrieved)` に回答を置く。回答は `### <番号>. <author>` で、accept 済みの回答は `accepted`、score のある回答は `score <n>` を括弧内にカンマ区切りで添える。フィードだけで取得したときは、score・accepted・投票順が取れない旨の注記を入れる
 - YouTube
@@ -409,6 +418,12 @@ Camoucat 経路へは、`github` の試行が失敗したあと、`rss` の試�
 - GitHub の Issue・PR・Discussion
   - ヘッダー行は `# <title>`、`- Author:`、`- URL:`、`- State:`（PR は `open` / `closed` / `merged`）、`- Labels:`（あれば）
   - `## Body` に本文、`## Comments (<n> retrieved)` にコメントを置く。コメントは `### <番号>. <author>` で、issue comments を先に、PR はその後に review comments を置く。Discussion も同じ構造を使う
+- GitLab のリポジトリ
+  - ヘッダー行は `# <namespace>/<project>`、`- URL:`、`- Description:`（あれば）
+  - `## README` に README の原文を置く。README が無いときは `No README found` を置く
+- GitLab の Issue・MR、DEV Community の記事
+  - ヘッダー行は `# <title>`、`- Author:`、`- URL:`
+  - Issue・MR は `## Body`、記事は `## Article` に本文を置く。`## Comments (<n> retrieved)` に、コメントごとに `### <番号>. <author>` と本文を置く
 - Hacker News
   - ヘッダー行は `# <title>`、`- Author:`、`- URL:`、`- Link:`（item がリンクを持つとき）、`- Points: <n>`、`- Comments: <n>`
   - item に投稿本文があるときは `## Post` に投稿本文を置く
@@ -448,7 +463,7 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 }
 ```
 
-`url` は「`url` の正規化」の値、`body` は「Markdown の出力」の Markdown とする。`title` は `body` から抽出する。最初の `# <text>` 見出し、なければ最初の `## <数字>. <text>` / `### <数字>. <text>` 見出しのテキスト（前後の空白を除く）を使い、該当する見出しが無ければ `title` を省略する。`fallbacks` は、成功した試行より前に失敗した試行ごとに（同じ backend の再試行を含む）試行順に並べる。複数の段を持つ backend では、成功した試行の中で失敗した段も含める（「サイト別の取得方法」）。失敗した先行試行も失敗した段も無いときは `fallbacks` を省略する。
+`url` は「`url` の正規化」の値、`body` は「Markdown の出力」の Markdown とする。`title` は `body` から抽出する。最初の `# <text>` 見出し、なければ最初の `## <数字>. <text>` / `### <数字>. <text>` 見出しのテキスト（前後の空白を除く）を使い、該当する見出しが無ければ `title` を省略する。`fallbacks` は、成功した試行より前に失敗した試行ごとに（同じ backend の再試行を含む）試行順に並べる。複数の段を持つ backend では「サイト別の取得方法」に従い、試行単位ではなく失敗した段ごとに記録する。失敗した先行試行も失敗した段も無いときは `fallbacks` を省略する。
 
 #### JSON の `backend` の値
 
@@ -458,10 +473,13 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 | --- | --- |
 | `reddit` | `Reddit` |
 | `stackoverflow` | `StackOverflow` |
+| `stackexchange` | `StackExchange` |
 | `youtube` | `YouTube` |
 | `fxtwitter` | `Twitter` |
 | `twifork` | `Twitter` |
 | `github` | `GitHub` |
+| `gitlab` | `GitLab` |
+| `devto` | `DEV Community` |
 | `hackernews` | `HackerNews` |
 | `wikipedia` | `Wikipedia` |
 | `arxiv` | `arXiv` |

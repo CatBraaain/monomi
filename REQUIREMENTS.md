@@ -23,7 +23,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 ## 期待する成果
 
 - 利用者が `stealthweb search "<query>"` で、全検索エンジンの結果を URL ごとにまとめた一覧を Markdown または JSON で得られる。検索言語を指定でき、一部の検索エンジンが失敗しても、他の検索エンジンの結果を利用できる
-- 利用者が `stealthweb fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・Reddit・Stack Overflow・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
+- 利用者が `stealthweb fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・GitLab.com の公開プロジェクト・DEV Community・Reddit・Stack Overflow を含む Stack Exchange 全サイト・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
 - 利用者が `stealthweb login twitter` で X に手動でログインし、ログイン状態を保存できる。保存したログイン状態で `stealthweb fetch` がログインを要る情報を取得できる。ログイン中の画面は `stealthweb display show` / `stealthweb display hide` で共有・非公開にできる
 - 複数のエージェントが `search` と `fetch` で `serve` の常駐ブラウザを使い回せる。あらかじめ起動しておけば初回から利用でき、未起動ならブラウザが必要になった時点で自動起動する
 - コーディングエージェントが `stealthweb browse` で接続先を指定せずに同じ常駐ブラウザを操作し、複数のコマンドにわたって同じページで作業を続けられる

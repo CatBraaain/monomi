@@ -8,12 +8,15 @@ import pytest
 from stealthweb.fetch import stackoverflow as so_module
 from stealthweb.fetch.router import route_url
 from stealthweb.fetch.runner import execute_fetch
+from stealthweb.fetch.stackexchange_sites import stackexchange_site
 from stealthweb.fetch.stackoverflow import fetch_stackoverflow, parse_stackoverflow_atom
 from stealthweb.fetch.types import (
     BackendFailedError,
+    BackendOutcome,
     FetchFailedError,
     FetchFallback,
     HttpResponseData,
+    RouteMatch,
 )
 
 SO_QUESTION_URL = "https://stackoverflow.com/questions/12345"
@@ -39,8 +42,59 @@ def _json_response(payload: dict[str, Any], url: str = SO_QUESTION_URL) -> HttpR
     return HttpResponseData(status_code=200, text=json.dumps(payload), url=url, headers={})
 
 
+@pytest.mark.parametrize(
+    ("hostname", "site"),
+    [
+        ("stackoverflow.com", "stackoverflow"),
+        ("meta.stackoverflow.com", "meta.stackoverflow"),
+        ("ja.stackoverflow.com", "ja.stackoverflow"),
+        ("pt.meta.stackoverflow.com", "pt.meta.stackoverflow"),
+        ("agents.meta.stackoverflow.com", "agents.meta.stackoverflow"),
+        ("superuser.com", "superuser"),
+        ("meta.askubuntu.com", "meta.askubuntu"),
+        ("stackapps.com", "stackapps"),
+        ("mathoverflow.net", "mathoverflow.net"),
+        ("meta.mathoverflow.net", "meta.mathoverflow.net"),
+        ("meta.stackexchange.com", "meta"),
+        ("3dprinting.stackexchange.com", "3dprinting"),
+        ("unix.meta.stackexchange.com", "unix.meta"),
+    ],
+)
+def test_stackexchange_site_returns_api_parameter(hostname: str, site: str) -> None:
+    assert stackexchange_site(hostname) == site
+
+
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        "stackexchange.com",
+        "api.stackexchange.com",
+        "unknown.stackexchange.com",
+        "unknown.meta.stackexchange.com",
+        "meta.unix.stackexchange.com",
+        "meta.stackapps.com",
+        "agents.stackoverflow.com",
+        "meta.ja.stackoverflow.com",
+        "unix.stackexchange.com.example.org",
+    ],
+)
+def test_stackexchange_site_rejects_hosts_outside_the_site_list(hostname: str) -> None:
+    assert stackexchange_site(hostname) is None
+
+
+@pytest.mark.parametrize(
+    ("hostname", "site", "permalink"),
+    [
+        ("www.stackoverflow.com", "stackoverflow", SO_QUESTION_URL),
+        (
+            "unix.meta.stackexchange.com",
+            "unix.meta",
+            "https://unix.meta.stackexchange.com/questions/12345",
+        ),
+    ],
+)
 async def test_fetch_stackoverflow_fetches_api_paginates_to_500_and_honors_backoff(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, hostname: str, site: str, permalink: str
 ) -> None:
     calls: list[tuple[str, dict[str, str] | None]] = []
     sleeps: list[float] = []
@@ -92,18 +146,18 @@ async def test_fetch_stackoverflow_fetches_api_paginates_to_500_and_honors_backo
 
     monkeypatch.setattr(so_module.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(so_module, "fetch_http", fake_fetch_http)
-    route = route_url("https://www.stackoverflow.com/questions/12345/some-slug")
+    route = route_url(f"https://{hostname}/questions/12345/some-slug")
 
     outcome = await fetch_stackoverflow(route)
 
     assert len(calls) == 6
     assert calls[0] == (
         "https://api.stackexchange.com/2.3/questions/12345",
-        {"site": "stackoverflow", "filter": "withbody"},
+        {"site": site, "filter": "withbody"},
     )
     assert [params for _url, params in calls[1:]] == [
         {
-            "site": "stackoverflow",
+            "site": site,
             "filter": "withbody",
             "order": "desc",
             "sort": "votes",
@@ -115,7 +169,7 @@ async def test_fetch_stackoverflow_fetches_api_paginates_to_500_and_honors_backo
     assert sleeps == [2.0, 3.0, 6.0]
     assert outcome.stage_failures == ()
     assert outcome.body.startswith("# A & B\n\n- Author: O'Connor\n")
-    assert f"- Permalink: {SO_QUESTION_URL}" in outcome.body
+    assert f"- Permalink: {permalink}" in outcome.body
     assert "- Score: 0\n- Answers: 500 retrieved / 600 total\n- Tags: python, httpx" in outcome.body
     assert "## Question\n\nQuestion **body**" in outcome.body
     assert "## Answers (500 retrieved)" in outcome.body
@@ -178,8 +232,46 @@ async def test_fetch_stackoverflow_stops_pagination_when_has_more_is_false(
     assert "### 1. (accepted)" in outcome.body
 
 
-async def test_fetch_stackoverflow_falls_back_to_question_feed_on_api_failure(
+async def test_empty_answer_list_succeeds_without_requesting_the_feed(
     monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_fetch_http(url: str, **_kwargs: Any) -> HttpResponseData:
+        assert "api.stackexchange.com" in url
+        items = [] if url.endswith("/answers") else [{"body": "Question"}]
+        return _json_response({"items": items}, url=url)
+
+    monkeypatch.setattr(so_module, "fetch_http", fake_fetch_http)
+    outcome = await fetch_stackoverflow(route_url(SO_QUESTION_URL))
+
+    assert outcome.stage_failures == ()
+    assert "## Answers (0 retrieved)" in outcome.body
+
+
+@pytest.mark.parametrize("payload", [{}, {"items": {}}, {"items": [{"body": "Answer"}, None]}])
+async def test_malformed_answer_list_falls_back_to_the_question_feed(
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
+) -> None:
+    async def fake_fetch_http(url: str, **_kwargs: Any) -> HttpResponseData:
+        if url.endswith("/answers"):
+            return _json_response(payload, url=url)
+        if url.endswith("/questions/12345"):
+            return _json_response({"items": [{"body": "Question"}]}, url=url)
+        assert url == "https://unix.stackexchange.com/feeds/question/12345"
+        return HttpResponseData(status_code=200, text=SAMPLE_SO_FEED_XML, url=url, headers={})
+
+    monkeypatch.setattr(so_module, "fetch_http", fake_fetch_http)
+    route = route_url("https://unix.stackexchange.com/questions/12345")
+    outcome = await fetch_stackoverflow(route)
+
+    assert outcome.stage_failures == (
+        "error: invalid StackExchange API answers for question 12345",
+    )
+    assert "### 1. Bob" in outcome.body
+
+
+@pytest.mark.parametrize("hostname", ["stackoverflow.com", "ja.meta.stackoverflow.com"])
+async def test_fetch_stackoverflow_falls_back_to_question_feed_on_api_failure(
+    monkeypatch: pytest.MonkeyPatch, hostname: str
 ) -> None:
     requested_urls: list[str] = []
 
@@ -195,20 +287,20 @@ async def test_fetch_stackoverflow_falls_back_to_question_feed_on_api_failure(
         )
 
     monkeypatch.setattr(so_module, "fetch_http", fake_fetch_http)
-    route = route_url(SO_QUESTION_URL)
+    route = route_url(f"http://{hostname}/questions/12345/slug?sort=votes")
 
     outcome = await fetch_stackoverflow(route)
 
     assert requested_urls == [
         "https://api.stackexchange.com/2.3/questions/12345",
-        "https://stackoverflow.com/feeds/question/12345",
+        f"https://{hostname}/feeds/question/12345",
     ]
     assert outcome.stage_failures == ("http 503",)
     assert outcome.body == (
         "# How to parse & render?\n"
         "\n"
         "- Author: Alice & Co\n"
-        f"- Permalink: {SO_QUESTION_URL}\n"
+        f"- Permalink: https://{hostname}/questions/12345\n"
         "\n"
         "Note: score, accepted and vote order are unavailable from the question feed.\n"
         "\n"
@@ -243,8 +335,9 @@ async def test_fetch_stackoverflow_falls_back_when_api_returns_throttle_error_bo
     assert "### 1. Bob" in outcome.body
 
 
+@pytest.mark.parametrize("hostname", ["stackoverflow.com", "mathoverflow.net"])
 async def test_fetch_stackoverflow_raises_with_both_stage_failures_when_api_and_feed_fail(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, hostname: str
 ) -> None:
     async def fake_fetch_http(url: str, **_kwargs: Any) -> HttpResponseData:
         if "api.stackexchange.com" in url:
@@ -252,7 +345,7 @@ async def test_fetch_stackoverflow_raises_with_both_stage_failures_when_api_and_
         raise BackendFailedError("http 404")
 
     monkeypatch.setattr(so_module, "fetch_http", fake_fetch_http)
-    route = route_url(SO_QUESTION_URL)
+    route = route_url(f"https://{hostname}/questions/12345")
 
     with pytest.raises(BackendFailedError) as exc_info:
         await fetch_stackoverflow(route)
@@ -287,9 +380,12 @@ async def test_execute_fetch_records_stackoverflow_stage_failure_in_fallbacks(
             raise BackendFailedError("http 429")
         raise BackendFailedError("timeout")
 
+    async def fail_browser(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BackendFailedError("captcha")
+
     monkeypatch.setattr(so_module, "fetch_http", both_fail)
 
     with pytest.raises(FetchFailedError) as exc_info:
-        await execute_fetch(SO_QUESTION_URL)
+        await execute_fetch(SO_QUESTION_URL, backend_overrides={"camoufox": fail_browser})
 
-    assert str(exc_info.value) == "Fetch failed: stackoverflow: timeout"
+    assert str(exc_info.value) == "Fetch failed: stackoverflow: timeout; camoufox: captcha"
