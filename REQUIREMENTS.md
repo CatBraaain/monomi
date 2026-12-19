@@ -40,7 +40,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - 常駐ブラウザは `serve` が所有し、`search`、`fetch` やブラウザ操作用の CLI が終了しても維持する。`search` と `fetch` のブラウザコンテキストはリクエストごとに分離する
 - 常駐ブラウザを使う `search` と `fetch` は、全エージェント合わせて最大4件を同時に処理し、超過分は空きを待つ。API だけで完結する取得はこの制限を受けない
 - 常駐ブラウザの停止・再起動は、実行中の検索・取得がブラウザを使い終わるまで待つ
-- `login twitter` と MCP サーバーはそれぞれ専用のブラウザを所有し、自身の終了時に閉じる
+- `login twitter` は専用のブラウザを所有し、自身の終了時に閉じる。MCP サーバーは常駐ブラウザを使う
 - ページ本文の抽出は Python の `trafilatura` を使う
 - 検索結果の解析は、独自実装の内蔵 parser で行う。対象は Google・Startpage・DuckDuckGo・Bing・Brave の 5エンジンとし、自然検索の結果（タイトル・URL・スニペット）だけを取り出す
 - サイト別の取得の対象は、動画は YouTube、SNS は X のみとする

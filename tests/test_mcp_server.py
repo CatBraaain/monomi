@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 
 import pytest
@@ -19,8 +20,10 @@ from playwright._impl._errors import TargetClosedError
 
 from stealthweb import mcp_server as mcp_server_module
 from stealthweb import search as search_module
+from stealthweb import serve
 from stealthweb import signals as signals_module
-from stealthweb.browser.session import BrowserLaunchError, BrowserSession
+from stealthweb.browser import session as session_module
+from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
 from stealthweb.engines import SearchResult
 from stealthweb.fetch import BackendHandler, BackendName
 from stealthweb.fetch import runner as runner_module
@@ -40,6 +43,7 @@ from stealthweb.search import (
     format_search_json,
     format_search_markdown,
 )
+from stealthweb.serve import commands, slots
 
 RESPONSE_TIMEOUT_SEC = 10.0
 NO_RESPONSE_WAIT_SEC = 0.2
@@ -214,7 +218,7 @@ CLOUDFLARE_HTML = '<html><body><div id="challenge-running"></div></body></html>'
 ARTICLE_URL = "https://example.test/article"
 
 
-class _SpySession(BrowserSession):
+class _SpySession(SharedBrowserSession):
     def __init__(self, close_warnings: list[str] | None = None) -> None:
         super().__init__()
         self.ensure_started_calls = 0
@@ -245,13 +249,13 @@ class _FakePage:
         self,
         *,
         html: str | None = None,
-        hang: bool = False,
+        resume: asyncio.Event | None = None,
         goto_error: Exception | None = None,
         content_error: Exception | None = None,
         on_goto: Callable[[], None] | None = None,
     ) -> None:
         self.html = html
-        self.hang = hang
+        self.resume = resume
         self.goto_error = goto_error
         self.content_error = content_error
         self.on_goto = on_goto
@@ -263,8 +267,8 @@ class _FakePage:
         self.goto_entered.set()
         if self.on_goto is not None:
             self.on_goto()
-        if self.hang:
-            await asyncio.sleep(60)
+        if self.resume is not None:
+            await self.resume.wait()
         if self.goto_error is not None:
             raise self.goto_error
 
@@ -323,6 +327,13 @@ class _FakeBrowser:
     def __init__(self, *pages: _FakePage | _FakeFetchPage) -> None:
         self._pages = list(pages)
         self.contexts: list[_FakeContext] = []
+        self.closed = asyncio.Event()
+
+    def is_connected(self) -> bool:
+        return not self.closed.is_set()
+
+    async def close(self) -> None:
+        self.closed.set()
 
     async def new_context(self) -> _FakeContext:
         page = self._pages.pop(0) if self._pages else _FakePage()
@@ -331,7 +342,30 @@ class _FakeBrowser:
         return context
 
 
-class _FakeBrowserSession(BrowserSession):
+@pytest.fixture
+async def connect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[AsyncMock]:
+    state_path = tmp_path / "serve.json"
+    monkeypatch.setattr(commands, "get_serve_state_path", lambda port: state_path)
+    monkeypatch.setattr(serve, "ensure_server_async", AsyncMock(return_value="ws://localhost/test"))
+    driver = Mock(stop=AsyncMock())
+    driver.firefox.connect = AsyncMock(side_effect=lambda endpoint: _FakeBrowser())
+    monkeypatch.setattr(
+        session_module, "async_playwright", lambda: Mock(start=AsyncMock(return_value=driver))
+    )
+
+    yield driver.firefox.connect
+
+    with slots.idle_browser(state_path, still_running=lambda: False) as idle:
+        assert idle
+
+
+@pytest.fixture
+async def three_cli_slots(connect: AsyncMock) -> AsyncIterator[None]:
+    async with serve.browser_slot(), serve.browser_slot(), serve.browser_slot():
+        yield
+
+
+class _FakeBrowserSession(SharedBrowserSession):
     def __init__(
         self,
         *pages: _FakePage | _FakeFetchPage,
@@ -358,6 +392,10 @@ class _FakeBrowserSession(BrowserSession):
         if self._on_ensure_started is not None:
             self._on_ensure_started()
 
+    async def new_context(self) -> Any:
+        await self.ensure_started()
+        return await self._browser.new_context()
+
     async def restart(self) -> None:
         self.restart_calls += 1
         if self._restart_error is not None:
@@ -372,7 +410,7 @@ class _FakeBrowserSession(BrowserSession):
 
 @dataclass
 class _SearchCall:
-    session: BrowserSession
+    session: SharedBrowserSession
     query: str
     lang: str | None
 
@@ -384,7 +422,7 @@ class _FakeSearch:
 
     async def __call__(
         self,
-        session: BrowserSession,
+        session: SharedBrowserSession,
         query: str,
         *,
         lang: str | None = None,
@@ -397,6 +435,54 @@ class _FakeSearch:
         return self.outcome
 
 
+@dataclass
+class _BlockedSearchCall:
+    query: str
+    remaining_budget_sec: float
+
+
+class _BlockingSearch:
+    def __init__(self) -> None:
+        self.calls: list[_BlockedSearchCall] = []
+        self.first_call_started = asyncio.Event()
+        self.waiting = asyncio.Event()
+        self.cancelled: set[str] = set()
+        self.release = asyncio.Event()
+
+    async def __call__(
+        self,
+        session: SharedBrowserSession,
+        query: str,
+        *,
+        lang: str | None = None,
+        deadline: float | None = None,
+    ) -> SearchResponse:
+        assert deadline is not None
+        if query == "waiting":
+            self.waiting.set()
+        try:
+            await session.ensure_started()
+            self.calls.append(
+                _BlockedSearchCall(
+                    query=query, remaining_budget_sec=deadline - signals_module.now_monotonic()
+                )
+            )
+            if query == "first":
+                self.first_call_started.set()
+                await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled.add(query)
+            raise
+        return SEARCH_RESPONSE
+
+
+@pytest.fixture
+def blocking_search(monkeypatch: pytest.MonkeyPatch, connect: AsyncMock) -> _BlockingSearch:
+    search = _BlockingSearch()
+    monkeypatch.setattr(mcp_server_module, "execute_search", search)
+    return search
+
+
 class _FakeFetch:
     def __init__(self, outcome: FetchResponse | Exception) -> None:
         self.outcome = outcome
@@ -406,7 +492,7 @@ class _FakeFetch:
         self,
         url: str,
         *,
-        session: BrowserSession | None = None,
+        session: SharedBrowserSession | None = None,
         deadline: float | None = None,
     ) -> FetchResponse:
         self.urls.append(url)
@@ -576,7 +662,7 @@ async def test_initialize_reports_server_name_without_starting_browser(
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         pass
 
     result = _assert_success(client.initialize_response)
@@ -593,7 +679,7 @@ async def test_tools_list_advertises_search_and_fetch_schemas_without_starting_b
     fake_fetch = _FakeFetch(FETCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_fetch", fake_fetch)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.request("tools/list")
 
     result = _assert_success(response)
@@ -614,7 +700,7 @@ async def test_search_returns_cli_json_as_structured_content_and_cli_markdown_as
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool(
             "search",
             {"query": "weather tokyo", "lang": "JA"},
@@ -632,6 +718,7 @@ async def test_search_returns_cli_json_as_structured_content_and_cli_markdown_as
     assert _single_text_block(result) == format_search_markdown(SEARCH_RESPONSE)
     assert fake_search.calls == [_SearchCall(session=session, query="weather tokyo", lang="JA")]
     assert session.ensure_started_calls == 1
+    assert session.close_calls == 1
 
 
 async def test_fetch_returns_cli_json_as_structured_content_and_markdown_body_as_content(
@@ -641,7 +728,7 @@ async def test_fetch_returns_cli_json_as_structured_content_and_markdown_body_as
     fake_fetch = _FakeFetch(FETCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_fetch", fake_fetch)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("fetch", {"url": "  https://example.test/article  "})
 
     result = _assert_success(response)
@@ -664,7 +751,7 @@ async def test_fetch_omits_title_when_the_page_has_none(monkeypatch: pytest.Monk
     fake_fetch = _FakeFetch(untitled)
     monkeypatch.setattr(mcp_server_module, "execute_fetch", fake_fetch)
 
-    async with _McpTestClient(McpToolRuntime(session=_SpySession())) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=_SpySession)) as client:
         response = await client.call_tool("fetch", {"url": "https://example.test/article"})
 
     result = _assert_success(response)
@@ -679,7 +766,7 @@ async def test_unknown_tool_returns_jsonrpc_error_without_starting_browser(
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("translate", {"text": "hello"})
 
     error = _jsonrpc_error(response)
@@ -705,7 +792,7 @@ async def test_malformed_tools_call_message_returns_jsonrpc_error(
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.request("tools/call", params)
 
     error = _jsonrpc_error(response)
@@ -732,7 +819,7 @@ async def test_unparseable_line_is_answered_with_jsonrpc_error_and_session_conti
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         client.stdin.send_raw(raw_line)
         response = await client.call_tool("search", {"query": "weather tokyo"})
 
@@ -767,7 +854,7 @@ async def test_invalid_search_arguments_return_tool_error_without_starting_brows
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("search", arguments)
 
     text = _tool_error_text(response)
@@ -796,7 +883,7 @@ async def test_invalid_fetch_arguments_return_tool_error_without_starting_browse
     fake_fetch = _FakeFetch(FETCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_fetch", fake_fetch)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("fetch", arguments)
 
     text = _tool_error_text(response)
@@ -811,7 +898,7 @@ async def test_tools_call_without_arguments_is_a_tool_error_for_a_known_tool(
     fake_fetch = _FakeFetch(FETCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_fetch", fake_fetch)
 
-    async with _McpTestClient(McpToolRuntime(session=_SpySession())) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=_SpySession)) as client:
         response = await client.call_tool("fetch")
 
     text = _tool_error_text(response)
@@ -824,7 +911,7 @@ async def test_session_stays_usable_after_a_tool_error(monkeypatch: pytest.Monke
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         error_response = await client.call_tool("search", {"query": "   "})
         ok_response = await client.call_tool("search", {"query": "weather tokyo"})
 
@@ -867,7 +954,8 @@ async def test_backend_failures_return_tool_errors_and_keep_the_session(
     tool_name: str,
     outcome: Exception,
 ) -> None:
-    session = _SpySession()
+    first, second = _SpySession(), _SpySession()
+    sessions = iter((first, second))
     fake_search = _FakeSearch(outcome if tool_name == "search" else SEARCH_RESPONSE)
     fake_fetch = _FakeFetch(outcome if tool_name == "fetch" else FETCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
@@ -877,54 +965,191 @@ async def test_backend_failures_return_tool_errors_and_keep_the_session(
         "fetch": {"url": "https://example.test/article"},
     }
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: next(sessions))) as client:
         error_response = await client.call_tool(tool_name, arguments[tool_name])
+        assert first.close_calls == 1
         fake_search.outcome = SEARCH_RESPONSE
         fake_fetch.outcome = FETCH_RESPONSE
         ok_response = await client.call_tool(tool_name, arguments[tool_name])
 
     assert _tool_error_text(error_response) == str(outcome)
     _assert_success(ok_response)
-    assert session.close_calls == 0
+    assert first.close_calls == second.close_calls == 1
 
 
-async def test_second_call_during_a_running_call_is_rejected_without_a_new_browser(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_concurrent_searches_use_separate_connections_in_one_mcp_session(
+    connect: AsyncMock,
 ) -> None:
-    session = _SpySession()
-    first_call_started = asyncio.Event()
-    release_first_call = asyncio.Event()
-    search_calls: list[str] = []
-
-    async def blocking_search(
-        _session: BrowserSession,
-        query: str,
-        *,
-        lang: str | None = None,
-        deadline: float | None = None,
-    ) -> SearchResponse:
-        search_calls.append(query)
-        await _session.ensure_started()
-        first_call_started.set()
-        await release_first_call.wait()
-        return SEARCH_RESPONSE
-
-    monkeypatch.setattr(mcp_server_module, "execute_search", blocking_search)
-
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
-        first_request_id = client.send_tool_call("search", {"query": "first"})
-        await asyncio.wait_for(first_call_started.wait(), timeout=RESPONSE_TIMEOUT_SEC)
+    resume = asyncio.Event()
+    page = _FakePage(resume=resume)
+    first, second = _FakeBrowser(page), _FakeBrowser()
+    connect.side_effect = [first, second]
+    async with _McpTestClient(McpToolRuntime()) as client:
+        first_id = client.send_tool_call("search", {"query": "first"})
+        await asyncio.wait_for(page.goto_entered.wait(), RESPONSE_TIMEOUT_SEC)
         second_response = await client.call_tool("search", {"query": "second"})
-        release_first_call.set()
-        first_response = await client.stdout.wait_for_response(first_request_id)
+        assert client.stdout.find_response(first_id) is None
+        assert first.is_connected()
+        assert second.closed.is_set()
+        resume.set()
+        first_response = await client.stdout.wait_for_response(first_id)
 
-    second_text = _tool_error_text(second_response)
-    assert "already in progress" in second_text
-    assert "retry" in second_text
-    assert search_calls == ["first"]
-    assert session.ensure_started_calls == 1
-    result = _assert_success(first_response)
-    assert result["structuredContent"] == format_search_json(SEARCH_RESPONSE)
+    assert first.closed.is_set()
+    for query, response in (("first", first_response), ("second", second_response)):
+        content = _assert_success(response)["structuredContent"]
+        assert content["query"] == query
+        assert content["engines"] == EXPECTED_ENGINES
+        assert content["results"][0]["engines"] == EXPECTED_ENGINES
+
+
+async def test_fifth_call_waits_for_a_shared_slot_and_spends_its_timeout_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    blocking_search: _BlockingSearch,
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    clock = _install_fake_clock(monkeypatch)
+    async with _McpTestClient(McpToolRuntime()) as client:
+        first_id = client.send_tool_call("search", {"query": "first"})
+        await asyncio.wait_for(blocking_search.first_call_started.wait(), RESPONSE_TIMEOUT_SEC)
+        waiting_id = client.send_tool_call("search", {"query": "waiting"})
+        await asyncio.wait_for(blocking_search.waiting.wait(), RESPONSE_TIMEOUT_SEC)
+        await client.stdout.assert_no_response(waiting_id)
+        assert connect.await_count == 1
+        assert [call.query for call in blocking_search.calls] == ["first"]
+        clock.now += 20
+        blocking_search.release.set()
+        _assert_success(await client.stdout.wait_for_response(first_id))
+        _assert_success(await client.stdout.wait_for_response(waiting_id))
+
+    first, waiting = blocking_search.calls
+    assert first.remaining_budget_sec == 300
+    assert waiting.query == "waiting"
+    assert waiting.remaining_budget_sec == 280
+    assert connect.await_count == 2
+
+
+async def test_timeout_while_waiting_for_a_slot_does_not_connect(
+    blocking_search: _BlockingSearch,
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    async with serve.browser_slot(), _McpTestClient(McpToolRuntime(timeout_sec=0.1)) as client:
+        response = await client.call_tool("search", {"query": "waiting"})
+
+    assert _tool_error_text(response) == "timeout: the tool call did not finish within 0.1s"
+    assert blocking_search.cancelled == {"waiting"}
+    assert blocking_search.calls == []
+    connect.assert_not_awaited()
+
+
+async def test_cancelled_waiting_call_returns_no_result_and_keeps_the_running_call(
+    blocking_search: _BlockingSearch,
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    async with _McpTestClient(McpToolRuntime()) as client:
+        first_id = client.send_tool_call("search", {"query": "first"})
+        await asyncio.wait_for(blocking_search.first_call_started.wait(), RESPONSE_TIMEOUT_SEC)
+        waiting_id = client.send_tool_call("search", {"query": "waiting"})
+        await asyncio.wait_for(blocking_search.waiting.wait(), RESPONSE_TIMEOUT_SEC)
+        client.notify("notifications/cancelled", {"requestId": waiting_id, "reason": "user"})
+        await client.stdout.assert_no_response(waiting_id)
+        assert blocking_search.cancelled == {"waiting"}
+        blocking_search.release.set()
+        first_response = await client.stdout.wait_for_response(first_id)
+        after_response = await client.call_tool("search", {"query": "after"})
+
+    assert client.stdout.find_response(waiting_id) is None
+    assert connect.await_count == 2
+    assert [call.query for call in blocking_search.calls] == ["first", "after"]
+    for response in (first_response, after_response):
+        assert _assert_success(response)["structuredContent"] == format_search_json(SEARCH_RESPONSE)
+
+
+async def test_eof_aborts_running_and_waiting_calls_and_disconnects(
+    blocking_search: _BlockingSearch,
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    browser = _FakeBrowser()
+    connect.side_effect = [browser]
+    async with _McpTestClient(McpToolRuntime()) as client:
+        client.send_tool_call("search", {"query": "first"})
+        await asyncio.wait_for(blocking_search.first_call_started.wait(), RESPONSE_TIMEOUT_SEC)
+        client.send_tool_call("search", {"query": "waiting"})
+        await asyncio.wait_for(blocking_search.waiting.wait(), RESPONSE_TIMEOUT_SEC)
+
+    assert blocking_search.cancelled == {"first", "waiting"}
+    assert browser.closed.is_set()
+    assert connect.await_count == 1
+
+
+async def test_api_only_fetch_succeeds_without_a_free_browser_slot(
+    monkeypatch: pytest.MonkeyPatch,
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    rss = AsyncMock(return_value=BackendOutcome(body="Feed"))
+    _install_execute_fetch_overrides(monkeypatch, {"rss": rss})
+    async with serve.browser_slot(), _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("fetch", {"url": ARTICLE_URL})
+
+    content = _assert_success(response)["structuredContent"]
+    assert content["backend"] == "RSS"
+    assert content["body"] == "Feed"
+    connect.assert_not_awaited()
+
+
+async def test_fetch_waits_for_a_shared_slot_only_after_rss_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    rss_failed = asyncio.Event()
+
+    async def rss_attempt(route: Any, session: Any) -> BackendOutcome:
+        rss_failed.set()
+        raise BackendFailedError("http 403")
+
+    _install_execute_fetch_overrides(monkeypatch, {"rss": rss_attempt})
+    article = Path(__file__).parent / "fixtures/flow/article.html"
+    page = _FakeFetchPage(html=article.read_text(encoding="utf-8"))
+    monkeypatch.setattr(page, "wait_for_load_state", AsyncMock())
+    browser = _FakeBrowser(page)
+    connect.side_effect = [browser]
+
+    async with _McpTestClient(McpToolRuntime()) as client:
+        async with serve.browser_slot():
+            request_id = client.send_tool_call("fetch", {"url": ARTICLE_URL})
+            await asyncio.wait_for(rss_failed.wait(), RESPONSE_TIMEOUT_SEC)
+            await client.stdout.assert_no_response(request_id)
+            connect.assert_not_awaited()
+
+        response = await client.stdout.wait_for_response(request_id)
+        content = _assert_success(response)["structuredContent"]
+        assert content["backend"] == "camoufox+trafilatura"
+        assert content["fallbacks"] == [{"backend": "RSS", "error": "http 403"}]
+        assert "The northern visitors arrive" in content["body"]
+        connect.assert_awaited_once()
+        assert browser.contexts[0].closed.is_set()
+        assert browser.closed.is_set()
+        async with asyncio.timeout(RESPONSE_TIMEOUT_SEC), serve.browser_slot():
+            pass
+
+
+async def test_failed_search_disconnects_and_releases_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+    connect: AsyncMock,
+) -> None:
+    browser = _FakeBrowser()
+    connect.side_effect = [browser]
+    failure = SearchFailedError([SearchFailure(engine="google", reason="timeout")])
+    monkeypatch.setattr(mcp_server_module, "execute_search", _FakeSearch(failure))
+    async with _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("search", {"query": "failure"})
+        assert _tool_error_text(response) == str(failure)
+        assert browser.closed.is_set()
 
 
 async def test_runtime_defaults_to_the_spec_server_name_and_300_sec_timeout(
@@ -935,7 +1160,7 @@ async def test_runtime_defaults_to_the_spec_server_name_and_300_sec_timeout(
     monkeypatch.setattr(mcp_server_module, "MCP_TOOL_TIMEOUT_SEC", 0.05)
 
     async def hanging_search(
-        _session: BrowserSession,
+        _session: SharedBrowserSession,
         query: str,
         *,
         lang: str | None = None,
@@ -946,7 +1171,7 @@ async def test_runtime_defaults_to_the_spec_server_name_and_300_sec_timeout(
 
     monkeypatch.setattr(mcp_server_module, "execute_search", hanging_search)
 
-    async with _McpTestClient(McpToolRuntime(session=_SpySession())) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=_SpySession)) as client:
         response = await client.call_tool("search", {"query": "slow"})
 
     text = _tool_error_text(response)
@@ -960,7 +1185,7 @@ async def test_result_fixed_after_the_deadline_is_reported_as_timeout(
     fake_search = _FakeSearch(SEARCH_RESPONSE)
     monkeypatch.setattr(mcp_server_module, "execute_search", fake_search)
 
-    async with _McpTestClient(McpToolRuntime(session=_SpySession(), timeout_sec=0)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=_SpySession, timeout_sec=0)) as client:
         response = await client.call_tool("search", {"query": "instant"})
 
     assert "timeout" in _tool_error_text(response)
@@ -969,7 +1194,7 @@ async def test_result_fixed_after_the_deadline_is_reported_as_timeout(
 async def test_search_merges_all_engines_and_closes_each_context() -> None:
     session = _FakeBrowserSession()
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("search", {"query": "weather tokyo"})
 
     result = _assert_success(response)
@@ -1007,7 +1232,7 @@ async def test_search_retries_only_the_disconnected_engine_on_a_new_browser(oper
     session = _FakeBrowserSession(page)
     original_contexts = session.contexts
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("search", {"query": "weather tokyo"})
 
     content = _assert_success(response)["structuredContent"]
@@ -1038,7 +1263,7 @@ async def test_search_restart_failure_preserves_other_engines(
         restart_error=restart_error,
     )
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("search", {"query": "weather tokyo"})
 
     content = _assert_success(response)["structuredContent"]
@@ -1051,29 +1276,39 @@ async def test_search_restart_failure_preserves_other_engines(
     assert all(context.closed.is_set() for context in session.contexts)
 
 
-async def test_timeout_closes_all_search_contexts_and_reuses_the_browser() -> None:
-    session = _FakeBrowserSession(*(_FakePage(hang=True) for _ in EXPECTED_ENGINES))
+async def test_timeout_closes_all_search_contexts_and_releases_the_connection(
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    browser = _FakeBrowser(*(_FakePage(resume=asyncio.Event()) for _ in EXPECTED_ENGINES))
+    next_browser = _FakeBrowser()
+    connect.side_effect = [browser, next_browser]
 
-    async with _McpTestClient(McpToolRuntime(session=session, timeout_sec=0.5)) as client:
+    async with _McpTestClient(McpToolRuntime(timeout_sec=0.5)) as client:
         timed_out_response = await client.call_tool("search", {"query": "slow"})
         assert "timeout" in _tool_error_text(timed_out_response)
-        assert len(session.contexts) == len(EXPECTED_ENGINES)
+        assert len(browser.contexts) == len(EXPECTED_ENGINES)
         assert all(
             context.closed.is_set() and not context.close_interrupted
-            for context in session.contexts
+            for context in browser.contexts
         )
+        assert browser.closed.is_set()
         ok_response = await client.call_tool("search", {"query": "fast"})
 
     assert _assert_success(ok_response)["structuredContent"]["engines"] == EXPECTED_ENGINES
-    assert session.ensure_started_calls == 2
-    assert session.restart_calls == 0
+    assert connect.await_count == 2
+    assert next_browser.closed.is_set()
 
 
-async def test_cancel_closes_all_parallel_search_contexts_and_keeps_the_session() -> None:
-    pages = [_FakePage(hang=True) for _ in EXPECTED_ENGINES]
-    session = _FakeBrowserSession(*pages)
+async def test_cancel_closes_all_parallel_search_contexts_and_keeps_the_session(
+    three_cli_slots: None,
+    connect: AsyncMock,
+) -> None:
+    pages = [_FakePage(resume=asyncio.Event()) for _ in EXPECTED_ENGINES]
+    browser, next_browser = _FakeBrowser(*pages), _FakeBrowser()
+    connect.side_effect = [browser, next_browser]
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime()) as client:
         cancelled_request_id = client.send_tool_call("search", {"query": "cancelled"})
         async with asyncio.timeout(RESPONSE_TIMEOUT_SEC):
             await asyncio.gather(*(page.goto_entered.wait() for page in pages))
@@ -1082,15 +1317,16 @@ async def test_cancel_closes_all_parallel_search_contexts_and_keeps_the_session(
             "notifications/cancelled", {"requestId": cancelled_request_id, "reason": "user"}
         )
         async with asyncio.timeout(RESPONSE_TIMEOUT_SEC):
-            await asyncio.gather(*(context.closed.wait() for context in session.contexts))
+            await asyncio.gather(*(context.closed.wait() for context in browser.contexts))
         await client.stdout.assert_no_response(cancelled_request_id)
-        assert len(session.contexts) == len(EXPECTED_ENGINES)
-        assert not any(context.close_interrupted for context in session.contexts)
+        assert len(browser.contexts) == len(EXPECTED_ENGINES)
+        assert not any(context.close_interrupted for context in browser.contexts)
+        assert browser.closed.is_set()
         ok_response = await client.call_tool("search", {"query": "after"})
 
     assert _assert_success(ok_response)["structuredContent"]["engines"] == EXPECTED_ENGINES
-    assert session.ensure_started_calls == 2
-    assert session.restart_calls == 0
+    assert connect.await_count == 2
+    assert next_browser.closed.is_set()
 
 
 def _install_fake_clock(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
@@ -1108,7 +1344,7 @@ def _install_execute_fetch_overrides(
     async def execute_fetch_with_overrides(
         url: str,
         *,
-        session: BrowserSession | None = None,
+        session: SharedBrowserSession | None = None,
         backend_overrides: Mapping[BackendName, BackendHandler] | None = None,
         deadline: float | None = None,
     ) -> FetchResponse:
@@ -1138,7 +1374,7 @@ async def test_search_clock_passing_the_default_deadline_mid_attempt_starts_no_f
     monkeypatch.setattr(search_module, "RESULT_WAIT_TIMEOUT_SEC", 0.05)
     session = _FakeBrowserSession(_FakePage(html=first_page_html, on_goto=clock.jump_past_deadline))
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("search", {"query": "weather tokyo"})
 
     assert _tool_error_text(response) == DEFAULT_TIMEOUT_MESSAGE
@@ -1166,7 +1402,7 @@ async def test_fetch_clock_passing_the_default_deadline_in_the_first_backend_sta
         monkeypatch, {"rss": rss_attempt, "camoufox": camoufox_attempt}
     )
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("fetch", {"url": ARTICLE_URL})
 
     assert _tool_error_text(response) == DEFAULT_TIMEOUT_MESSAGE
@@ -1187,7 +1423,7 @@ async def test_fetch_clock_passing_the_default_deadline_in_a_camoufox_attempt_st
 
     _install_execute_fetch_overrides(monkeypatch, {"rss": rss_attempt})
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("fetch", {"url": ARTICLE_URL})
 
     assert _tool_error_text(response) == DEFAULT_TIMEOUT_MESSAGE
@@ -1202,7 +1438,7 @@ async def test_search_clock_passing_the_default_deadline_during_browser_launch_o
     clock = _install_fake_clock(monkeypatch)
     session = _FakeBrowserSession(_FakePage(), on_ensure_started=clock.jump_past_deadline)
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("search", {"query": "weather tokyo"})
 
     assert _tool_error_text(response) == DEFAULT_TIMEOUT_MESSAGE
@@ -1220,7 +1456,7 @@ async def test_search_clock_passing_the_default_deadline_before_browser_restart_
     )
     session = _FakeBrowserSession(page, _FakePage())
 
-    async with _McpTestClient(McpToolRuntime(session=session)) as client:
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("search", {"query": "weather tokyo"})
 
     assert _tool_error_text(response) == DEFAULT_TIMEOUT_MESSAGE
@@ -1240,7 +1476,7 @@ _CHILD_SCRIPT = textwrap.dedent(
     marker_dir = Path(sys.argv[1])
 
 
-    class SpySession(mcp_server.BrowserSession):
+    class SpySession(mcp_server.SharedBrowserSession):
         async def ensure_started(self):
             marker_dir.joinpath("browser-started").write_text("x")
 
@@ -1259,7 +1495,7 @@ _CHILD_SCRIPT = textwrap.dedent(
 
 
     mcp_server.execute_search = blocking_search
-    runtime = mcp_server.McpToolRuntime(session=SpySession())
+    runtime = mcp_server.McpToolRuntime(session_factory=SpySession)
     raise SystemExit(asyncio.run(mcp_server.run_mcp_server(runtime=runtime)))
     """
 )

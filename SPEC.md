@@ -45,7 +45,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 ## 前提と依存
 
-- Camoucat 本体は配布物に同梱しない。本体が無いときは、`setup`、または server、`login twitter`、`mcp` のいずれかが最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
+- Camoucat 本体は配布物に同梱しない。本体が無いときは、`setup` の実行時、または server か `login twitter` が最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
 - 同じ導入先を使う複数の `stealthweb` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
 - Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る。共有ライブラリの導入は、利用者が `stealthweb setup` を実行したときに限る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。Linux の `login twitter` は PATH に `Xvfb` と `x11vnc` を要る。macOS・Windows の `login twitter` はこれらを要しない。VNC クライアントは利用者が用意する
@@ -57,6 +57,8 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 ## 用語
 
+`search` と `fetch` の共通規定は、CLI のコマンドと MCP のツール呼び出しの両方に適用する。
+
 - engine: 検索エンジン。優先順は `google`（Google）、`startpage`（Startpage）、`duckduckgo`（DuckDuckGo）、`bing`（Bing）、`brave`（Brave）とする
 - parser: 検索ページの HTML から結果を取り出す処理
 - backend: `fetch` の取得方法の種別。`reddit`、`stackoverflow`、`youtube`、`fxtwitter`、`twifork`、`github`、`hackernews`、`wikipedia`、`arxiv`、`rss`、`camoufox` の 11つ
@@ -67,7 +69,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 - challenge / captcha ページ: 「challenge / captcha の検出」の条件に一致するページ
 - ws エンドポイント: `serve` が公開する Playwright server の接続先 URL
 - 常駐ブラウザ: 既定のポート（9379）で待ち受ける `serve` の server が起動して所有する Camoucat
-- 枠: 常駐ブラウザを同時に使える `search` と `fetch` のプロセス数。全エージェント合わせて4つ
+- 枠: 常駐ブラウザを同時に使える `search` と `fetch` の件数。全エージェント合わせて4つ
 - VNC の接続先: Linux で `login twitter` または `serve` の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
 - state directory: OS 既定の state directory（Linux では `$XDG_STATE_HOME`、無ければ `~/.local/state`）配下の `stealthweb`。Linux 以外の置き場所は実装に委ねる
 - cache directory: OS 既定の cache directory（Linux では `$XDG_CACHE_HOME`、無ければ `~/.cache`）配下の `stealthweb`。Windows では `%LOCALAPPDATA%\stealthweb\Cache`
@@ -86,28 +88,27 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 ### ブラウザの所有
 
-server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有する。`search`、`fetch`、`stealthweb browse` は常駐ブラウザを使い回し、コマンドの終了後も server と常駐ブラウザは動き続ける。
+server と `login twitter` はそれぞれ専用のブラウザを所有する。`search`、`fetch`、`stealthweb browse` は常駐ブラウザを使い回し、利用終了後も server と常駐ブラウザは動き続ける。
 
 | ブラウザを使う主体 | 起動するタイミング | 閉じるタイミング |
 | --- | --- | --- |
 | `serve` / `serve start` / `serve restart` の server | server の起動時 | server の終了時 |
 | `login twitter` | コマンドの開始時（Linux では `Xvfb` と `x11vnc` も一緒に） | コマンドの終了時（Linux では `Xvfb` と `x11vnc` も一緒に） |
-| `mcp` | ブラウザを必要とするツール呼び出しを最初に受けたとき（異常終了の後の再起動も同じ） | MCP サーバーの終了時 |
 
-`search`・`fetch`・`mcp` のツール呼び出しは、試行ごとに新しいブラウザコンテキストを使う。`login twitter` と `mcp` では、ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗したときは、エラー 1行を stderr へ出力して終了コード 1 で終わる（`mcp` ではツールエラーで返す）。Linux で共有ライブラリの不足によりブラウザを起動できないときは、そのエラーの行（`mcp` ではツールエラー）に `stealthweb setup` を実行する案内を添える。`login twitter` と `mcp` と server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
+`login twitter` では、ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗したときは、エラー 1行を stderr へ出力して終了コード 1 で終わる。Linux で共有ライブラリの不足によりブラウザを起動できないときは、そのエラーの行に `stealthweb setup` を実行する案内を添える。`login twitter` と server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
 
 ### 常駐ブラウザの利用
 
-`search` はコマンドの開始時に、`fetch` は最初に Camoucat 経路を試行するときに、次の手順で常駐ブラウザを使う。Camoucat を使わない backend の試行は、この手順を行わず、枠も使わない。
+`search` は処理の開始時に、`fetch` は最初に Camoucat 経路を試行するときに、次の手順で常駐ブラウザを使う。Camoucat を使わない backend の試行は、この手順を行わず、枠も使わない。
 
-1. 枠を1つ取る。コマンドがブラウザを使い終わるまで占有する。4つすべてが使われていれば、空くまで待つ
+1. `search`・`fetch` の1件ごとに枠を1つ取る。4つすべてが使われていれば、空くまで待つ
 2. `serve start` の規定で server の稼働を確認し、稼働していなければ起動する。記録された ws エンドポイントへ接続する。この間は、進捗や警告は stderr へ出力し、ws エンドポイントと `Log:` の行は出力しない
-3. 試行が終わったら、その試行のブラウザコンテキストを閉じる
-4. コマンドの終了時（成功・失敗・中止のいずれも）に、接続を閉じて枠を放す。server は動き続ける
+3. 試行ごとに新しいブラウザコンテキストを使い、試行の完了・失敗・中止時に閉じる
+4. `search`・`fetch` の終了時（成功・失敗・中止のいずれも）に、接続を閉じて枠を放す。server は動き続ける
 
 | 条件・状態 | 結果 |
 | --- | --- |
-| 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `serve start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | エラー 1行を stderr へ出力し、終了コード 1 で終わる |
+| 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `serve start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | CLI はエラー 1行を stderr へ出力し、終了コード 1 で終わる。MCP はツールエラーで理由を返す。Linux で共有ライブラリの不足によりブラウザを起動できないときは、ツールエラーに `stealthweb setup` を実行する案内を添える |
 
 切断後の再試行では、手順2をもう一度行う。server の起動または再接続に失敗したら、その再試行の失敗とし、追加の再試行は行わない。失敗理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。
 
@@ -129,9 +130,9 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 | `serve stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
 | `serve stop` の、強制終了してからのプロセスの終了待ち | 2秒 |
 | `serve start` の、バックグラウンドの server の準備完了待ち（Camoucat 本体が導入済みのとき。ブラウザの起動と状態ファイルの書き込みを含む） | 90秒 |
-| `search`・`fetch` の枠の空き待ち | 上限なし。空くまで待つ |
+| CLI の `search`・`fetch` の枠の空き待ち | 上限なし。空くまで待つ |
 | server の停止（`serve stop`・`serve restart`・foreground の `serve` の終了シグナル）の、`search`・`fetch` がその server のブラウザを使い終わるまでの待ち | 上限なし。使い終わるまで待つ |
-| `mcp` のツール呼び出し全体（Camoucat 本体の導入、ブラウザの起動、フォールバック、再試行を含む） | 300秒 |
+| `mcp` のツール呼び出し全体（枠の空き待ち、Camoucat 本体の導入、ブラウザの起動、フォールバック、再試行を含む） | 300秒 |
 | `setup` の Camoucat 本体の導入と共有ライブラリの導入 | 上限なし。完了まで待つ |
 
 ### challenge / captcha の検出
@@ -165,7 +166,7 @@ server、`login twitter`、`mcp` はそれぞれ専用のブラウザを所有�
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログ、`login twitter` のログイン待ちの案内など） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
 | 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`login` の引数が `twitter` 1つでない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
-| `search`・`fetch`・`login twitter`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、`search` と `fetch` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放ち、`login twitter` と `mcp` はブラウザと `Xvfb`（Linux の `login twitter` では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
+| `search`・`fetch`・`login twitter`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を完了せず、`search`・`fetch`・`mcp` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放ち、`login twitter` はブラウザと `Xvfb`（Linux では `x11vnc` も）を閉じて終了する（終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143） |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
 
@@ -188,7 +189,7 @@ stdout と stderr は UTF-8 で出力する。OS の locale の設定によら�
 | 条件 | 失敗理由 | 初回の失敗後の処理 |
 | --- | --- | --- |
 | challenge / captcha ページを検出した | `captcha` | 再試行する |
-| ブラウザとの接続が切れて試行が失敗した | `error: <メッセージ>` | 常駐ブラウザへ再接続して再試行する。MCP では「ブラウザの運用」に従う |
+| ブラウザとの接続が切れて試行が失敗した | `error: <メッセージ>` | 常駐ブラウザへ再接続して再試行する |
 | 切断以外でページの open に失敗した | タイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` | 再試行する |
 | 結果が 0件だった | `no results` | 失敗を確定する |
 | 検索 URL の組立または parser で例外が発生した | `error: <メッセージ>` | 失敗を確定する |
@@ -605,18 +606,16 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 - クライアントが `stealthweb mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoucat 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
 - サーバー識別名は `stealthweb` とし、`tools/list` で `search` と `fetch` を返す。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
-- stdin の EOF を受けたら、受付を終え、実行中の呼び出しを中止してブラウザと `Xvfb` を閉じ、終了コード 0 で終了する。SIGINT / SIGTERM / SIGHUP を受けたときは同じく閉じて、「出力先と終了コード」の終了コードで終了する
+- stdin の EOF を受けたら、受付を終え、枠の空き待ちと処理中の呼び出しをすべて中止し、終了コード 0 で終了する。SIGINT / SIGTERM / SIGHUP を受けたときは同じく中止し、「出力先と終了コード」の終了コードで終了する
 - ツール呼び出し単位のエラーで MCP セッションは閉じない
 
 ### ブラウザの運用
 
-ブラウザの起動と終了のタイミングは「ブラウザの所有」に従う。ブラウザを必要とするツール呼び出しを受けた時点でブラウザが稼働していなければ（初回と、異常終了の後で同じ）、その呼び出しで Camoucat を起動する。起動したブラウザは MCP サーバーの終了まで使い回す。試行ごとに新しいブラウザコンテキストを使い、試行の完了・失敗・中止時に閉じる。切断後の再試行には、起動し直した専用ブラウザを使う。`search` では切断で失敗した engine だけを「engine ごとの試行」に従って再試行する。
-
-同時に 1つのツール呼び出しだけを処理する。
+同じ MCP セッション内でもツール呼び出しを並行して処理する。ブラウザが必要な呼び出しは「常駐ブラウザの利用」に従う。`search` では切断で失敗した engine だけを「engine ごとの試行」に従って再試行する。
 
 ### ツールの入力
 
-| ツール | `inputSchema` | ブラウザを起動する前に行う検証 |
+| ツール | `inputSchema` | 枠を取る前に行う検証 |
 | --- | --- | --- |
 | `search` | `query`（必須、文字列）、`lang`（任意、文字列） | `query` が空白だけではない |
 | `fetch` | `url`（必須、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL |
@@ -640,15 +639,13 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 | 既知のツールに不正な引数を渡した | ツールエラーで、修正すべき引数を返す。ブラウザは起動しない |
 | `search` の全 engine が失敗した | ツールエラーで、CLI の `Search failed:` の行と同じ内容を返す |
 | `fetch` が失敗した | ツールエラーで、CLI の `Fetch failed:` の行と同じ内容を返す |
-| `search` の再試行に必要なブラウザの再起動に失敗した | 該当する engine だけの失敗として扱う。理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。成功済みの結果は維持する |
-| それ以外でブラウザを起動できない | ツールエラーで、起動失敗の理由を返す |
-| 処理中に別の有効な呼び出しを受けた | ツールエラーで、処理中であることと時間をおいて再試行できることを返す。新しいブラウザは起動しない |
+| `search` の再試行に必要な常駐ブラウザへの再接続に失敗した | 該当する engine だけの失敗として扱う。理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。成功済みの結果は維持する |
 | サーバー側の呼び出し全体の上限（300 秒）に達した | ツールエラーで、呼び出し全体の `timeout` を返す。新しい試行は開始せず、処理を中止して、呼び出しが使っているブラウザコンテキストを閉じる |
-| 処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止し、呼び出しが使っているブラウザコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
+| 枠の空き待ち、または処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止する。その呼び出しがブラウザコンテキストを使っていれば、そのコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
 
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。
 
-300 秒は、有効な呼び出しを受け付けた時点から結果を確定するまでの上限で、Camoucat 本体の初回の導入、ブラウザの起動、検索の並列試行と統合、検索と取得の再試行を含む。各段階の上限（「タイムアウト」の表）が先に達したときは、CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。
+300 秒は、有効な呼び出しを受け付けた時点から結果を確定するまでの上限で、枠の空きを待つ時間、Camoucat 本体の初回の導入、ブラウザの起動、検索の並列試行と統合、検索と取得の再試行を含む。各段階の上限（「タイムアウト」の表）が先に達したときは、CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。
 
 ## `stealthweb setup`
 

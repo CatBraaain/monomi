@@ -17,7 +17,11 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 
-from stealthweb.browser.session import BrowserLaunchError, BrowserSession
+from stealthweb.browser.session import (
+    BrowserLaunchError,
+    SharedBrowserSession,
+    finish_before_cancelling,
+)
 from stealthweb.engines.registry import ENGINE_ORDER
 from stealthweb.fetch.format import BACKEND_DISPLAY_NAMES, format_fetch_json
 from stealthweb.fetch.router import validate_fetch_url
@@ -125,8 +129,6 @@ FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_BUSY_MESSAGE = "A tool call is already in progress. Wait a moment and retry."
-
 
 async def run_mcp_server(
     *, runtime: McpToolRuntime | None = None, stderr: TextIO | None = None
@@ -135,12 +137,8 @@ async def run_mcp_server(
     try:
         await run_with_signal_handling(_serve_over_stdio(active_runtime))
     except SignalInterrupted as interrupted:
-        exit_code = interrupted.exit_code
-    else:
-        exit_code = 0
-    finally:
-        await active_runtime.close()
-    return exit_code
+        return interrupted.exit_code
+    return 0
 
 
 async def _serve_over_stdio(
@@ -232,14 +230,13 @@ class McpToolRuntime:
     def __init__(
         self,
         *,
-        session: BrowserSession | None = None,
+        session_factory: Callable[[], SharedBrowserSession] = SharedBrowserSession,
         timeout_sec: float | None = None,
         stderr: TextIO | None = None,
     ) -> None:
-        self._session = session if session is not None else BrowserSession()
+        self._session_factory = session_factory
         self._timeout_sec = MCP_TOOL_TIMEOUT_SEC if timeout_sec is None else timeout_sec
         self._stderr = stderr
-        self._is_busy = False
 
     def handle_list_tools(self) -> list[types.Tool]:
         return [
@@ -265,26 +262,9 @@ class McpToolRuntime:
         invalid_reason = validate_arguments(supplied_arguments)
         if invalid_reason is not None:
             return _tool_error(f"Invalid arguments for {name}: {invalid_reason}")
-        if self._is_busy:
-            return _tool_error(_BUSY_MESSAGE)
-        self._is_busy = True
-        try:
-            return await self._call_tool_within_timeout(name, supplied_arguments)
-        finally:
-            self._is_busy = False
-
-    async def close(self) -> None:
-        warnings = await self._session.close()
-        err_stream = self._stderr if self._stderr is not None else sys.stderr
-        for warning in warnings:
-            print(f"Warning: {warning}", file=err_stream, flush=True)
-
-    async def _call_tool_within_timeout(
-        self, name: str, arguments: dict[str, Any]
-    ) -> types.CallToolResult:
         deadline = now_monotonic() + self._timeout_sec
         hard_deadline = time.monotonic() + self._timeout_sec
-        work_task = asyncio.create_task(_run_tool_call(self._session, name, arguments, deadline))
+        work_task = asyncio.create_task(self._run_tool_call(name, supplied_arguments, deadline))
         try:
             async with asyncio.timeout_at(hard_deadline):
                 result = await asyncio.shield(work_task)
@@ -305,30 +285,34 @@ class McpToolRuntime:
     def _timeout_message(self) -> str:
         return f"timeout: the tool call did not finish within {self._timeout_sec:g}s"
 
-
-async def _run_tool_call(
-    session: BrowserSession,
-    name: str,
-    arguments: dict[str, Any],
-    deadline: float,
-) -> types.CallToolResult:
-    try:
-        if name == SEARCH_TOOL_NAME:
-            response = await execute_search(
-                session,
-                arguments["query"],
-                lang=arguments.get("lang"),
+    async def _run_tool_call(
+        self, name: str, arguments: dict[str, Any], deadline: float
+    ) -> types.CallToolResult:
+        session = self._session_factory()
+        try:
+            if name == SEARCH_TOOL_NAME:
+                response = await execute_search(
+                    session,
+                    arguments["query"],
+                    lang=arguments.get("lang"),
+                    deadline=deadline,
+                )
+                return _text_result(format_search_markdown(response), format_search_json(response))
+            response = await execute_fetch(
+                arguments["url"].strip(),
+                session=session,
                 deadline=deadline,
             )
-            return _text_result(format_search_markdown(response), format_search_json(response))
-        response = await execute_fetch(
-            arguments["url"].strip(),
-            session=session,
-            deadline=deadline,
-        )
-        return _text_result(response.body, format_fetch_json(response))
-    except (SearchFailedError, FetchFailedError, BrowserLaunchError) as exc:
-        return _tool_error(str(exc))
+            return _text_result(response.body, format_fetch_json(response))
+        except (SearchFailedError, FetchFailedError, BrowserLaunchError) as exc:
+            return _tool_error(str(exc))
+        finally:
+            warnings, cancelled = await finish_before_cancelling(session.close())
+            err_stream = self._stderr if self._stderr is not None else sys.stderr
+            for warning in warnings:
+                print(f"Warning: {warning}", file=err_stream, flush=True)
+            if cancelled is not None:
+                raise cancelled
 
 
 async def _cancel_work_and_wait(work_task: asyncio.Task[types.CallToolResult]) -> None:
