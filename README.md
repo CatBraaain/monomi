@@ -42,7 +42,7 @@ To run without installing, start the command with `uvx stealthweb` (for example,
 
 ## Usage
 
-`search`, `browse open`, and `fetch` (when it needs a browser) share a Camoucat browser. They automatically start the local Playwright server on the default port if it is not running. Otherwise, they reuse it. The server and browser keep running after the command exits. To stop both, run `stealthweb serve stop`.
+The CLI and MCP tools share the same Camoucat browser. `search`, `browse open`, and `fetch` (when it needs a browser) automatically start the local Playwright server on the default port if it is not running. Otherwise, they reuse it. The Playwright server and browser keep running after the CLI command or MCP server exits. To stop both, run `stealthweb serve stop`.
 
 See the [CLI specification](SPEC.md) for full details.
 
@@ -200,7 +200,11 @@ Register `stealthweb mcp` as the stdio server command in the configuration of yo
 }
 ```
 
-The server provides two tools, `search` and `fetch`. Their input and output use the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`. The MCP server starts its own browser on the first tool call that needs one and reuses it until the server exits. Each tool call has a limit of 300 seconds. This limit includes the first download of Camoucat. Set the tool call timeout of the client to longer than 300 seconds. Run `stealthweb setup` before you start the MCP server, so that the first tool call does not download the browser.
+The server provides two tools, `search` and `fetch`. Their input and output use the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`.
+
+The CLI and MCP tools share four browser slots for `search` and `fetch`. Each call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
+
+Each tool call has a limit of 300 seconds. This limit includes the time spent waiting for a free slot and the first download of Camoucat. Set the tool call timeout of the client to longer than 300 seconds. Run `stealthweb setup` before you start the MCP server, so that the first tool call does not download the browser.
 
 ### Set up the browser: `setup`
 
@@ -215,7 +219,7 @@ Run `stealthweb setup` to install Camoucat before the first browser launch. On D
 - On success, commands exit with code `0` and write only the result to stdout. `display hide` and `serve stop` print nothing on success.
 - On failure, commands exit with code `1`, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write the applicable usage to stderr.
 - Progress messages and warnings go to stderr. This includes cleanup warnings when foreground `serve` cannot confirm that the browser or `Xvfb` stopped. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
-- `search`, `fetch`, `login twitter`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. `search` and `fetch` disconnect from the shared browser without stopping it. `login twitter` and `mcp` close their own browser and `Xvfb` if running (`x11vnc` too for `login twitter` on Linux). `setup` exits with the same codes and stops the download or the installation. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
+- `search`, `fetch`, `login twitter`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. `search`, `fetch`, and `mcp` disconnect from the shared browser without stopping it. `login twitter` closes its own browser and stops `Xvfb` and, on Linux, `x11vnc` if they are running. `setup` exits with the same codes and stops the download or the installation. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
 
 ## License
 
