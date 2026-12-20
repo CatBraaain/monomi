@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+from playwright.async_api import StorageStateCookie
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb import signals as signals_module
@@ -145,7 +146,9 @@ async def test_site_failure_opens_original_url_and_preserves_failed_stages(
         httpx, "AsyncClient", lambda: client_class(transport=httpx.MockTransport(handler))
     )
 
-    async def browser(_session: Any, input_url: str) -> BackendOutcome:
+    async def browser(
+        _session: Any, input_url: str, *, cookies: list[StorageStateCookie] | None = None
+    ) -> BackendOutcome:
         assert input_url == url
         return BackendOutcome(body="Page", url=input_url)
 
