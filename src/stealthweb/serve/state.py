@@ -3,12 +3,13 @@ import os
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -16,7 +17,8 @@ from typing import Any, Literal
 from stealthweb.args import DEFAULT_SERVE_PORT, ServeCommand, UsageError, parse_args
 from stealthweb.browser.xvfb import is_pid_alive
 from stealthweb.paths import get_serve_state_path
-from stealthweb.serve.playwright_node import build_ws_endpoint
+from stealthweb.serve.playwright_node import SERVE_HOST, build_ws_endpoint
+from stealthweb.startup_lock import try_lock
 
 CHILD_STOP_TERM_TIMEOUT_SEC = 2.0
 CHILD_STOP_KILL_TIMEOUT_SEC = 2.0
@@ -71,6 +73,8 @@ class ServeState:
     browser_started_at: str | None = None
     xvfb_started_at: str | None = None
     launch_id: str | None = None
+    pid_namespace: str | None = None
+    listener_inode: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         if _parse_positive_int(self.browser_pid) is None or self.browser_pid in (
@@ -100,6 +104,10 @@ class ServeState:
             payload["xvfbStartedAt"] = self.xvfb_started_at
         if self.launch_id is not None:
             payload["launchId"] = self.launch_id
+        if self.pid_namespace is not None:
+            payload["pidNamespace"] = self.pid_namespace
+        if self.listener_inode is not None:
+            payload["listenerInode"] = self.listener_inode
         return payload
 
     def child_pids(self) -> RecordedChildPids:
@@ -123,6 +131,30 @@ class ValidState:
     state: ServeState
     raw_contents: str
     kind: Literal["valid"] = "valid"
+    publisher_locked: bool = False
+
+    def foreign_status(self, port: int) -> Literal["shared", "abandoned"] | None:
+        namespace = self.state.pid_namespace
+        if sys.platform != "linux" or namespace is None:
+            return None
+        current = pid_namespace()
+        if namespace == current:
+            return None
+        if current is not None and not self.publisher_locked and _listener_inode(port) is None:
+            return "abandoned"
+        return "shared"
+
+    def verify_shared_endpoint(self, port: int) -> str:
+        state = self.state
+        if (
+            not self.publisher_locked
+            or not state.command_line
+            or not is_serve_command_argv(_split_command_line(state.command_line), port)
+            or not state.listener_inode
+            or state.listener_inode != _listener_inode(port)
+        ):
+            raise ServeStateError(f"Could not verify process {state.pid}.")
+        return state.ws_endpoint
 
 
 @dataclass(frozen=True)
@@ -141,7 +173,9 @@ def inspect_serve_state(
 ) -> StateInspection:
     target = state_path if state_path is not None else get_serve_state_path(port)
     try:
-        raw_contents = target.read_text(encoding="utf-8", errors="surrogateescape")
+        with target.open(encoding="utf-8", errors="surrogateescape") as handle:
+            raw_contents = handle.read()
+            publisher_locked = _publisher_holds_lock(handle.fileno())
     except FileNotFoundError:
         return MissingState()
     except OSError as exc:
@@ -150,16 +184,30 @@ def inspect_serve_state(
     try:
         parsed = json.loads(raw_contents)
     except ValueError:
-        return CorruptState(raw_contents=raw_contents)
+        parsed = None
 
     state = _parse_serve_state(parsed, port)
     if state is not None:
-        return ValidState(state=state, raw_contents=raw_contents)
+        return ValidState(state=state, raw_contents=raw_contents, publisher_locked=publisher_locked)
 
+    if publisher_locked:
+        raise ServeStateError(f"Could not verify locked serve state file {target}.")
     return CorruptState(
         raw_contents=raw_contents,
         recorded_pids=_extract_partial_child_pids(parsed),
     )
+
+
+def _publisher_holds_lock(fd: int) -> bool:
+    if sys.platform != "linux":
+        return False
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    return False
 
 
 def read_serve_state(
@@ -179,6 +227,8 @@ def write_serve_state(
     state: ServeState,
     port: int = DEFAULT_SERVE_PORT,
     state_path: Path | None = None,
+    *,
+    lifetime: ExitStack | None = None,
 ) -> str:
     target = state_path if state_path is not None else get_serve_state_path(port)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +243,10 @@ def write_serve_state(
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(serialized)
+        if lifetime is not None and sys.platform == "linux":
+            lock = lifetime.enter_context(tmp_path.open("r+b"))
+            if not try_lock(lock):
+                raise ServeStateError(f"Failed to lock serve state file {target}.")
         os.replace(tmp_path, target)
     except BaseException:
         with suppress(OSError):
@@ -464,6 +518,8 @@ def _parse_serve_state(raw_payload: Any, port: int) -> ServeState | None:
             "browserStartedAt",
             "xvfbStartedAt",
             "launchId",
+            "pidNamespace",
+            "listenerInode",
         ),
     ):
         return None
@@ -481,6 +537,8 @@ def _parse_serve_state(raw_payload: Any, port: int) -> ServeState | None:
         browser_started_at=browser_started_at,
         xvfb_started_at=xvfb_started_at,
         launch_id=launch_id,
+        pid_namespace=_parse_optional_nonempty_str(raw_payload, "pidNamespace"),
+        listener_inode=_parse_optional_nonempty_str(raw_payload, "listenerInode"),
     )
 
 
@@ -537,6 +595,46 @@ def _matches_serve_run_args(cli_args: Sequence[str], port: int) -> bool:
     except UsageError:
         return False
     return isinstance(parsed, ServeCommand) and parsed.action == "run" and parsed.port == port
+
+
+def pid_namespace() -> str | None:
+    if sys.platform == "linux":
+        with suppress(OSError):
+            return str((_PROC_DIR / "self/ns/pid").stat().st_ino)
+    return None
+
+
+def playwright_listener_inode(pid: int, port: int) -> str | None:
+    if sys.platform != "linux":
+        return None
+    with suppress(ServeStateError, OSError):
+        inode = _listener_inode(port)
+        if inode is None:
+            return None
+        for fd in (_PROC_DIR / str(pid) / "fd").iterdir():
+            with suppress(FileNotFoundError):
+                if os.readlink(fd) == f"socket:[{inode}]":
+                    return inode
+    return None
+
+
+def _listener_inode(port: int) -> str | None:
+    host = int.from_bytes(socket.inet_aton(SERVE_HOST), sys.byteorder)
+    address = f"{host:08X}:{port:04X}"
+    table = _PROC_DIR / "net/tcp"
+    try:
+        with table.open(encoding="ascii") as sockets:
+            if "local_address" not in sockets.readline():
+                raise ServeStateError(f"Invalid TCP listener table: {table}.")
+            for line in sockets:
+                fields = line.split()
+                if len(fields) < 10:
+                    raise ServeStateError(f"Invalid TCP listener table: {table}.")
+                if fields[1] == address and fields[3] == "0A":
+                    return fields[9]
+    except (OSError, UnicodeError) as exc:
+        raise ServeStateError(f"Failed to read TCP listener table {table}: {exc}") from exc
+    return None
 
 
 def _inspect_linux_process(pid: int) -> ProcessSnapshot | None:

@@ -41,6 +41,8 @@ from stealthweb.serve.state import (
     ServeStateError,
     cleanup_recorded_processes,
     inspect_process,
+    pid_namespace,
+    playwright_listener_inode,
     process_start_time,
     remove_serve_state,
     windows_stop_path,
@@ -75,6 +77,7 @@ class StartupFiles:
 
 @dataclass
 class _ServeResources:
+    lifetime: ExitStack
     startup_files: StartupFiles | None = None
     xvfb: XvfbProcess | None = None
     xvfb_started_at: str | None = None
@@ -107,17 +110,18 @@ def run_serve(
 
     stop_event = threading.Event()
     stop_requested: list[int] = []
-    resources = _ServeResources(
-        state_path=state_path,
-        launch_id=launch_id,
-        startup_files=StartupFiles(startup_error_file) if startup_error_file else None,
-    )
 
     def handle_signal(signum: int) -> None:
         if not stop_requested:
             stop_requested.append(signum)
 
     with managed_signals(on_signal=handle_signal), ExitStack() as shutdown:
+        resources = _ServeResources(
+            lifetime=shutdown,
+            state_path=state_path,
+            launch_id=launch_id,
+            startup_files=StartupFiles(startup_error_file) if startup_error_file else None,
+        )
         try:
             with _watch_stop_trigger(lambda: bool(stop_requested), stop_event):
                 exit_code = _execute_serve_lifecycle(
@@ -310,7 +314,7 @@ def _run_serve_lifecycle(
 
     state = _build_serve_state(port=port, resources=resources)
     try:
-        published_contents = write_serve_state(state, port, state_path)
+        published_contents = write_serve_state(state, port, state_path, lifetime=resources.lifetime)
     except OSError as exc:
         raise ServeError(f"Failed to write serve state file {state_path}: {exc}") from exc
     resources.published_contents = published_contents
@@ -408,6 +412,8 @@ def _build_serve_state(*, port: int, resources: _ServeResources) -> ServeState:
         browser_started_at=resources.browser_started_at,
         xvfb_started_at=resources.xvfb_started_at,
         launch_id=resources.launch_id,
+        pid_namespace=pid_namespace(),
+        listener_inode=playwright_listener_inode(server_handle.pid, port),
     )
 
 

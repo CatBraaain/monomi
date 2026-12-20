@@ -301,8 +301,11 @@ def run_serve_stop(
     if isinstance(inspection, ValidState):
         state = inspection.state
         try:
+            status = _serve_status(inspection, port)
+            if status == "shared":
+                raise ServeStateError(f"Could not confirm process exit: serve (pid {state.pid}).")
             with ExitStack() as client_guard:
-                if is_stealthweb_serve_process(state, port) and not _stop_serve_process(
+                if status == "local" and not _stop_serve_process(
                     state=state,
                     port=port,
                     state_path=state_path,
@@ -311,7 +314,8 @@ def run_serve_stop(
                     client_guard=client_guard,
                 ):
                     unstopped.append(f"serve (pid {state.pid})")
-                unstopped.extend(cleanup_recorded_processes(state))
+                if status != "abandoned":
+                    unstopped.extend(cleanup_recorded_processes(state))
         except (ServeStateError, OSError) as exc:
             _write_error(err_stream, str(exc))
             return 1
@@ -345,14 +349,39 @@ def run_serve_restart(
     )
 
 
+def _serve_status(
+    inspection: ValidState, port: int
+) -> Literal["local", "shared", "stale", "abandoned"]:
+    foreign_status = inspection.foreign_status(port)
+    if foreign_status is not None:
+        return foreign_status
+    if is_stealthweb_serve_process(inspection.state, port):
+        return "local"
+    if not inspection.publisher_locked:
+        return "stale"
+    if is_same_process_alive(inspection.state.pid):
+        raise ServeStateError(f"Could not verify process {inspection.state.pid}.")
+    return "shared"
+
+
 def _prepare_existing_state_for_start(
     *, port: int, state_path: Path, check_cleanup_wait: Callable[[], None] | None
 ) -> str | None:
-    inspection = inspect_serve_state(port, state_path)
     deadline = None
-    while isinstance(inspection, ValidState) and is_stealthweb_serve_process(
-        inspection.state, port
-    ):
+    while True:
+        inspection = inspect_serve_state(port, state_path)
+        if isinstance(inspection, MissingState):
+            return None
+        if isinstance(inspection, CorruptState):
+            recorded = inspection.recorded_pids
+            break
+
+        status = _serve_status(inspection, port)
+        if status == "shared":
+            return inspection.verify_shared_endpoint(port)
+        if status != "local":
+            recorded = inspection.state if status == "stale" else None
+            break
         if check_cleanup_wait is None or _server_children_alive(inspection.state):
             return inspection.state.ws_endpoint
         if deadline is None:
@@ -362,14 +391,11 @@ def _prepare_existing_state_for_start(
             raise TimeoutError(f"Timed out waiting for crashed server on port {port} to exit.")
         time.sleep(min(SERVE_POLL_INTERVAL_SEC, remaining))
         check_cleanup_wait()
-        inspection = inspect_serve_state(port, state_path)
 
-    if isinstance(inspection, MissingState):
-        return None
-    recorded = inspection.state if isinstance(inspection, ValidState) else inspection.recorded_pids
-    unstopped = cleanup_recorded_processes(recorded)
-    if unstopped:
-        raise ServeError(f"Could not stop stale serve process(es): {', '.join(unstopped)}.")
+    if recorded is not None:
+        unstopped = cleanup_recorded_processes(recorded)
+        if unstopped:
+            raise ServeError(f"Could not stop stale serve process(es): {', '.join(unstopped)}.")
     try:
         remove_serve_state(port, state_path, expected_contents=inspection.raw_contents)
     except OSError as exc:

@@ -969,6 +969,167 @@ def test_concurrent_start_checks_state_after_first_start_finishes(
     assert err.getvalue() == f"Log: {log_path}\n"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux PID namespaces")
+@pytest.mark.parametrize(
+    "action", ["start", "sync", "async", "stop", "restart", "rebound", "copy", "other", "reused"]
+)
+def test_serve_checks_publisher_and_listener_across_pid_namespaces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str
+) -> None:
+    _configure_serve_paths(monkeypatch, tmp_path)
+    proc = tmp_path / "proc"
+    (proc / "self/ns").mkdir(parents=True)
+    (proc / "self/ns/pid").touch()
+    (proc / "net").symlink_to("/proc/net")
+    (proc / "2002").mkdir()
+    if action != "other":
+        (proc / "2002/fd").symlink_to("/proc/self/fd")
+    monkeypatch.setattr(state_module, "_PROC_DIR", proc)
+    monkeypatch.setattr(state_module, "is_pid_alive", lambda pid: False)
+    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("signal"))
+
+    def unexpected_spawn(*, port: int, **kwargs: Any) -> None:
+        assert commands_module.get_serve_state_path(port).exists(), "deleted live server state"
+        pytest.fail("started a second server")
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", unexpected_spawn)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        endpoint = node_module.build_ws_endpoint(port)
+        path = commands_module.get_serve_state_path(port)
+
+        def use_server(stop_event: threading.Event) -> Literal["stopped"]:
+            contents = path.read_bytes()
+            if action == "reused":
+                monkeypatch.setattr(state_module, "is_pid_alive", lambda pid: True)
+                monkeypatch.setattr(
+                    state_module,
+                    "inspect_process",
+                    lambda pid: ProcessSnapshot("other", started_at="boot:2"),
+                )
+            else:
+                (proc / "self/ns/pid").rename(proc / "owner")
+                (proc / "self/ns/pid").touch()
+            out, err = io.StringIO(), io.StringIO()
+            if action == "start":
+                assert run_serve_start(port=port, stdout=out, stderr=err) == 0
+                assert out.getvalue() == endpoint + "\n"
+                assert err.getvalue() == f"Log: {commands_module.get_serve_log_path(port)}\n"
+            elif action == "sync":
+                assert ensure_server(port=port) == endpoint
+            elif action == "async":
+                assert asyncio.run(ensure_server_async(port=port)) == endpoint
+            elif action in ("stop", "restart"):
+                stop = run_serve_stop if action == "stop" else run_serve_restart
+                assert stop(port=port, stderr=err) == 1
+                assert (
+                    err.getvalue()
+                    == f"Could not confirm process exit: serve (pid {os.getpid()}).\n"
+                )
+            elif action == "rebound":
+                listener.close()
+                with socket.create_server(("127.0.0.1", port)):
+                    assert run_serve_start(port=port, stdout=out, stderr=err) == 1
+                    assert not out.getvalue()
+            else:
+                if action == "copy":
+                    path.rename(tmp_path / "locked")
+                    path.write_bytes(contents)
+                assert run_serve_start(port=port, stdout=out, stderr=err) == 1
+                assert not out.getvalue()
+            assert path.read_bytes() == contents
+            return "stopped"
+
+        handle = FakeServerHandle(ws_endpoint=endpoint, on_wait=use_server)
+        _patch_foreground_happy_deps(monkeypatch, handle=handle, use_xvfb=False)
+        monkeypatch.setattr(
+            server_module,
+            "inspect_process",
+            lambda pid: ProcessSnapshot(
+                f"python -m stealthweb.serve.server --port {port}", started_at="boot:1"
+            ),
+        )
+        assert run_serve(port=port) == 0
+
+
+@pytest.fixture
+def abandoned_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[int, Path]:
+    if sys.platform != "linux":
+        pytest.skip("Linux PID namespaces")
+    _configure_serve_paths(monkeypatch, tmp_path)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        path = commands_module.get_serve_state_path(port)
+        state = ServeState(
+            pid=10,
+            playwright_server_pid=11,
+            browser_pid=12,
+            ws_endpoint=node_module.build_ws_endpoint(port),
+            command_line=f"python -m stealthweb.serve.server --port {port}",
+            pid_namespace="1234",
+            listener_inode=str(os.fstat(listener.fileno()).st_ino),
+        )
+        write_serve_state(state, port, path)
+    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("signaled a foreign PID"))
+    monkeypatch.setattr(
+        commands_module, "cleanup_recorded_processes", lambda _: pytest.fail("foreign cleanup")
+    )
+    monkeypatch.setattr(
+        commands_module, "_spawn_background_server", lambda **kw: pytest.fail("unexpected spawn")
+    )
+    return port, path
+
+
+@pytest.mark.parametrize("start", [run_serve_start, run_serve_restart])
+def test_start_replaces_abandoned_server_without_signaling_foreign_pids(
+    monkeypatch: pytest.MonkeyPatch, abandoned_server: tuple[int, Path], start: Callable[..., int]
+) -> None:
+    port, path = abandoned_server
+    endpoint = node_module.build_ws_endpoint(port)
+
+    child = FakeBackgroundPopen()
+    replacement = ServeState(
+        pid=child.pid, playwright_server_pid=22, browser_pid=23, ws_endpoint=endpoint
+    )
+
+    def spawn(**kwargs: Any) -> FakeBackgroundPopen:
+        assert not path.exists()
+        write_serve_state(replacement, port, path)
+        return child
+
+    monkeypatch.setattr(commands_module, "_spawn_background_server", spawn)
+    out = io.StringIO()
+    assert start(port=port, stdout=out) == 0
+    assert out.getvalue() == endpoint + "\n"
+    assert read_serve_state(port, path) == replacement
+
+
+def test_stop_removes_only_abandoned_server_state(abandoned_server: tuple[int, Path]) -> None:
+    port, path = abandoned_server
+    assert run_serve_stop(port=port) == 0
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("command", [run_serve_start, run_serve_stop])
+def test_unreadable_listener_table_preserves_unlocked_foreign_state(
+    monkeypatch: pytest.MonkeyPatch,
+    abandoned_server: tuple[int, Path],
+    tmp_path: Path,
+    command: Callable[..., int],
+) -> None:
+    port, path = abandoned_server
+    contents = path.read_bytes()
+    proc = tmp_path / "proc"
+    (proc / "self/ns").mkdir(parents=True)
+    (proc / "self/ns/pid").touch()
+    monkeypatch.setattr(state_module, "_PROC_DIR", proc)
+    err = io.StringIO()
+    assert command(port=port, stderr=err) == 1
+    assert len(err.getvalue().splitlines()) == 1
+    assert path.read_bytes() == contents
+
+
 def test_run_serve_start_is_idempotent_when_serve_process_already_running(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
