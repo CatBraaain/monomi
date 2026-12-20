@@ -11,19 +11,18 @@ EXPECTED_FULL_USAGE = (
     "       stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]\n"
     "       stealthweb display show\n"
     "       stealthweb display hide\n"
-    "       stealthweb serve [--port <port>]\n"
-    "       stealthweb serve start [--port <port>]\n"
-    "       stealthweb serve stop [--port <port>]\n"
-    "       stealthweb serve restart [--port <port>]\n"
+    "       stealthweb server start [--port <port>]\n"
+    "       stealthweb server stop [--port <port>]\n"
+    "       stealthweb server restart [--port <port>]\n"
     "       stealthweb browse [<args>...]\n"
     "       stealthweb mcp\n"
     "       stealthweb setup"
 )
 
 
-def test_full_usage_matches_expected_eleven_lines() -> None:
+def test_full_usage_matches_expected_ten_lines() -> None:
     assert usage.FULL_USAGE == EXPECTED_FULL_USAGE
-    assert len(usage.FULL_USAGE.splitlines()) == 11
+    assert len(usage.FULL_USAGE.splitlines()) == 10
 
 
 def test_full_usage_matches_spec_markdown_block() -> None:
@@ -50,12 +49,11 @@ def test_display_usage_matches_spec() -> None:
     assert usage.DISPLAY_USAGE == ("usage: stealthweb display show\n       stealthweb display hide")
 
 
-def test_serve_usage_matches_spec() -> None:
+def test_server_usage_matches_spec() -> None:
     expected = (
-        "usage: stealthweb serve [--port <port>]\n"
-        "       stealthweb serve start [--port <port>]\n"
-        "       stealthweb serve stop [--port <port>]\n"
-        "       stealthweb serve restart [--port <port>]"
+        "usage: stealthweb server start [--port <port>]\n"
+        "       stealthweb server stop [--port <port>]\n"
+        "       stealthweb server restart [--port <port>]"
     )
     assert usage.SERVE_USAGE == expected
 

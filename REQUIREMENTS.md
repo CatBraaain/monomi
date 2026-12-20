@@ -28,10 +28,10 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - Hacker News と Wikipedia では、API で取得できないときもブラウザでページ本文の取得を試みる
 - 利用者が `stealthweb fetch` でサイト別の取得を通さず、ブラウザで直接ページ本文を取得できる。自分のログイン状態で本文を読みたいときは、保存済みの Cookie ファイルを指定できる
 - X の公開投稿の URL から、ログインせずに投稿本文とリプライを取得できる。X の検索結果とユーザーページは、一般のページと同じくブラウザで本文を取得する
-- 複数のエージェントが `search` と `fetch` で `serve` の常駐ブラウザを使い回せる。あらかじめ起動しておけば初回から利用でき、未起動ならブラウザが必要になった時点で自動起動する
+- 複数のエージェントが `search` と `fetch` で常駐ブラウザを使い回せる。あらかじめ起動しておけば初回から利用でき、未起動ならブラウザが必要になった時点で自動起動する
 - コーディングエージェントが `stealthweb browse` で接続先を指定せずに同じ常駐ブラウザを操作し、複数のコマンドにわたって同じページで作業を続けられる
-- コーディングエージェントが `stealthweb serve` の ws エンドポイントに playwright-cli で接続し、ブラウザを操作できる
-- 自動操作を一時中断し、`stealthweb display show` で `serve` の画面を共有して利用者が手動操作できる。`stealthweb display hide` で共有を終了した後、エージェントは手動操作の結果を保った同じセッションで自動操作を再開できる
+- コーディングエージェントは `stealthweb server start` が返す ws エンドポイントに playwright-cli で接続し、ブラウザを操作できる
+- 自動操作を一時中断し、`stealthweb display show` でサーバーのブラウザ画面を共有して利用者が手動操作できる。`stealthweb display hide` で共有を終了した後、エージェントは手動操作の結果を保った同じセッションで自動操作を再開できる
 - コーディングエージェントが MCP クライアントから、検索結果とページ本文を取得できる
 
 ## 制約
@@ -39,8 +39,8 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - 検索と取得は、検索エンジンや取得対象のサイトの API キーを必須としない。GitHub と GitLab.com は、利用者が token を環境変数で渡せば認証付きで使う。GitLab.com では、環境変数で token を渡さなくても `glab` のログイン情報を利用できる
 - Python で実装し、`uv` で管理されるパッケージとして配布する。Python 3.12 から 3.14 で動き、`uvx stealthweb` で実行できる。Go の runtime や、利用者によるサーバーの事前起動を必要としない
 - Camoucat は公式 launcher（Python パッケージ `camoucat`）を使う。ブラウザ本体は配布物に同梱せず、実行時に公式 launcher が利用者の環境へ導入する
-- `serve`、`search`、`fetch`、`stealthweb browse` は同じ Python 版 Playwright を使い、ブラウザ操作用の CLI はそのパッケージの内蔵 CLI を使う。Node.js、npm、外部の `playwright-cli` の別途導入を必要としない
-- 常駐ブラウザは `serve` が所有し、`search`、`fetch` やブラウザ操作用の CLI が終了しても維持する。`search` と `fetch` のブラウザコンテキストはリクエストごとに分離する
+- Playwright サーバー、`search`、`fetch`、`stealthweb browse` は同じ Python 版 Playwright を使い、ブラウザ操作用の CLI はそのパッケージの内蔵 CLI を使う。Node.js、npm、外部の `playwright-cli` の別途導入を必要としない
+- 常駐ブラウザは Playwright サーバーが所有し、`search`、`fetch` やブラウザ操作用の CLI が終了しても維持する。`search` と `fetch` のブラウザコンテキストはリクエストごとに分離する
 - 常駐ブラウザを使う `search` と `fetch` は、全エージェント合わせて最大4件を同時に処理し、超過分は空きを待つ。API だけで完結する取得はこの制限を受けない
 - 常駐ブラウザの停止・再起動は、実行中の検索・取得がブラウザを使い終わるまで待つ
 - MCP サーバーは常駐ブラウザを使う
@@ -48,4 +48,4 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - 検索結果の解析は、独自実装の内蔵 parser で行う。対象は Google・Startpage・DuckDuckGo・Bing・Brave の 5エンジンとし、自然検索の結果（タイトル・URL・スニペット）だけを取り出す
 - サイト別の取得の対象は、動画は YouTube、SNS は X のみとする
 - `fetch` に指定した Cookie は、そのリクエストのブラウザコンテキストだけで使う。サイト別の取得処理には渡さない
-- `serve` の画面共有は Linux 専用とし、VNC 接続はループバックに限定する。共有対象を一意に特定できないときは、画面を公開しない
+- サーバーのブラウザ画面の共有は Linux 専用とし、VNC 接続はループバックに限定する。共有対象を一意に特定できないときは、画面を公開しない

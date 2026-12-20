@@ -177,10 +177,10 @@ def test_remove_serve_state_respects_expected_contents(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("argv", "port", "expected"),
     [
-        (["/venv/bin/python", "/venv/bin/stealthweb", "serve"], 9379, True),
+        (["/venv/bin/python", "/venv/bin/stealthweb", "serve"], 9379, False),
         (["/venv/bin/python", "/venv/bin/stealthweb", "serve"], 9380, False),
-        (["/venv/bin/stealthweb", "serve", "--port", "9400"], 9400, True),
-        (["/usr/bin/python", "-m", "stealthweb", "serve", "--port", "9400"], 9400, True),
+        (["/venv/bin/stealthweb", "serve", "--port", "9400"], 9400, False),
+        (["/usr/bin/python", "-m", "stealthweb", "serve", "--port", "9400"], 9400, False),
         (
             ["/usr/bin/python", "-m", "stealthweb.serve.server", "--port", "9400"],
             9400,
@@ -189,6 +189,14 @@ def test_remove_serve_state_respects_expected_contents(tmp_path: Path) -> None:
         (["/usr/bin/python", "-m", "stealthweb.serve.server"], 9379, True),
         (["/venv/bin/stealthweb", "serve", "start", "--port", "9379"], 9379, False),
         (["/venv/bin/stealthweb", "serve", "stop", "--port", "9379"], 9379, False),
+        (["python", "-m", "stealthweb.serve.server"], 9380, False),
+        (["python", "-m", "stealthweb.serve.server", "--port", "9380"], 9379, False),
+        (["python", "-m", "stealthweb.serve.server", "--port", "9379", "stop"], 9379, False),
+        (["other", "-m", "stealthweb.serve.server"], 9379, False),
+        (["/venv/bin/stealthweb", "server"], 9379, False),
+        (["python", "-m", "stealthweb", "server", "start"], 9379, False),
+        (["python", "-m", "stealthweb", "server", "stop"], 9379, False),
+        (["python", "-m", "stealthweb", "server", "restart"], 9379, False),
         (["/venv/bin/stealthweb", "search", "hello"], 9379, False),
         (["/usr/bin/sleep", "3600"], 9379, False),
         (["echo", "stealthweb", "serve"], 9379, False),

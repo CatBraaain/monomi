@@ -154,7 +154,7 @@ def serve_xvfb_identity(pid: int, display: str, parent_pid: int, started_at: str
     identity = _process_identity(pid, "Xvfb", display, parent_pid=parent_pid, serve_xvfb=True)
     boot_id, _, ticks = started_at.partition(":")
     if not identity or not identity.startswith(f"{boot_id}:{pid}:{ticks}:"):
-        raise X11vncError(f"Cannot verify Xvfb (pid {pid}) of serve (pid {parent_pid}).")
+        raise X11vncError(f"Cannot verify Xvfb (pid {pid}) of server (pid {parent_pid}).")
     return identity
 
 

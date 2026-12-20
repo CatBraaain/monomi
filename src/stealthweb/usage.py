@@ -8,10 +8,9 @@ _DISPLAY_LINES = (
     "stealthweb display hide",
 )
 _SERVE_LINES = (
-    "stealthweb serve [--port <port>]",
-    "stealthweb serve start [--port <port>]",
-    "stealthweb serve stop [--port <port>]",
-    "stealthweb serve restart [--port <port>]",
+    "stealthweb server start [--port <port>]",
+    "stealthweb server stop [--port <port>]",
+    "stealthweb server restart [--port <port>]",
 )
 _BROWSE_LINES = ("stealthweb browse [<args>...]",)
 _MCP_LINES = ("stealthweb mcp",)

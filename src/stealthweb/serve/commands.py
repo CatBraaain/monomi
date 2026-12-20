@@ -21,7 +21,6 @@ from stealthweb.serve.server import (
     STARTUP_TIMEOUT_PREFIX,
     ServeError,
     StartupFiles,
-    run_serve,
 )
 from stealthweb.serve.slots import client_slot, idle_browser, is_closing
 from stealthweb.serve.state import (
@@ -60,12 +59,6 @@ def dispatch_serve(
     stderr: TextIO | None = None,
 ) -> int:
     match cmd.action:
-        case "run":
-            return run_serve(
-                port=cmd.port,
-                stdout=stdout,
-                stderr=stderr,
-            )
         case "start":
             return run_serve_start(
                 port=cmd.port,
@@ -200,7 +193,7 @@ def _ensure_server(
                 check_cancelled()
                 time.sleep(SERVE_POLL_INTERVAL_SEC)
         except OSError as exc:
-            raise ServeError(f"Failed to lock serve startup for port {port}: {exc}") from exc
+            raise ServeError(f"Failed to lock server startup for port {port}: {exc}") from exc
 
         check_cancelled()
         try:
@@ -303,7 +296,7 @@ def run_serve_stop(
         try:
             status = _serve_status(inspection, port)
             if status == "shared":
-                raise ServeStateError(f"Could not confirm process exit: serve (pid {state.pid}).")
+                raise ServeStateError(f"Could not confirm process exit: server (pid {state.pid}).")
             with ExitStack() as client_guard:
                 if status == "local" and not _stop_serve_process(
                     state=state,
@@ -313,7 +306,7 @@ def run_serve_stop(
                     force_timeout_sec=force_timeout_sec,
                     client_guard=client_guard,
                 ):
-                    unstopped.append(f"serve (pid {state.pid})")
+                    unstopped.append(f"server (pid {state.pid})")
                 if status != "abandoned":
                     unstopped.extend(cleanup_recorded_processes(state))
         except (ServeStateError, OSError) as exc:
@@ -395,11 +388,11 @@ def _prepare_existing_state_for_start(
     if recorded is not None:
         unstopped = cleanup_recorded_processes(recorded)
         if unstopped:
-            raise ServeError(f"Could not stop stale serve process(es): {', '.join(unstopped)}.")
+            raise ServeError(f"Could not stop stale server process(es): {', '.join(unstopped)}.")
     try:
         remove_serve_state(port, state_path, expected_contents=inspection.raw_contents)
     except OSError as exc:
-        raise ServeError(f"Failed to remove serve state file {state_path}: {exc}") from exc
+        raise ServeError(f"Failed to remove server state file {state_path}: {exc}") from exc
     return None
 
 
@@ -556,7 +549,7 @@ def _stop_background_child(
         port=port,
         state_path=state_path,
     ):
-        unstopped.append(f"serve (pid {state.pid})")
+        unstopped.append(f"server (pid {state.pid})")
     unstopped.extend(cleanup_recorded_processes(state))
     if unstopped:
         _write_error(
@@ -733,7 +726,7 @@ def _remove_state_or_error(
         remove_serve_state(port, state_path, expected_contents=expected_contents)
         return 0
     except OSError as exc:
-        _write_error(err_stream, f"Failed to remove serve state file {state_path}: {exc}")
+        _write_error(err_stream, f"Failed to remove server state file {state_path}: {exc}")
         return 1
 
 

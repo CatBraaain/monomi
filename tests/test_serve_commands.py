@@ -1025,7 +1025,7 @@ def test_serve_checks_publisher_and_listener_across_pid_namespaces(
                 assert stop(port=port, stderr=err) == 1
                 assert (
                     err.getvalue()
-                    == f"Could not confirm process exit: serve (pid {os.getpid()}).\n"
+                    == f"Could not confirm process exit: server (pid {os.getpid()}).\n"
                 )
             elif action == "rebound":
                 listener.close()
@@ -1853,7 +1853,7 @@ def test_run_serve_stop_preserves_state_and_fails_when_process_cannot_be_confirm
     assert exit_code == 1
     assert state_path.exists() is True
     assert len(err_stream.getvalue().splitlines()) == 1
-    assert "serve (pid 6201)" in err_stream.getvalue()
+    assert "server (pid 6201)" in err_stream.getvalue()
     assert "browser (pid 6203)" in err_stream.getvalue()
 
 
@@ -1948,17 +1948,12 @@ def test_run_serve_restart_aborts_when_stop_fails(monkeypatch: pytest.MonkeyPatc
     assert err_stream.getvalue() == "Could not confirm process exit.\n"
 
 
-@pytest.mark.parametrize("action", ["run", "start", "stop", "restart"])
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
 def test_dispatch_serve_routes_each_action(
     monkeypatch: pytest.MonkeyPatch,
-    action: Literal["run", "start", "stop", "restart"],
+    action: Literal["start", "stop", "restart"],
 ) -> None:
     recorded: list[tuple[str, dict[str, Any]]] = []
-    monkeypatch.setattr(
-        commands_module,
-        "run_serve",
-        lambda **kwargs: (recorded.append(("run", kwargs)), 11)[1],
-    )
     monkeypatch.setattr(
         commands_module,
         "run_serve_start",
@@ -1979,7 +1974,7 @@ def test_dispatch_serve_routes_each_action(
         action=action,
         port=9500,
     )
-    expected_codes = {"run": 11, "start": 12, "stop": 13, "restart": 14}
+    expected_codes = {"start": 12, "stop": 13, "restart": 14}
 
     actual_code = dispatch_serve(cmd, stdout=io.StringIO(), stderr=io.StringIO())
 
@@ -2039,7 +2034,7 @@ def test_run_serve_cleans_up_and_errors_when_state_file_write_fails(
     assert handle.closed_called is True
     assert stopped_xvfb == [4004]
     assert len(err_stream.getvalue().splitlines()) == 1
-    assert "Failed to write serve state file" in err_stream.getvalue()
+    assert "Failed to write server state file" in err_stream.getvalue()
 
 
 @pytest.mark.parametrize(("signum", "_expected_start_code"), _SIGNAL_EXIT_CASES)
@@ -2189,7 +2184,7 @@ def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_pat
 
     def serve(action: str):
         return subprocess.run(
-            [sys.executable, "-m", "stealthweb", "serve", action, "--port", str(port)],
+            [sys.executable, "-m", "stealthweb", "server", action, "--port", str(port)],
             env=env,
             cwd=tmp_path,
             timeout=110,
@@ -2274,8 +2269,12 @@ def test_stale_state_does_not_signal_unknown_owner(
         state_path.write_bytes(b"{broken\xff")
     before = state_path.read_bytes()
     snapshots = {
-        "unrelated": state_module.ProcessSnapshot("other stealthweb serve", started_at="123"),
-        "reused": state_module.ProcessSnapshot("stealthweb serve", started_at="456"),
+        "unrelated": state_module.ProcessSnapshot(
+            "other -m stealthweb.serve.server", started_at="123"
+        ),
+        "reused": state_module.ProcessSnapshot(
+            "python -m stealthweb.serve.server", started_at="456"
+        ),
     }
 
     def fake_inspect(pid: int) -> ProcessSnapshot | None:
@@ -2567,7 +2566,7 @@ def test_windows_stop_fails_when_forced_kill_survives_two_seconds_via_real_helpe
     assert clock[0] == pytest.approx(12.0)
     assert state_path.exists() is True
     assert not list(state_path.parent.glob("*.stop"))
-    assert f"serve (pid {state.pid})" in err_stream.getvalue()
+    assert f"server (pid {state.pid})" in err_stream.getvalue()
 
 
 def test_slow_install_is_excluded_and_xvfb_and_options_share_sixty_seconds(
@@ -2982,7 +2981,7 @@ def test_run_serve_start_timeout_preserves_state_when_body_fails_to_stop(
     assert run_serve_start(port=9379, stdout=io.StringIO(), stderr=err) == 1
     assert launcher.terminated is True
     assert state_path.exists() is True
-    assert "Warning: Could not confirm process exit: serve (pid 8500)." in err.getvalue()
+    assert "Warning: Could not confirm process exit: server (pid 8500)." in err.getvalue()
 
 
 def test_run_serve_start_exit_failure_cleans_body_children_and_removes_state_when_pids_differ(

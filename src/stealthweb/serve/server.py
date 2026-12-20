@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from stealthweb.args import DEFAULT_SERVE_PORT, ServeCommand, UsageError, parse_args
+from stealthweb.args import DEFAULT_SERVE_PORT, parse_server_port
 from stealthweb.browser.camoufox import (
     BROWSER_LAUNCH_TIMEOUT_SEC,
     CamoufoxError,
@@ -316,7 +316,7 @@ def _run_serve_lifecycle(
     try:
         published_contents = write_serve_state(state, port, state_path, lifetime=resources.lifetime)
     except OSError as exc:
-        raise ServeError(f"Failed to write serve state file {state_path}: {exc}") from exc
+        raise ServeError(f"Failed to write server state file {state_path}: {exc}") from exc
     resources.published_contents = published_contents
 
     print(server_handle.ws_endpoint, file=out_stream, flush=True)
@@ -393,7 +393,7 @@ def _build_serve_state(*, port: int, resources: _ServeResources) -> ServeState:
     self_snapshot = inspect_process(self_pid)
     xvfb = resources.xvfb
     if self_snapshot is None or not self_snapshot.started_at:
-        raise ServeError("Could not identify the serve process.")
+        raise ServeError("Could not identify the server process.")
     if not resources.playwright_server_started_at or not resources.browser_started_at:
         raise ServeError("Could not identify the browser or Playwright server process.")
     if xvfb is not None and not resources.xvfb_started_at:
@@ -468,10 +468,10 @@ def _cleanup_serve_resources(*, port: int, resources: _ServeResources) -> list[s
             try:
                 remove_serve_state(port, state_path, expected_contents=published_contents)
             except OSError as exc:
-                warnings.append(f"Failed to remove serve state file {state_path}: {exc}")
+                warnings.append(f"Failed to remove server state file {state_path}: {exc}")
         else:
             warnings.append(
-                f"Preserved serve state file {state_path} because not all processes "
+                f"Preserved server state file {state_path} because not all processes "
                 "could be confirmed stopped."
             )
 
@@ -533,18 +533,11 @@ def _single_line(message: str) -> str:
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    try:
-        cmd = parse_args(["serve", *raw_argv])
-    except UsageError as exc:
-        print(exc.usage, file=sys.stderr, end="")
+    port = parse_server_port(sys.argv[1:] if argv is None else argv)
+    if port is None:
+        print("Invalid server arguments. Expected [--port <port>].", file=sys.stderr)
         return 1
-    if not isinstance(cmd, ServeCommand) or cmd.action != "run":
-        return 1
-    return run_serve(
-        port=cmd.port,
-        log_file=_resolve_env_path(SERVE_LOG_FILE_ENV),
-    )
+    return run_serve(port=port, log_file=_resolve_env_path(SERVE_LOG_FILE_ENV))
 
 
 if __name__ == "__main__":

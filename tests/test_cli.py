@@ -561,7 +561,8 @@ def test_display_delegates_to_run_display(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls == ["hide"]
 
 
-def test_serve_delegates_to_dispatch_serve(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_server_delegates_to_dispatch_serve(monkeypatch: pytest.MonkeyPatch, action: str) -> None:
     calls: list[Any] = []
 
     def fake_dispatch_serve(command: Any) -> int:
@@ -570,8 +571,8 @@ def test_serve_delegates_to_dispatch_serve(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr("stealthweb.serve.commands.dispatch_serve", fake_dispatch_serve)
 
-    assert cli.main(["serve", "start", "--port", "9380"]) == 7
-    assert calls[0].action == "start"
+    assert cli.main(["server", action, "--port", "9380"]) == 7
+    assert calls[0].action == action
     assert calls[0].port == 9380
 
 

@@ -43,7 +43,7 @@ class _ServeScreen:
 
     @property
     def label(self) -> str:
-        return f"serve on port {self.port}"
+        return f"server on port {self.port}"
 
     @property
     def log_path(self) -> Path:
@@ -127,7 +127,7 @@ def _hide(x11vnc_executable: str) -> None:
     if not targets:
         raise DisplayError(
             f"Cannot identify the x11vnc listening on {x11vnc.VNC_ENDPOINT}: "
-            "it does not belong to serve."
+            "it does not belong to a stealthweb server."
         )
     if len(targets) > 1:
         raise DisplayError(
@@ -146,7 +146,7 @@ def _hide(x11vnc_executable: str) -> None:
 
 def _describe_show_targets(screens: list[_ServeScreen]) -> str:
     if not screens:
-        return "Nothing to show: no serve is running on a virtual display."
+        return "Nothing to show: no server is running on a virtual display."
     labels = ", ".join(screen.label for screen in screens)
     return f"Cannot choose a screen to show: {labels} are running. Stop all but one."
 
@@ -200,26 +200,26 @@ def _serve_screen(port: int) -> _ServeScreen | None:
     state_path = get_serve_state_path(port)
     inspection = inspect_serve_state(port, state_path)
     if not isinstance(inspection, ValidState):
-        raise DisplayError(f"Cannot verify processes in corrupt serve state file {state_path}.")
+        raise DisplayError(f"Cannot verify processes in corrupt server state file {state_path}.")
     state = inspection.state
     if not is_stealthweb_serve_process(state, port) or state.xvfb_pid is None:
         return None
     xvfb_pid = state.xvfb_pid
     if state.xvfb_started_at is None:
         raise DisplayError(
-            f"Cannot verify Xvfb (pid {xvfb_pid}) of serve on port {port}: "
+            f"Cannot verify Xvfb (pid {xvfb_pid}) of server on port {port}: "
             "its start time is not recorded."
         )
     snapshot = inspect_process(xvfb_pid)
     if snapshot is None or not snapshot.started_at:
         if not is_same_process_alive(xvfb_pid, state.xvfb_started_at):
             return None
-        raise DisplayError(f"Cannot verify Xvfb (pid {xvfb_pid}) of serve on port {port}.")
+        raise DisplayError(f"Cannot verify Xvfb (pid {xvfb_pid}) of server on port {port}.")
     if snapshot.started_at != state.xvfb_started_at:
         return None
     argv = snapshot.argv or ()
     if len(argv) < 2 or Path(argv[0]).name != "Xvfb" or not _DISPLAY_RE.fullmatch(argv[1]):
-        raise DisplayError(f"Cannot verify Xvfb (pid {xvfb_pid}) of serve on port {port}.")
+        raise DisplayError(f"Cannot verify Xvfb (pid {xvfb_pid}) of server on port {port}.")
     display = argv[1]
     identity = x11vnc.serve_xvfb_identity(xvfb_pid, display, state.pid, state.xvfb_started_at)
     share = x11vnc.read_x11vnc_share(display, get_serve_log_path(port), identity)

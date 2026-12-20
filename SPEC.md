@@ -1,6 +1,6 @@
 # stealthweb CLI spec
 
-コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `display` / `serve` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `display` / `server` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
 
 usage:
 
@@ -9,10 +9,9 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
        stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]
        stealthweb display show
        stealthweb display hide
-       stealthweb serve [--port <port>]
-       stealthweb serve start [--port <port>]
-       stealthweb serve stop [--port <port>]
-       stealthweb serve restart [--port <port>]
+       stealthweb server start [--port <port>]
+       stealthweb server stop [--port <port>]
+       stealthweb server restart [--port <port>]
        stealthweb browse [<args>...]
        stealthweb mcp
        stealthweb setup
@@ -33,14 +32,14 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 | ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
 | Linux の共有ライブラリ | 不足の検出には、Camoucat 本体の導入先の `camoucat-bin` と `libxul.so` を `ldd` に渡し、`not found` になる共有ライブラリを不足とする。導入には Python パッケージ `playwright==1.62.0` の `install-deps firefox`（同パッケージが Firefox のために導入する package の一覧）を使う。package 名の対応表は持たない |
 | Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
-| Playwright | `serve`、`search`、`fetch`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`serve` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
+| Playwright | `server`、`search`、`fetch`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`server` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
 | SERP parser | 全 engine で独自実装の内蔵 parser を使う |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
 | 画面共有 | Linux で `Xvfb` と `x11vnc` を使う。`x11vnc` は localhost の 5900 番ポートだけで待ち受ける |
 | MCP | 公式の Python MCP SDK（パッケージ `mcp`）を使う。transport はローカルの stdio とする。検索と取得は CLI の `search` / `fetch` と同じ処理を共有する |
-| 外部の playwright-cli からの接続 | server と Playwright の major / minor が一致するクライアントは、config（`.playwright/cli.config.json`）の `browser.remoteEndpoint` に `serve` が公開する ws エンドポイントを指定して接続できる |
-| 常駐ブラウザへの接続 | `search`、`fetch`、`stealthweb browse` は既定ポートの `serve` が公開する ws エンドポイントに接続する |
+| 外部の playwright-cli からの接続 | server と Playwright の major / minor が一致するクライアントは、config（`.playwright/cli.config.json`）の `browser.remoteEndpoint` に server が公開する ws エンドポイントを指定して接続できる |
+| 常駐ブラウザへの接続 | `search`、`fetch`、`stealthweb browse` は既定ポートの server が公開する ws エンドポイントに接続する |
 
 ## 前提と依存
 
@@ -68,10 +67,10 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 - Camoucat 経路: `camoufox` backend による取得。Camoucat でページを描き、trafilatura で本文を取り出す
 - 試行: `search` では 1つの engine について、`fetch` では 1つの backend について、結果を得るまでの一連の処理。Camoucat を使う試行は、新しいブラウザコンテキストでページを開き、解析と、Google の `search` では結果 URL の解決までを行う
 - challenge / captcha ページ: 「challenge / captcha の検出」の条件に一致するページ
-- ws エンドポイント: `serve` が公開する Playwright server の接続先 URL
-- 常駐ブラウザ: 既定のポート（9379）で待ち受ける `serve` の server が起動して所有する Camoucat
+- ws エンドポイント: Playwright server の接続先 URL
+- 常駐ブラウザ: 既定のポート（9379）で待ち受ける server が起動して所有する Camoucat
 - 枠: 常駐ブラウザを同時に使える `search` と `fetch` の件数。全エージェント合わせて4つ
-- VNC の接続先: Linux で `serve` の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
+- VNC の接続先: Linux で server の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
 - state directory: 全 OS 共通で、`XDG_STATE_HOME` が絶対パスならその直下の `stealthweb`、それ以外は `~/.local/state/stealthweb`。`~` はユーザーのホームディレクトリを表す
 
 ## 共通の振る舞い
@@ -97,13 +96,13 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 `search` は処理の開始時に、`fetch` は最初に Camoucat 経路を試行するときに、次の手順で常駐ブラウザを使う。Camoucat を使わない backend の試行は、この手順を行わず、枠も使わない。
 
 1. `search`・`fetch` の1件ごとに枠を1つ取る。4つすべてが使われていれば、空くまで待つ
-2. `serve start` の規定で server の稼働を確認し、稼働していなければ起動する。記録された ws エンドポイントへ接続する。この間は、進捗や警告は stderr へ出力し、ws エンドポイントと `Log:` の行は出力しない
+2. `server start` の規定で server の稼働を確認し、稼働していなければ起動する。記録された ws エンドポイントへ接続する。この間は、進捗や警告は stderr へ出力し、ws エンドポイントと `Log:` の行は出力しない
 3. 試行ごとに新しいブラウザコンテキストを使い、試行の完了・失敗・中止時に閉じる
 4. `search`・`fetch` の終了時（成功・失敗・中止のいずれも）に、接続を閉じて枠を放す。server は動き続ける
 
 | 条件・状態 | 結果 |
 | --- | --- |
-| 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `serve start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | CLI はエラー 1行を stderr へ出力し、終了コード 1 で終わる。MCP はツールエラーで理由を返す。Linux で共有ライブラリの不足によりブラウザを起動できないときは、ツールエラーに `stealthweb setup` を実行する案内を添える |
+| 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `server start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | CLI はエラー 1行を stderr へ出力し、終了コード 1 で終わる。MCP はツールエラーで理由を返す。Linux で共有ライブラリの不足によりブラウザを起動できないときは、ツールエラーに `stealthweb setup` を実行する案内を添える |
 
 切断後の再試行では、手順2をもう一度行う。server の起動または再接続に失敗したら、その再試行の失敗とし、追加の再試行は行わない。失敗理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。
 
@@ -120,11 +119,11 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
 | Linux の `display show` による `x11vnc` の起動完了待ち | 10秒 |
-| `serve stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
-| `serve stop` の、強制終了してからのプロセスの終了待ち | 2秒 |
-| `serve start` の、バックグラウンドの server の準備完了待ち（Camoucat 本体が導入済みのとき。ブラウザの起動と状態ファイルの書き込みを含む） | 90秒 |
+| `server stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
+| `server stop` の、強制終了してからのプロセスの終了待ち | 2秒 |
+| `server start` の、バックグラウンドの server の準備完了待ち（Camoucat 本体が導入済みのとき。ブラウザの起動と状態ファイルの書き込みを含む） | 90秒 |
 | CLI の `search`・`fetch` の枠の空き待ち | 上限なし。空くまで待つ |
-| server の停止（`serve stop`・`serve restart`・foreground の `serve` の終了シグナル）の、`search`・`fetch` がその server のブラウザを使い終わるまでの待ち | 上限なし。使い終わるまで待つ |
+| server の停止（`server stop`・`server restart`・server の終了シグナル）の、`search`・`fetch` がその server のブラウザを使い終わるまでの待ち | 上限なし。使い終わるまで待つ |
 | `mcp` のツール呼び出し全体（枠の空き待ち、Camoucat 本体の導入、ブラウザの起動、フォールバック、再試行を含む） | 300秒 |
 | `setup` の Camoucat 本体の導入と共有ライブラリの導入 | 上限なし。完了まで待つ |
 
@@ -158,7 +157,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | 失敗 | エラーの内容を 1行の stderr へ出力し、stdout には何も出さず、終了コード 1 で終わる |
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログなど） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
-| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`display` の action が `show` か `hide` の 1つでない、`serve` の action が未知である | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`serve` では `serve` の 4行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
+| 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`display` の action が `show` か `hide` の 1つでない、`server` の action が `start`、`stop`、`restart` のいずれか 1つでない | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`server` では `server` の 3行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
 | `search`・`fetch`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。`search`・`fetch`・`mcp` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
@@ -499,15 +498,15 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 
 ## `stealthweb display show` / `stealthweb display hide`
 
-`display` は Linux で既存の仮想ディスプレイを VNC で共有する。`serve` の自動操作は Playwright クライアント側で一時中断する。利用者は共有中のブラウザを手動操作できる。`show` / `hide` はブラウザを再起動せず、ページと Playwright の接続を維持する。共有終了後は手動操作の結果を保った同じセッションで自動操作を再開できる。
+`display` は Linux で既存の仮想ディスプレイを VNC で共有する。server のブラウザの自動操作は Playwright クライアント側で一時中断する。利用者は共有中のブラウザを手動操作できる。`show` / `hide` はブラウザを再起動せず、ページと Playwright の接続を維持する。共有終了後は手動操作の結果を保った同じセッションで自動操作を再開できる。
 
-`show` の候補は、同じ state directory の状態ファイルで確認できる、仮想ディスプレイを使って稼働中の各 `serve` の画面。ポートや起動順で優先しない。終了済みのプロセスと headless のブラウザは候補に含めない。
+`show` の候補は、同じ state directory の状態ファイルで確認できる、仮想ディスプレイを使って稼働中の各 server の画面。ポートや起動順で優先しない。終了済みのプロセスと headless のブラウザは候補に含めない。
 
-`hide` の対象は、同じ state directory の `serve` に属し、ポート 5900 で待ち受けていると確認できた `x11vnc`。他に未共有の画面があっても、その待受だけを操作する。
+`hide` の対象は、同じ state directory の server に属し、ポート 5900 で待ち受けていると確認できた `x11vnc`。他に未共有の画面があっても、その待受だけを操作する。
 
 `display` は、記録したプロセスを PID だけでなく、所有者・実行ファイル・起動時刻で識別する。PID が別のプロセスに再利用されていれば、元のプロセスは終了したものとして扱い、別のプロセスは操作しない。
 
-`serve` の画面では、その server が現在使っている `Xvfb` と、その画面の共有のために `show` で起動した `x11vnc` の両方の同一性を確認する。ディスプレイ番号の一致だけでは対象とみなさない。`x11vnc` の出力は対象の `serve-<port>.log` に追記し、`display` の stdout・stderr には流さない。
+server の画面では、その server が現在使っている `Xvfb` と、その画面の共有のために `show` で起動した `x11vnc` の両方の同一性を確認する。ディスプレイ番号の一致だけでは対象とみなさない。`x11vnc` の出力は対象の `serve-<port>.log` に追記し、`display` の stdout・stderr には流さない。
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
@@ -517,67 +516,66 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 | 候補が 1つで、対象の `x11vnc` は未起動、ポート 5900 は空き | `show` | その画面で `x11vnc` を接続拒否の状態で起動する。「画面共有の待受確認」後に接続受付を開き、VNC の接続先を 1行 stdout へ出力する |
 | 共有対象の `x11vnc` を確認できず、新規起動の条件も満たさない | `show` | 他の画面やプロセスを操作せず、理由を示して失敗する |
 | 対象の待受を一意に確認できない（待受が無い場合を含む） | `hide` | `x11vnc` を起動せず、他の画面やプロセスを操作せずに失敗する |
-| `serve` の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` を止め、ポート 5900 を解放する |
+| server の `x11vnc` が稼働中 | `hide` | 新しい接続を拒否し、接続中のクライアントをすべて切断する。`x11vnc` を止め、ポート 5900 を解放する |
 | `x11vnc` が上限内に起動しない、起動に失敗した、または接続受付の開閉に失敗した | `show` / `hide` | 理由を示して失敗する。`show` で起動した `x11vnc` はその `show` が失敗したら止める |
 
 ### 画面共有の待受確認
 
 `display show` は、接続受付を開く前に、`127.0.0.1:5900` で待ち受けていることを確認する。IPv4・IPv6 の 5900 番ポートの待受先がすべてループバックで、待受プロセスがすべて対象の `x11vnc` であることも確認する。確認できなければ接続受付を開かず、エラー 1行を stderr へ出力し、終了コード 1 で終了する。
 
-## `stealthweb serve`
+## `stealthweb server`
 
-`serve` は foreground で server を動かし、`serve start` は server をバックグラウンドで起動し、`serve stop` は起動済みの server を止め、`serve restart` は止めてから起動し直す。4つは同じ server を扱う。
+`server start` は server をバックグラウンドで起動する。`server stop` は稼働中の server を止め、`server restart` は止めてから起動し直す。
 
 ### 共通の規定
 
 - ws エンドポイント: `--port` が無ければポート 9379、あればポート `<port>` で待ち受ける。ws エンドポイントは `ws://127.0.0.1:<port>/camoufox` になる
 - 画面共有: server 起動時は非公開。共有中に server が終了したら、その画面の VNC 接続をすべて切断して待受を終了する。再起動後の画面に共有を引き継がない
 - 状態ファイル: server は ws エンドポイントの準備ができた時点で、自分のプロセス ID、ブラウザのプロセス ID、Playwright server（Node 子プロセス）のプロセス ID、ws エンドポイント（仮想ディスプレイを使うときは `Xvfb` のプロセス ID も）を、state directory の `serve-<port>.json` へ書く。終了するとき、ブラウザ・Playwright server・`Xvfb` の停止を確認できたら削除する。確認できなかったときは残す
-- ログファイル: `serve start` が起動した server では、server 自身と `Xvfb` と Playwright server（Node 子プロセス）の stderr を、state directory の `serve-<port>.log` へ追記する。foreground の `serve` では、これらをログファイルに書かず、stderr へそのまま出力する
-- 停止: `serve stop`、`serve restart` の停止、foreground の `serve` が終了シグナルを受けたときは、その server のブラウザを使っている `search` と `fetch` が無くなるまで待ってから server の終了を要求する。待ちの間に新たに使い始めた `search` や `fetch` も使い終わるまで待つ。強制終了は、`search` や `fetch` がその server のブラウザを使っていないときだけ行う
+- ログファイル: server 自身と `Xvfb` と Playwright server（Node 子プロセス）の stderr を、state directory の `serve-<port>.log` へ追記する
+- 停止: `server stop`、`server restart` の停止、server が終了シグナルを受けたときは、その server のブラウザを使っている `search` と `fetch` が無くなるまで待ってから server の終了を要求する。待ちの間に新たに使い始めた `search` や `fetch` も使い終わるまで待つ。強制終了は、`search` や `fetch` がその server のブラウザを使っていないときだけ行う
 
-### `stealthweb serve`
+### バックグラウンドの server
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 起動 | Playwright server を起動する。準備ができたら ws エンドポイントを 1行 stdout へ出力し、終了シグナルを受けるまで待ち続ける |
 | ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗した、または状態ファイルを書けなかった | 起動 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 | ポートが既に使われている | 起動 | `Port <port> is already in use. Use --port to choose another port.` を stderr へ出力し、終了コード 1 で終了する |
 | SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから、Playwright server とブラウザを閉じ、`Xvfb` を止め、終了コード 0 で終了する |
 | ブラウザが異常終了した | 終了 | エラー 1行を stderr へ出力し、終了コード 1 で終了する。ブラウザを起動し直さない |
 
-### `stealthweb serve start`
+### `stealthweb server start`
 
-同じ state directory とポートを使う `serve start` が重なった場合、後続は先行の起動処理が終わってから状態ファイルを確認し、下表に従う。先行が起動した server が稼働中なら、その ws エンドポイントを返す。異なるポートの起動は互いに待たない。
+同じ state directory とポートを使う `server start` が重なった場合、後続は先行の起動処理が終わってから状態ファイルを確認し、下表に従う。先行が起動した server が稼働中なら、その ws エンドポイントを返す。異なるポートの起動は互いに待たない。
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 新たに server を起動する必要がある | 起動 | `stealthweb serve`（`--port` をそのまま渡す）をバックグラウンドで起動する |
+| 新たに server を起動する必要がある | 起動 | 指定したポート（省略時は 9379）で server をバックグラウンドで起動する |
 | Camoucat 本体が導入済みである | 起動 | 状態ファイルができるか、バックグラウンドの server が終了するか、「タイムアウト」の上限に達するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
 | Camoucat 本体が未導入である | 起動 | `Log: <ログファイルの path>` と、導入に数分を要することを stderr へ出す。上限を設けずに、状態ファイルができるかバックグラウンドの server が終了するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、終了コード 0 で終わる |
-| 状態ファイルがあり、記録されたプロセスが stealthweb の `serve` として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
-| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の `serve` でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
+| 状態ファイルがあり、記録されたプロセスが stealthweb の server として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
+| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の server でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | バックグラウンドの server が起動に失敗して終了した | 起動 | その server が stderr に出したエラー 1行を stderr へ出力し、終了コード 1 で終了する。server がエラーを出さずに終了したときは `Background server exited before it was ready.` を、server を起動できないときはそのエラーの内容を、1行の stderr へ出力し、終了コード 1 で終了する |
 | Camoucat 本体が導入済みで、待ちが「タイムアウト」の上限に達した | 起動 | バックグラウンドの server を止め、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
-| 待っている間に SIGINT / SIGTERM / SIGHUP を受け取った | 起動 | 自分が起動したバックグラウンドの server があれば止める。先行の `serve start` が起動した server は止めない。終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
+| 待っている間に SIGINT / SIGTERM / SIGHUP を受け取った | 起動 | 自分が起動したバックグラウンドの server があれば止める。先行の `server start` が起動した server は止めない。終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
 
 バックグラウンドの server は、`start` の終了後も動き続ける。
 
-### `stealthweb serve stop`
+### `stealthweb server stop`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthweb の `serve` であれば、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのをもう一度待ってから `serve` のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
+| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthweb の server であれば、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのをもう一度待ってから server のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
 | 状態ファイルが無い | 停止 | 何もせず終了コード 0 で終わる |
-| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の `serve` でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
+| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の server でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | プロセスの終了を確認できない | 停止 | 状態ファイルを削除せず、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 
-### `stealthweb serve restart`
+### `stealthweb server restart`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 停止 → 起動 | `serve stop`（`--port` を渡す）を行う。終了コード 0 で終わったら、`serve start`（`--port` を渡す）を行う。出力と終了コードは、それぞれの規定に従う |
-| `serve stop` が終了コード 1 で終わった | 実行 | 起動せず、`serve stop` の出力のまま終了コード 1 で終わる |
+| 実行 | 停止 → 起動 | `server stop`（`--port` を渡す）を行う。終了コード 0 で終わったら、`server start`（`--port` を渡す）を行う。出力と終了コードは、それぞれの規定に従う |
+| `server stop` が終了コード 1 で終わった | 実行 | 起動せず、`server stop` の出力のまま終了コード 1 で終わる |
 
 ## `stealthweb browse`
 
@@ -586,12 +584,12 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 | 条件・操作 | 結果 |
 | --- | --- |
 | `--help`、`--version` などブラウザを必要としない操作 | server の起動やブラウザの導入・接続をせずに実行する |
-| `open [url]` でセッションを開く | `serve start` の規定で稼働中の server を使い、未起動なら起動する。常駐ブラウザに自動接続し、利用者の設定に別の接続先があっても常駐ブラウザの ws エンドポイントを優先する。URL があればそのページを開く |
+| `open [url]` でセッションを開く | `server start` の規定で稼働中の server を使い、未起動なら起動する。常駐ブラウザに自動接続し、利用者の設定に別の接続先があっても常駐ブラウザの ws エンドポイントを優先する。URL があればそのページを開く |
 | server の自動起動に失敗した | エラー 1行を stderr へ出力し、終了コード 1 で終わる |
 | 開いたセッションで `snapshot` や `click <target>` を実行する | コマンドをまたいで同じセッションのページを操作する |
 | `close` を実行する | 選択したセッションだけを閉じる。他のセッションや実行中の検索・取得は継続する |
 
-server の自動起動や稼働確認で `serve start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthweb browse` は `search` と `fetch` の枠を使わない。
+server の自動起動や稼働確認で `server start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthweb browse` は `search` と `fetch` の枠を使わない。
 
 ## `stealthweb mcp`
 

@@ -32,7 +32,7 @@ SERVE_SHARE = x11vnc_module.X11vncShare(
     SERVE_X11VNC_PID, f"{BOOT_ID}:{SERVE_X11VNC_PID}:1:2:3:4", f"{BOOT_ID}:{SERVE_XVFB_PID}:1:2:3:4"
 )
 X11VNC_PATH = "/usr/bin/x11vnc"
-NOTHING_TO_SHOW = "Nothing to show: no serve is running on a virtual display.\n"
+NOTHING_TO_SHOW = "Nothing to show: no server is running on a virtual display.\n"
 NOTHING_TO_HIDE = f"Nothing to hide: no x11vnc is listening on {VNC_ENDPOINT}.\n"
 REQUIRES_X11 = pytest.mark.skipif(
     sys.platform != "linux" or shutil.which("Xvfb") is None or shutil.which("x11vnc") is None,
@@ -597,7 +597,7 @@ def test_run_display_show_fails_on_corrupt_serve_state_file(
 
     assert exit_code == 1
     assert out == ""
-    assert err == f"Cannot verify processes in corrupt serve state file {state_path}.\n"
+    assert err == f"Cannot verify processes in corrupt server state file {state_path}.\n"
 
 
 def test_run_display_show_fails_when_serve_process_cannot_be_verified(
@@ -671,18 +671,18 @@ def test_show_fails_when_a_live_serve_display_is_unreadable_instead_of_choosing_
     assert _run("show") == (
         1,
         "",
-        f"Cannot verify Xvfb (pid {SERVE_XVFB_PID}) of serve on port 9379.\n",
+        f"Cannot verify Xvfb (pid {SERVE_XVFB_PID}) of server on port 9379.\n",
     )
 
 
 @pytest.mark.parametrize(
     ("mismatch", "expected_error"),
     [
-        ("not-xvfb", f"Cannot verify Xvfb (pid {SERVE_XVFB_PID}) of serve on port 9379.\n"),
+        ("not-xvfb", f"Cannot verify Xvfb (pid {SERVE_XVFB_PID}) of server on port 9379.\n"),
         (
             "start-time-unrecorded",
             (
-                f"Cannot verify Xvfb (pid {SERVE_XVFB_PID}) of serve on port 9379: "
+                f"Cannot verify Xvfb (pid {SERVE_XVFB_PID}) of server on port 9379: "
                 "its start time is not recorded.\n"
             ),
         ),
@@ -833,7 +833,7 @@ def test_run_display_hide_fails_when_listener_owner_is_not_a_known_screen(
     assert exit_code == 1
     assert out == ""
     assert err == (
-        f"Cannot identify the x11vnc listening on {VNC_ENDPOINT}: it does not belong to serve.\n"
+        f"Cannot identify the x11vnc listening on {VNC_ENDPOINT}: it does not belong to a stealthweb server.\n"
     )
 
 

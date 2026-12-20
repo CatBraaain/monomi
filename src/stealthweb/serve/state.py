@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from stealthweb.args import DEFAULT_SERVE_PORT, ServeCommand, UsageError, parse_args
+from stealthweb.args import DEFAULT_SERVE_PORT, parse_server_port
 from stealthweb.browser.xvfb import is_pid_alive
 from stealthweb.paths import get_serve_state_path
 from stealthweb.serve.playwright_node import SERVE_HOST, build_ws_endpoint
@@ -35,7 +35,6 @@ _PS_LINE_RE = re.compile(
     r"^\s*(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)(?:[ \t]+(.*))?$",
     re.MULTILINE,
 )
-_STEALTHWEB_BASENAMES = frozenset({"stealthweb", "stealthweb.exe", "stealthweb.py"})
 
 
 class ServeStateError(Exception):
@@ -179,7 +178,7 @@ def inspect_serve_state(
     except FileNotFoundError:
         return MissingState()
     except OSError as exc:
-        raise ServeStateError(f"Failed to read serve state file {target}: {exc}") from exc
+        raise ServeStateError(f"Failed to read server state file {target}: {exc}") from exc
 
     try:
         parsed = json.loads(raw_contents)
@@ -191,7 +190,7 @@ def inspect_serve_state(
         return ValidState(state=state, raw_contents=raw_contents, publisher_locked=publisher_locked)
 
     if publisher_locked:
-        raise ServeStateError(f"Could not verify locked serve state file {target}.")
+        raise ServeStateError(f"Could not verify locked server state file {target}.")
     return CorruptState(
         raw_contents=raw_contents,
         recorded_pids=_extract_partial_child_pids(parsed),
@@ -246,7 +245,7 @@ def write_serve_state(
         if lifetime is not None and sys.platform == "linux":
             lock = lifetime.enter_context(tmp_path.open("r+b"))
             if not try_lock(lock):
-                raise ServeStateError(f"Failed to lock serve state file {target}.")
+                raise ServeStateError(f"Failed to lock server state file {target}.")
         os.replace(tmp_path, target)
     except BaseException:
         with suppress(OSError):
@@ -366,20 +365,10 @@ def is_stealthweb_serve_process(state: ServeState, port: int) -> bool:
 
 
 def is_serve_command_argv(argv: Sequence[str], port: int) -> bool:
-    if not argv:
-        return False
-
-    if _is_stealthweb_executable_token(argv[0]):
-        return _matches_serve_run_args(argv[1:], port)
-    if not _PYTHON_EXE.fullmatch(Path(argv[0].replace("\\", "/")).name):
-        return False
-    match argv[1:]:
-        case ["-m", "stealthweb.serve.server", *args]:
-            return _matches_serve_run_args(["serve", *args], port)
-        case ["-m", "stealthweb", *args]:
-            return _matches_serve_run_args(args, port)
-        case [script, *args] if _is_stealthweb_executable_token(script):
-            return _matches_serve_run_args(args, port)
+    match argv:
+        case [executable, "-m", "stealthweb.serve.server", *options]:
+            name = Path(executable.replace("\\", "/")).name
+            return bool(_PYTHON_EXE.fullmatch(name)) and parse_server_port(options) == port
         case _:
             return False
 
@@ -580,21 +569,6 @@ def _has_invalid_optional_string(payload: Mapping[str, Any], keys: Sequence[str]
         if not isinstance(raw_value, str) or not raw_value:
             return True
     return False
-
-
-def _is_stealthweb_executable_token(token: str) -> bool:
-    if not token:
-        return False
-    basename = os.path.basename(token.replace("\\", "/")).lower().removesuffix("-script.pyw")
-    return basename in _STEALTHWEB_BASENAMES
-
-
-def _matches_serve_run_args(cli_args: Sequence[str], port: int) -> bool:
-    try:
-        parsed = parse_args(cli_args)
-    except UsageError:
-        return False
-    return isinstance(parsed, ServeCommand) and parsed.action == "run" and parsed.port == port
 
 
 def pid_namespace() -> str | None:

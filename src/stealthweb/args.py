@@ -42,9 +42,9 @@ class DisplayCommand:
 
 @dataclass(frozen=True)
 class ServeCommand:
-    action: Literal["run", "start", "stop", "restart"]
+    action: Literal["start", "stop", "restart"]
     port: int = DEFAULT_SERVE_PORT
-    kind: Literal["serve"] = "serve"
+    kind: Literal["server"] = "server"
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,7 @@ def parse_args(argv: Sequence[str]) -> ParsedCommand:
             return _parse_fetch(rest)
         case "display":
             return _parse_display(rest)
-        case "serve":
+        case "server":
             return _parse_serve(rest)
         case "browse":
             return BrowseCommand(tuple(rest))
@@ -150,18 +150,11 @@ def _parse_display(rest: Sequence[str]) -> DisplayCommand:
 
 def _parse_serve(rest: Sequence[str]) -> ServeCommand:
     match rest:
-        case ["start" | "stop" | "restart" as action, *_]:
-            options = rest[1:]
-        case _:
-            action = "run"
-            options = rest
-    tokens = _tokenize(options, value_flags=("--port",), boolean_flags=())
-    if tokens is None or tokens.positionals:
-        raise UsageError(usage.SERVE_USAGE)
-    port = _resolve_port(tokens)
-    if port is None:
-        raise UsageError(usage.SERVE_USAGE)
-    return ServeCommand(action=action, port=port)
+        case ["start" | "stop" | "restart" as action, *options]:
+            port = parse_server_port(options)
+            if port is not None:
+                return ServeCommand(action=action, port=port)
+    raise UsageError(usage.SERVE_USAGE)
 
 
 def _parse_mcp(rest: Sequence[str]) -> McpCommand:
@@ -215,11 +208,14 @@ def _tokenize(
     return _Tokens(positionals=tuple(positionals), values=values, booleans=booleans)
 
 
-def _resolve_port(tokens: _Tokens) -> int | None:
-    port_value = tokens.values.get("--port")
-    if port_value is None:
-        return DEFAULT_SERVE_PORT
-    return _parse_port(port_value)
+def parse_server_port(options: Sequence[str]) -> int | None:
+    match options:
+        case []:
+            return DEFAULT_SERVE_PORT
+        case ["--port", port_value]:
+            return _parse_port(port_value)
+        case _:
+            return None
 
 
 def _parse_port(port_value: str) -> int | None:

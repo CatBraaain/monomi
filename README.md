@@ -4,8 +4,8 @@ stealthweb is a CLI that searches the web and fetches page content with [Camouca
 
 - `search`: Combine results from Google, Startpage, DuckDuckGo, Bing, and Brave and output them as Markdown or JSON.
 - `fetch`: Output the main content of a page as Markdown. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
-- `display`: Start or stop screen sharing for the `serve` browser (Linux only).
-- `serve`: Manage the local Playwright server that runs the shared browser.
+- `display`: Start or stop screen sharing for the shared browser (Linux only).
+- `server`: Manage the local Playwright server that runs the shared browser.
 - `browse`: Control the shared browser with the built-in Playwright CLI.
 - `mcp`: Start an MCP server over stdio that provides `search` and `fetch` to MCP clients.
 - `setup`: Download Camoucat and install missing shared libraries on Debian or Ubuntu.
@@ -40,7 +40,7 @@ To run without installing, start the command with `uvx stealthweb` (for example,
 
 ## Usage
 
-The CLI and MCP tools share the same Camoucat browser. `search`, `browse open`, and `fetch` (when it needs a browser) automatically start the local Playwright server on the default port if it is not running. Otherwise, they reuse it. The Playwright server and browser keep running after the CLI command or MCP server exits. To stop both, run `stealthweb serve stop`.
+The CLI and MCP tools share the same Camoucat browser. `search`, `browse open`, and `fetch` (when it needs a browser) automatically start the local Playwright server on the default port if it is not running. Otherwise, they reuse it. The Playwright server and browser keep running after the CLI command or MCP server exits. To stop both, run `stealthweb server stop`.
 
 See the [CLI specification](SPEC.md) for full details.
 
@@ -117,19 +117,17 @@ stealthweb browse -s=demo close
 
 Use the same session name (`-s=demo`) to work with the same page across commands. `close` closes only that session. The shared browser and other sessions stay open.
 
-### Manage the Playwright server: `serve`
+### Manage the Playwright server: `server`
 
 ```sh
-stealthweb serve
-stealthweb serve start
-stealthweb serve stop
-stealthweb serve restart
+stealthweb server start
+stealthweb server stop
+stealthweb server restart
 ```
 
-- `stealthweb serve`: Start the server in the foreground and print the WebSocket URL when it is ready.
-- `stealthweb serve start`: Start the server in the background or reuse the running server. Print its WebSocket URL and exit.
-- `stealthweb serve stop`: Stop the running server.
-- `stealthweb serve restart`: Stop the server and start it again.
+- `stealthweb server start`: Start the server in the background or reuse the running server. Print its WebSocket URL and exit.
+- `stealthweb server stop`: Stop the running server.
+- `stealthweb server restart`: Stop the server and start it again.
 
 By default, the server listens on the following WebSocket URL. It accepts local connections only.
 
@@ -137,19 +135,19 @@ By default, the server listens on the following WebSocket URL. It accepts local 
 ws://127.0.0.1:9379/camoufox
 ```
 
-Use `--port <port>` to choose another port. Pass the same port when you stop the server (for example, `stealthweb serve stop --port 9380`).
+Use `--port <port>` to choose another port. Pass the same port when you stop the server (for example, `stealthweb server stop --port 9380`).
 
 On all operating systems, the default state directory is `~/.local/state/stealthweb`. If `XDG_STATE_HOME` is an absolute path, stealthweb uses `$XDG_STATE_HOME/stealthweb` instead.
 
-`serve` stores its state file (`serve-<port>.json`) in this directory. `serve start` also writes `serve-<port>.log` there and prints the log file path to stderr. In the foreground, server logs go directly to stderr.
+The server stores its state file (`serve-<port>.json`) and log file (`serve-<port>.log`) in this directory. `server start` prints the log file path to stderr.
 
-`serve` starts with the screen private. To operate the browser by hand, pause the Playwright client and run `stealthweb display show`. Then connect a VNC client to `127.0.0.1:5900`. When you are done, run `stealthweb display hide`. The browser keeps its pages and the Playwright connection, so the client can resume in the same session. For the `serve` screen, `display hide` stops `x11vnc`. If the server stops while the screen is shared, stealthweb disconnects the VNC clients and ends the sharing.
+The server starts with the screen private. To operate the browser by hand, pause the Playwright client and run `stealthweb display show`. Then connect a VNC client to `127.0.0.1:5900`. When you are done, run `stealthweb display hide`. This stops `x11vnc`. The browser keeps its pages and the Playwright connection, so the client can resume in the same session. If the server stops while the screen is shared, stealthweb disconnects the VNC clients and ends the sharing.
 
-On Linux, `display show` prints the VNC endpoint only if exactly one running `serve` instance uses a virtual display and stealthweb can verify the target. Otherwise, it fails without starting a new share.
+On Linux, `display show` prints the VNC endpoint only if exactly one running server uses a virtual display and stealthweb can verify the target. Otherwise, it fails without starting a new share.
 
 ### Connect an external Playwright client
 
-Run `stealthweb serve start` and connect your client to the WebSocket URL it prints. For example, to use the standalone `playwright-cli` instead of `stealthweb browse`:
+Run `stealthweb server start` and connect your client to the WebSocket URL it prints. For example, to use the standalone `playwright-cli` instead of `stealthweb browse`:
 
 1. If `playwright-cli` is not installed, run `npm install -g @playwright/cli@latest`.
 2. In the directory where you run `playwright-cli`, add the following `browser` configuration to `.playwright/cli.config.json`. If you used a custom port, set `remoteEndpoint` to the WebSocket URL printed at startup.
@@ -169,7 +167,7 @@ Run `stealthweb serve start` and connect your client to the WebSocket URL it pri
    playwright-cli -s=demo open https://example.com/
    playwright-cli -s=demo snapshot
    playwright-cli -s=demo close
-   stealthweb serve stop
+   stealthweb server stop
    ```
 
 ### Use from an MCP client: `mcp`
@@ -214,10 +212,10 @@ Run `stealthweb setup` to install Camoucat before the first browser launch. On D
 
 ## Output and exit codes
 
-- On success, commands exit with code `0` and write only the result to stdout. `display hide` and `serve stop` print nothing on success.
+- On success, commands exit with code `0` and write only the result to stdout. `display hide` and `server stop` print nothing on success.
 - On failure, commands exit with code `1`, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write the applicable usage to stderr.
-- Progress messages and warnings go to stderr. This includes cleanup warnings when foreground `serve` cannot confirm that the browser or `Xvfb` stopped. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
-- `search`, `fetch`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. They disconnect from the shared browser without stopping it. `setup` exits with the same codes and stops the download or the installation. The same applies while `serve start` is waiting for startup. A running foreground `serve` closes and exits with code `0` on these signals.
+- Progress messages and warnings go to stderr. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
+- `search`, `fetch`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. They disconnect from the shared browser without stopping it. `setup` exits with the same codes and stops the download or the installation. The same applies while `server start` is waiting for startup.
 
 ## License
 
