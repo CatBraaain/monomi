@@ -53,6 +53,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
   1. 環境変数 `GITHUB_TOKEN`
   2. 環境変数 `GH_TOKEN`
   3. GitHub CLI の `gh auth token`（`github.com` のアクティブなアカウント）
+- `fetch` の GitLab は、環境変数 `GITLAB_TOKEN`、GitLab CLI（`glab`）の `gitlab.com` 用のログイン情報の順で token を探す。空文字列と空白だけの値は読み飛ばす。最初に取得できた token で REST API と GraphQL API を認証付きで呼ぶ。取得できないときは匿名で呼ぶ
 - `mcp` は、MCP クライアントが `stealthweb mcp` を stdio のサーバーコマンド（`command` が `stealthweb`、`args` が `["mcp"]`）として起動することを前提とする。クライアント側のツール呼び出しの待機上限は、サーバー側の 300 秒より長くする
 
 ## 用語
@@ -332,11 +333,11 @@ CLI の `--cookies <file>` にはファイルのパスを、MCP の `cookies` �
 | X のユーザーページ。path が `/<user>` で、`<user>` が X の機能ページの名前でない | `camoufox` |
 | GitHub のリポジトリ。host が `github.com` または `www.github.com` で、path が `/<owner>/<repo>` | `github` → `camoufox` |
 | GitHub の Issue・PR・Discussion。同じ host で、path が `/<owner>/<repo>/` のあとに `issues`・`pull`・`discussions` のいずれかと `/<n>` が続く | `github` → `camoufox` |
-| GitLab の公開リポジトリ。host が `gitlab.com` で、path が公開プロジェクトのルート `/<namespace>/<project>` に完全一致。`<namespace>` はサブグループを含んでよい。`/-/` 以降はプロジェクトのルートに含めない | `gitlab` → `camoufox` |
-| GitLab の公開プロジェクトの Issue・マージリクエスト（MR）。同じ host で、path が上記ルートに、Issue は `/-/issues/<iid>` または `/-/work_items/<iid>`、MR は `/-/merge_requests/<iid>` を続けたものに完全一致。`<iid>` はプロジェクト内の番号（正の整数） | `gitlab` → `camoufox` |
+| GitLab のリポジトリ。host が `gitlab.com` で、path がプロジェクトのルート `/<namespace>/<project>` に完全一致。`<namespace>` はサブグループを含んでよい。`/-/` 以降はプロジェクトのルートに含めない | `gitlab` → `camoufox` |
+| GitLab のプロジェクトの Issue・マージリクエスト（MR）。同じ host で、path が上記ルートに、Issue は `/-/issues/<iid>` または `/-/work_items/<iid>`、MR は `/-/merge_requests/<iid>` を続けたものに完全一致。`<iid>` はプロジェクト内の番号（正の整数） | `gitlab` → `camoufox` |
 | DEV Community の記事。host が `dev.to` で、path が `/<author>/<slug>` に完全一致。`<author>` は記事を公開したユーザーまたは組織のアカウント名 | `devto` → `camoufox` |
-| Hacker News の item。host が `news.ycombinator.com` で、path が `/item` で `id` の parameter がある | `hackernews` |
-| Wikipedia の記事。host が `<lang>.wikipedia.org` で、path が `/wiki/<title>` | `wikipedia` |
+| Hacker News の item。host が `news.ycombinator.com` で、path が `/item` で `id` の parameter がある | `hackernews` → `camoufox` |
+| Wikipedia の記事。host が `<lang>.wikipedia.org` で、path が `/wiki/<title>` | `wikipedia` → `camoufox` |
 | arXiv の abs。host が `arxiv.org` で、path が `/abs/<arxivId>` | `arxiv` |
 | 上記以外 | `rss` → `camoufox` |
 
@@ -348,7 +349,7 @@ X の機能ページの名前は、`home`、`explore`、`notifications`、`messa
 
 ### サイト別の取得方法
 
-Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` の匿名 API の利用枠を使い切ったときは下記のヒントを付ける。`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` または `gitlab` の匿名 API の利用枠を使い切ったときは下記のヒントを付ける。`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
@@ -357,16 +358,21 @@ Camoucat を使わない backend の取得方法を定める。各 HTTP 要求�
 | `youtube` | `yt-dlp` でメタデータと字幕 URL を取得する。字幕は手動字幕を優先し、無ければ自動字幕にする。言語は `ja` → `en` の順で、利用可能なものを使う。字幕の VTT を plain text に変換する。字幕を取得できないときは失敗にせず、字幕なしで出力する |
 | `fxtwitter` | FxTwitter API v2（`api.fxtwitter.com/2/conversation/<tweetId>`）からログインなしで公開投稿の本文・統計・メディア・投票・引用ツイートとリプライを取得する |
 | `github` | REST API でリポジトリのメタデータと README、Issue・PR の本文とコメントを取得する。Issue・PR の通常コメントと PR のレビューコメントは、それぞれ API が返す順に先頭 500件まで取得する。Discussion は GraphQL で本文とコメントを取得し、token が必須である。token が無いときは `GitHub discussions require a GITHUB_TOKEN (or GH_TOKEN)` を理由に失敗する |
-| `gitlab` | GitLab REST API でリポジトリのメタデータと README、Issue・MR の本文を取得する。README が存在しない場合はメタデータだけで成功とする。Issue・MR のコメント（返信を含む）は GitLab GraphQL API で取得する。いずれも API キーは不要とする |
+| `gitlab` | GitLab REST API でリポジトリのメタデータと README、Issue・MR の本文を取得する。README が存在しない場合はメタデータだけで成功とする。Issue・MR のコメント（返信を含む）は GitLab GraphQL API で取得する。公開プロジェクトに加え、認証したアカウントが閲覧できる非公開プロジェクトも対象とする |
 | `devto` | Forem API で記事本文とコメント（返信を含む）を取得する |
 | `hackernews` | Algolia API（`hn.algolia.com/api/v1/items/<itemId>`）でタイトル・ポイント・コメントツリーを取得する |
 | `wikipedia` | MediaWiki action API で plain text の本文を取得する |
 | `arxiv` | arXiv API でタイトル・著者・カテゴリ・abstract を取得する |
 | `rss` | 入力 URL をそのまま取得し、RSS / Atom / RDF のいずれかとして解析する。エントリは最大 20件。いずれとしても解析できない、またはエントリが 0件のときは結果を返さず、次の backend へ進む（`fallbacks` の扱いは「経路の選択」の `rss` の規定による） |
 
-#### GitHub の認証ヒント
+#### GitHub・GitLab の認証ヒント
 
-GitHub REST API を匿名で呼び、HTTP 403 または 429 で `X-RateLimit-Remaining` が `0` のときだけ、`http <ステータス>` に、匿名の利用枠を使い切ったことと `gh auth login` で認証すれば利用枠が増えることを追記する。
+API を匿名で呼び、次の条件を満たしたときだけ、`http <ステータス>` に匿名の利用枠を使い切ったことと、認証で利用枠を増やす方法を追記する。
+
+| API | 条件 | 認証方法 |
+| --- | --- | --- |
+| GitHub REST | HTTP 403 または 429 で `X-RateLimit-Remaining` が `0` | `gh auth login` |
+| GitLab REST・GraphQL | HTTP 429 で `RateLimit-Name` が `throttle_unauthenticated_api` または `unauthenticated_graphql_traffic_per_ip` に一致し、`RateLimit-Remaining` が `0` | `glab auth login --hostname gitlab.com` |
 
 認証操作を待たずに「経路の選択」に従ってブラウザで取得する。成功時は取得した本文をそのまま返し、CLI はヒントを stderr に 1 回だけ出す。JSON・MCP の `fallbacks[].error` と全経路失敗時のエラーには、ヒントを含む失敗理由を使う。
 

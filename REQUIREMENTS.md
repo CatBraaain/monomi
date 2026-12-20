@@ -23,7 +23,9 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 ## 期待する成果
 
 - 利用者が `stealthweb search "<query>"` で、全検索エンジンの結果を URL ごとにまとめた一覧を Markdown または JSON で得られる。検索言語を指定でき、一部の検索エンジンが失敗しても、他の検索エンジンの結果を利用できる
-- 利用者が `stealthweb fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・GitLab.com の公開プロジェクト・DEV Community・Reddit・Stack Overflow を含む Stack Exchange 全サイト・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
+- 利用者が `stealthweb fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・GitLab.com・DEV Community・Reddit・Stack Overflow を含む Stack Exchange 全サイト・Hacker News・Wikipedia・arXiv・フィード）を Markdown または JSON で得られる
+- GitLab.com では、公開プロジェクトに加え、認証したアカウントが閲覧できる非公開プロジェクトの情報も取得できる。匿名の API 利用枠を使い切ったときだけ、認証方法の案内を受けられる
+- Hacker News と Wikipedia では、API で取得できないときもブラウザでページ本文の取得を試みる
 - 利用者が `stealthweb fetch` でサイト別の取得を通さず、ブラウザで直接ページ本文を取得できる。自分のログイン状態で本文を読みたいときは、保存済みの Cookie ファイルを指定できる
 - X の公開投稿の URL から、ログインせずに投稿本文とリプライを取得できる。X の検索結果とユーザーページは、一般のページと同じくブラウザで本文を取得する
 - 複数のエージェントが `search` と `fetch` で `serve` の常駐ブラウザを使い回せる。あらかじめ起動しておけば初回から利用でき、未起動ならブラウザが必要になった時点で自動起動する
@@ -34,7 +36,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 
 ## 制約
 
-- 検索と取得は、検索エンジンや取得対象のサイトの API キーを必須としない。GitHub は、利用者が token を環境変数で渡せば認証付きで使う
+- 検索と取得は、検索エンジンや取得対象のサイトの API キーを必須としない。GitHub と GitLab.com は、利用者が token を環境変数で渡せば認証付きで使う。GitLab.com では、環境変数で token を渡さなくても `glab` のログイン情報を利用できる
 - Python で実装し、`uv` で管理されるパッケージとして配布する。Python 3.12 から 3.14 で動き、`uvx stealthweb` で実行できる。Go の runtime や、利用者によるサーバーの事前起動を必要としない
 - Camoucat は公式 launcher（Python パッケージ `camoucat`）を使う。ブラウザ本体は配布物に同梱せず、実行時に公式 launcher が利用者の環境へ導入する
 - `serve`、`search`、`fetch`、`stealthweb browse` は同じ Python 版 Playwright を使い、ブラウザ操作用の CLI はそのパッケージの内蔵 CLI を使う。Node.js、npm、外部の `playwright-cli` の別途導入を必要としない

@@ -1,4 +1,6 @@
 import json
+import subprocess
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -12,6 +14,14 @@ _PROJECT_API = "https://gitlab.com/api/v4/projects/group%2Fsub%2Fproject"
 _GRAPHQL_API = "https://gitlab.com/api/graphql"
 
 
+@pytest.fixture(autouse=True)
+def glab(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+    run = Mock(side_effect=FileNotFoundError)
+    monkeypatch.setattr(subprocess, "run", run)
+    return run
+
+
 def _notes_page(field: str, nodes: list[dict], next_cursor: str | None = None) -> httpx.Response:
     page = {"hasNextPage": next_cursor is not None, "endCursor": next_cursor}
     thread = {"notes": {"nodes": nodes, "pageInfo": page}}
@@ -19,10 +29,14 @@ def _notes_page(field: str, nodes: list[dict], next_cursor: str | None = None) -
 
 
 @pytest.mark.parametrize("source", ["\n    # Sample\r\n\nREADME text.  \n", ""])
-async def test_project_fetches_raw_readme_from_default_branch(source: str) -> None:
+async def test_project_fetches_raw_readme_from_default_branch(
+    source: str, monkeypatch: pytest.MonkeyPatch, glab: Mock
+) -> None:
     canonical_url = "https://gitlab.com/Group/Sub/Project"
+    monkeypatch.setenv("GITLAB_TOKEN", " env-token ")
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer env-token"
         if str(request.url) == _PROJECT_API:
             return httpx.Response(
                 200,
@@ -44,6 +58,7 @@ async def test_project_fetches_raw_readme_from_default_branch(source: str) -> No
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         outcome = await fetch_gitlab(route, client=client)
 
+    glab.assert_not_called()
     assert outcome.url == canonical_url
     assert outcome.body == (
         f"# Group/Sub/Project\n\n- URL: {canonical_url}\n"
@@ -72,13 +87,21 @@ async def test_project_without_readme_keeps_metadata(readme_url: str | None) -> 
 
 
 @pytest.mark.parametrize("section,field", [("issues", "issue"), ("merge_requests", "mergeRequest")])
+@pytest.mark.parametrize("saved_token", [None, "cli-token"])
 async def test_thread_includes_replies_across_pages_but_not_system_notes(
-    section: str, field: str
+    section: str, field: str, saved_token: str | None, monkeypatch: pytest.MonkeyPatch, glab: Mock
 ) -> None:
+    if saved_token:
+        monkeypatch.setenv("GITLAB_TOKEN", "  ")
+        monkeypatch.setenv("GITLAB_ACCESS_TOKEN", "other-host")
+        monkeypatch.setenv("OAUTH_TOKEN", "other-host")
+        glab.side_effect = None
+        glab.return_value.stdout = saved_token + "\n"
     api_url = f"{_PROJECT_API}/{section}/7"
     canonical_url = f"{_PROJECT_URL}/-/{'work_items' if section == 'issues' else section}/7"
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("authorization") == ("Bearer cli-token" if saved_token else None)
         if str(request.url) == api_url:
             return httpx.Response(
                 200,
@@ -91,7 +114,6 @@ async def test_thread_includes_replies_across_pages_but_not_system_notes(
             )
         assert request.method == "GET"
         assert str(request.url.copy_with(query=None)) == _GRAPHQL_API
-        assert "authorization" not in request.headers
         query = request.url.params["query"]
         assert f"{field}(iid: $iid)" in query
         assert "notes(first: 100, after: $after)" in query
@@ -116,12 +138,111 @@ async def test_thread_includes_replies_across_pages_but_not_system_notes(
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         outcome = await fetch_gitlab(route, client=client)
 
+    glab.assert_called_once()
+    assert glab.call_args.args[0] == ["glab", "config", "get", "token", "--host", "gitlab.com"]
+    options = glab.call_args.kwargs
+    env = options["env"]
+    assert not {"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"}.intersection(env)
+    assert env["GLAB_NO_PROMPT"] == "true"
+    assert env["GLAB_ENABLE_CI_AUTOLOGIN"] == "false"
+    assert options["stdin"] == options["stderr"] == subprocess.DEVNULL
+    assert options["timeout"] > 0
     assert outcome.url == canonical_url
     assert outcome.body == (
         f"# A thread\n\n- Author: alice\n- URL: {canonical_url}\n\n"
         "## Body\n\n    First line\n\nSecond line\n\n## Comments (2 retrieved)\n\n"
         "### 1. bob\n\nComment\n\n### 2. carol\n\n    Reply"
     )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [None, subprocess.CalledProcessError(1, "glab"), subprocess.TimeoutExpired("glab", 5)],
+)
+async def test_missing_glab_login_uses_anonymous_rest(
+    glab: Mock, failure: Exception | None
+) -> None:
+    glab.side_effect = failure
+    glab.return_value.stdout = "  \n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "authorization" not in request.headers
+        return httpx.Response(200, json={"web_url": _PROJECT_URL})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await fetch_gitlab(route_url(_PROJECT_URL), client=client)
+
+
+async def test_token_is_not_sent_to_redirect_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITLAB_TOKEN", "secret")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "gitlab.com":
+            assert request.headers["authorization"] == "Bearer secret"
+            return httpx.Response(302, headers={"Location": "https://example.org/redirect"})
+        assert "authorization" not in request.headers
+        return httpx.Response(200, json={"web_url": _PROJECT_URL})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await fetch_gitlab(route_url(_PROJECT_URL), client=client)
+
+
+@pytest.mark.parametrize(
+    "status,name,remaining,authenticated",
+    [
+        (403, "throttle_unauthenticated_api", "0", False),
+        (429, "throttle_unauthenticated_api", "1", False),
+        (429, "throttle_unauthenticated_api", None, False),
+        (429, None, "0", False),
+        (429, "other_unauthenticated_api", "0", False),
+        (429, "throttle_unauthenticated_api", "0", True),
+        (429, "unauthenticated_graphql_traffic_per_ip", "0", True),
+    ],
+)
+async def test_no_login_hint_without_anonymous_quota_exhaustion(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    name: str | None,
+    remaining: str | None,
+    authenticated: bool,
+) -> None:
+    if authenticated:
+        monkeypatch.setenv("GITLAB_TOKEN", "test-token")
+    headers = {}
+    if name is not None:
+        headers["RateLimit-Name"] = name
+    if remaining is not None:
+        headers["RateLimit-Remaining"] = remaining
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers=headers)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(BackendFailedError) as failure:
+            await fetch_gitlab(route_url(_PROJECT_URL), client=client)
+    assert failure.value.error == f"http {status}"
+    assert not failure.value.warn_on_success
+
+
+async def test_anonymous_graphql_limit_suggests_login() -> None:
+    url = f"{_PROJECT_URL}/-/issues/1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url.copy_with(query=None)) == _GRAPHQL_API:
+            return httpx.Response(
+                429,
+                headers={
+                    "ratelimit-name": "unauthenticated_graphql_traffic_per_ip",
+                    "ratelimit-remaining": "0",
+                },
+            )
+        return httpx.Response(200, json={"web_url": url})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(BackendFailedError) as failure:
+            await fetch_gitlab(route_url(url), client=client)
+    assert "glab auth login --hostname gitlab.com" in failure.value.error
+    assert failure.value.warn_on_success
 
 
 async def test_empty_thread_omits_unavailable_fields() -> None:

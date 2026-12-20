@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import hashlib
 import json
 import os
 import re
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -15,6 +13,7 @@ from urllib.parse import quote
 
 import httpx
 
+from stealthweb.fetch.auth import read_cli_token
 from stealthweb.fetch.format import ThreadComment, format_error_reason, render_thread_markdown
 from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, HttpStatusError, fetch_http
 from stealthweb.fetch.types import BackendFailedError, BackendOutcome, HttpResponseData, RouteMatch
@@ -145,25 +144,9 @@ async def _resolve_github_token() -> str | None:
     # Whitespace-only variables can hide the stored token from gh.
     env = {key: value for key, value in os.environ.items() if key not in token_names}
     env["GH_PROMPT_DISABLED"] = "1"
-    return await asyncio.to_thread(_read_gh_token, env)
-
-
-def _read_gh_token(env: dict[str, str]) -> str | None:
-    try:
-        result = subprocess.run(
-            ["gh", "auth", "token", "--hostname", "github.com"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=_GH_AUTH_TIMEOUT_SEC,
-            check=True,
-            encoding="ascii",
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
-        return None
-    token = result.stdout.strip()
-    return token if token and token.isprintable() else None
+    return await read_cli_token(
+        ["gh", "auth", "token", "--hostname", "github.com"], env=env, timeout=_GH_AUTH_TIMEOUT_SEC
+    )
 
 
 def _build_github_headers(token: str | None) -> dict[str, str]:

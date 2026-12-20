@@ -410,21 +410,32 @@ def test_fetch_prints_json(
     assert stderr.getvalue() == ""
 
 
-@pytest.mark.parametrize("status, args", [(403, []), (429, ["--json"])])
-def test_github_rate_limit_hint_preserves_browser_result(
+@pytest.mark.parametrize(
+    "site, status, args",
+    [("GitHub", 403, []), ("GitHub", 429, ["--json"]), ("GitLab", 429, ["--json"])],
+)
+def test_rate_limit_hint_preserves_browser_result(
     monkeypatch: pytest.MonkeyPatch,
     fake_sessions: list[_FakeSession],
+    site: str,
     status: int,
     args: list[str],
 ) -> None:
     from stealthweb.fetch.types import BackendOutcome
 
-    url = "https://github.com/octocat/hello"
+    backend = site.lower()
+    url = f"https://{backend}.com/octocat/hello"
     body = "# Browser result\n\nFull text"
     monkeypatch.setattr(
-        "stealthweb.fetch.github._resolve_github_token", AsyncMock(return_value=None)
+        f"stealthweb.fetch.{backend}._resolve_{backend}_token", AsyncMock(return_value=None)
     )
-    api = AsyncMock(return_value=httpx.Response(status, headers={"X-RateLimit-Remaining": "0"}))
+    if site == "GitLab":
+        headers = {"RateLimit-Name": "throttle_unauthenticated_api", "RateLimit-Remaining": "0"}
+        login = "glab auth login --hostname gitlab.com"
+    else:
+        headers = {"X-RateLimit-Remaining": "0"}
+        login = "gh auth login"
+    api = AsyncMock(return_value=httpx.Response(status, headers=headers))
     monkeypatch.setattr(httpx.AsyncClient, "request", api)
     browser = AsyncMock(return_value=BackendOutcome(body=body, url=url))
     monkeypatch.setattr("stealthweb.fetch.camoufox_backend.fetch_via_camoufox", browser)
@@ -436,15 +447,15 @@ def test_github_rate_limit_hint_preserves_browser_result(
     api.assert_awaited_once()
     browser.assert_awaited_once_with(fake_sessions[0], url, cookies=[])
     warning = stderr.getvalue()
-    assert warning.startswith(f"Warning: http {status}: GitHub API rate limit")
-    assert warning.count("gh auth login") == 1
+    assert warning.startswith(f"Warning: http {status}: {site} API rate limit")
+    assert warning.count(login) == 1
     assert "higher limit" in warning
     if args:
         payload = json.loads(stdout.getvalue())
         assert payload["body"] == body
         assert payload["backend"] == "camoufox+trafilatura"
         assert payload["fallbacks"] == [
-            {"backend": "GitHub", "error": warning.removeprefix("Warning: ").strip()}
+            {"backend": site, "error": warning.removeprefix("Warning: ").strip()}
         ]
     else:
         assert stdout.getvalue() == body + "\n"

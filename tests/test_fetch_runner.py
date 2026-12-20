@@ -132,12 +132,16 @@ async def test_execute_fetch_reuses_one_client_per_fetch_without_sharing_cookies
         ("https://stackoverflow.com/questions/1/title", "stackoverflow", ["http 403", "http 502"]),
         ("https://askubuntu.com/questions/1/title", "stackexchange", ["http 403", "http 502"]),
         ("https://gitlab.com/group/project/-/issues/1", "gitlab", ["http 403"]),
+        ("https://news.ycombinator.com/item?id=42#comment", "hackernews", ["http 403"]),
+        ("https://en.wikipedia.org/wiki/Python?oldid=1", "wikipedia", ["http 403"]),
         ("https://dev.to/org/article", "devto", ["http 403"]),
     ],
 )
 async def test_site_failure_opens_original_url_and_preserves_failed_stages(
     monkeypatch: pytest.MonkeyPatch, url: str, backend: BackendName, errors: list[str]
 ) -> None:
+    monkeypatch.setenv("GITLAB_TOKEN", "test-token")
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(502 if request.url.path.startswith("/feeds/") else 403)
 

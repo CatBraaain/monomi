@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlsplit
 
+from stealthweb.fetch.auth import read_cli_token
 from stealthweb.fetch.format import ThreadComment, render_thread_markdown
-from stealthweb.fetch.http import fetch_http
-from stealthweb.fetch.types import BackendFailedError, BackendOutcome, RouteMatch
+from stealthweb.fetch.http import HttpStatusError, fetch_http
+from stealthweb.fetch.types import BackendFailedError, BackendOutcome, HttpResponseData, RouteMatch
 
 if TYPE_CHECKING:
     import httpx
@@ -29,6 +31,50 @@ query($fullPath: ID!, $iid: String!, $after: String) {
 """.strip()
 
 
+async def _resolve_gitlab_token() -> str | None:
+    token = os.environ.get("GITLAB_TOKEN", "").strip()
+    if token:
+        if not token.isascii() or not token.isprintable():
+            raise BackendFailedError("error: invalid GITLAB_TOKEN")
+        return token
+
+    # Read the saved login, not a token that glab inherited for another host.
+    env = os.environ.copy()
+    for key in ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"):
+        env.pop(key, None)
+    env["GLAB_NO_PROMPT"] = "true"
+    env["GLAB_ENABLE_CI_AUTOLOGIN"] = "false"
+    return await read_cli_token(
+        ["glab", "config", "get", "token", "--host", "gitlab.com"], env=env, timeout=5
+    )
+
+
+async def _fetch_api(
+    url: str,
+    *,
+    token: str | None,
+    client: httpx.AsyncClient | None,
+    params: dict[str, str] | None = None,
+) -> HttpResponseData:
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    try:
+        return await fetch_http(url, headers=headers, params=params, client=client)
+    except HttpStatusError as exc:
+        if (
+            token is None
+            and exc.status_code == 429
+            and exc.headers.get("RateLimit-Remaining") == "0"
+            and exc.headers.get("RateLimit-Name")
+            in ("throttle_unauthenticated_api", "unauthenticated_graphql_traffic_per_ip")
+        ):
+            raise BackendFailedError(
+                f"{exc.error}: GitLab API rate limit reached for anonymous requests. "
+                "Run `glab auth login --hostname gitlab.com` for a higher limit.",
+                warn_on_success=True,
+            ) from exc
+        raise
+
+
 async def fetch_gitlab(
     route: RouteMatch,
     session: BrowserSession | None = None,
@@ -41,7 +87,8 @@ async def fetch_gitlab(
     if section:
         api_url += f"/{section}/{route.params['iid']}"
 
-    response = await fetch_http(api_url, client=client)
+    token = await _resolve_gitlab_token()
+    response = await _fetch_api(api_url, token=token, client=client)
     item = _parse_json(response.text)
     if not isinstance(item, dict):
         raise BackendFailedError("error: expected a GitLab project, issue or merge request")
@@ -58,7 +105,7 @@ async def fetch_gitlab(
         raise BackendFailedError("error: invalid GitLab description")
 
     if section:
-        comments = await _fetch_comments(route, client)
+        comments = await _fetch_comments(route, token, client)
         markdown = render_thread_markdown(
             title=_single_line(item.get("title")),
             author=_username(item),
@@ -71,14 +118,14 @@ async def fetch_gitlab(
         lines = [f"# {title}", "", f"- URL: {url}"]
         if summary := _single_line(description):
             lines.append(f"- Description: {summary}")
-        readme = await _fetch_readme(api_url, item, client)
+        readme = await _fetch_readme(api_url, item, token, client)
         lines.extend(["", "## README", "", readme])
         markdown = "\n".join(lines)
     return BackendOutcome(body=markdown, url=url)
 
 
 async def _fetch_readme(
-    api_url: str, project: dict[str, Any], client: httpx.AsyncClient | None
+    api_url: str, project: dict[str, Any], token: str | None, client: httpx.AsyncClient | None
 ) -> str:
     readme_url = project.get("readme_url")
     if readme_url is None:
@@ -96,8 +143,9 @@ async def _fetch_readme(
         raise BackendFailedError("error: invalid GitLab README path")
 
     try:
-        response = await fetch_http(
+        response = await _fetch_api(
             f"{api_url}/repository/files/{quote(file_path, safe='')}/raw",
+            token=token,
             params={"ref": branch},
             client=client,
         )
@@ -109,7 +157,7 @@ async def _fetch_readme(
 
 
 async def _fetch_comments(
-    route: RouteMatch, client: httpx.AsyncClient | None
+    route: RouteMatch, token: str | None, client: httpx.AsyncClient | None
 ) -> list[ThreadComment]:
     field = "issue" if route.params["section"] == "issues" else "mergeRequest"
     query = _NOTES_QUERY % field
@@ -122,8 +170,9 @@ async def _fetch_comments(
             "iid": route.params["iid"],
             "after": cursor,
         }
-        response = await fetch_http(
+        response = await _fetch_api(
             _GRAPHQL_API,
+            token=token,
             params={"query": query, "variables": json.dumps(variables)},
             client=client,
         )

@@ -475,7 +475,7 @@ def _match_hackernews(
         return None
 
     return RouteMatch(
-        backends=("hackernews",),
+        backends=("hackernews", "camoufox"),
         normalized_url="https://news.ycombinator.com/item?" + urlencode({"id": item_id}),
         params={"item_id": item_id},
         input_url=input_url,
@@ -508,7 +508,7 @@ def _match_wikipedia(
         return None
 
     return RouteMatch(
-        backends=("wikipedia",),
+        backends=("wikipedia", "camoufox"),
         normalized_url=f"https://{lang}.wikipedia.org/wiki/{raw_title}",
         params={"lang": lang, "title": title},
         input_url=input_url,

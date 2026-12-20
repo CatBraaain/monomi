@@ -360,7 +360,7 @@ def test_route_url_falls_back_for_other_github_paths(non_matching_github_url: st
 )
 def test_route_url_matches_hackernews_items(input_url: str, expected_item_id: str) -> None:
     route = route_url(input_url)
-    assert route.backends == ("hackernews",)
+    assert route.backends == ("hackernews", "camoufox")
     assert route.normalized_url == f"https://news.ycombinator.com/item?id={expected_item_id}"
     assert route.params == {"item_id": expected_item_id}
 
@@ -386,7 +386,7 @@ def test_route_url_matches_wikipedia_articles(
     expected_params: dict[str, str],
 ) -> None:
     route = route_url(input_url)
-    assert route.backends == ("wikipedia",)
+    assert route.backends == ("wikipedia", "camoufox")
     assert route.normalized_url == expected_normalized_url
     assert route.params == expected_params
 
