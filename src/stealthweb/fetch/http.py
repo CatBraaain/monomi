@@ -20,6 +20,13 @@ DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; stealthweb/0.1)"
 _HTTP_ERROR_STATUS_MIN = 400
 
 
+class HttpStatusError(BackendFailedError):
+    def __init__(self, response: httpx.Response) -> None:
+        super().__init__(f"http {response.status_code}")
+        self.status_code = response.status_code
+        self.headers = response.headers
+
+
 @dataclass
 class _FetchHttpScope:
     client: httpx.AsyncClient | None = None
@@ -70,7 +77,7 @@ async def fetch_http(
         client=client,
     )
     if response.status_code >= _HTTP_ERROR_STATUS_MIN:
-        raise BackendFailedError(f"http {response.status_code}")
+        raise HttpStatusError(response)
 
     return HttpResponseData(
         status_code=response.status_code,

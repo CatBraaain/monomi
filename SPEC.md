@@ -49,7 +49,10 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 - Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る。共有ライブラリの導入は、利用者が `stealthweb setup` を実行したときに限る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。VNC クライアントは利用者が用意する
 - `fetch` の YouTube は `yt-dlp` を使う。一部の動画では字幕などの解決に外部の JavaScript runtime が必要になる。PATH 上で `yt-dlp` が利用できる Deno（`deno`）、Node.js（`node`）の順に自動選択する。どちらも使えないときは、runtime が必要な動画の取得は失敗する
-- `fetch` の GitHub は、`GITHUB_TOKEN` または `GH_TOKEN` 環境変数があれば認証付きで API を呼ぶ。Discussion は token が必須で、無いときは `github` の試行は失敗する
+- `fetch` の GitHub は、次の順で token を探し、最初に取得できた値で API を認証付きで呼ぶ。空文字列と空白だけの値は読み飛ばす。token を取得できないときは REST API を匿名で呼ぶ。Discussion は「サイト別の取得方法」の `github` 行に従う
+  1. 環境変数 `GITHUB_TOKEN`
+  2. 環境変数 `GH_TOKEN`
+  3. GitHub CLI の `gh auth token`（`github.com` のアクティブなアカウント）
 - `mcp` は、MCP クライアントが `stealthweb mcp` を stdio のサーバーコマンド（`command` が `stealthweb`、`args` が `["mcp"]`）として起動することを前提とする。クライアント側のツール呼び出しの待機上限は、サーバー側の 300 秒より長くする
 
 ## 用語
@@ -345,7 +348,7 @@ X の機能ページの名前は、`home`、`explore`、`notifications`、`messa
 
 ### サイト別の取得方法
 
-Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` の匿名 API の利用枠を使い切ったときは下記のヒントを付ける。`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
@@ -360,6 +363,12 @@ Camoucat を使わない backend の取得方法を定める。各 HTTP 要求�
 | `wikipedia` | MediaWiki action API で plain text の本文を取得する |
 | `arxiv` | arXiv API でタイトル・著者・カテゴリ・abstract を取得する |
 | `rss` | 入力 URL をそのまま取得し、RSS / Atom / RDF のいずれかとして解析する。エントリは最大 20件。いずれとしても解析できない、またはエントリが 0件のときは結果を返さず、次の backend へ進む（`fallbacks` の扱いは「経路の選択」の `rss` の規定による） |
+
+#### GitHub の認証ヒント
+
+GitHub REST API を匿名で呼び、HTTP 403 または 429 で `X-RateLimit-Remaining` が `0` のときだけ、`http <ステータス>` に、匿名の利用枠を使い切ったことと `gh auth login` で認証すれば利用枠が増えることを追記する。
+
+認証操作を待たずに「経路の選択」に従ってブラウザで取得する。成功時は取得した本文をそのまま返し、CLI はヒントを stderr に 1 回だけ出す。JSON・MCP の `fallbacks[].error` と全経路失敗時のエラーには、ヒントを含む失敗理由を使う。
 
 ### `url` の正規化
 

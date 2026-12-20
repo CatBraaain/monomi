@@ -33,6 +33,7 @@ class RouteMatch:
 class FetchFallback:
     backend: BackendName
     error: str
+    warn_on_success: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,8 +71,10 @@ class BackendFailedError(Exception):
         error: str,
         *,
         stage_failures: Sequence[str] | None = None,
+        warn_on_success: bool = False,
     ) -> None:
         self.error = error
+        self.warn_on_success = warn_on_success
         self.stage_failures: tuple[str, ...] = tuple(stage_failures) if stage_failures else (error,)
         super().__init__(error)
 

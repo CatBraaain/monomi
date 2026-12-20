@@ -7,7 +7,9 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from io import BytesIO, StringIO, TextIOWrapper
 from typing import Any, ClassVar
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from playwright.async_api import StorageStateCookie
 
@@ -406,6 +408,46 @@ def test_fetch_prints_json(
     }
     assert stdout.getvalue().count("\n") == 1
     assert stderr.getvalue() == ""
+
+
+@pytest.mark.parametrize("status, args", [(403, []), (429, ["--json"])])
+def test_github_rate_limit_hint_preserves_browser_result(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_sessions: list[_FakeSession],
+    status: int,
+    args: list[str],
+) -> None:
+    from stealthweb.fetch.types import BackendOutcome
+
+    url = "https://github.com/octocat/hello"
+    body = "# Browser result\n\nFull text"
+    monkeypatch.setattr(
+        "stealthweb.fetch.github._resolve_github_token", AsyncMock(return_value=None)
+    )
+    api = AsyncMock(return_value=httpx.Response(status, headers={"X-RateLimit-Remaining": "0"}))
+    monkeypatch.setattr(httpx.AsyncClient, "request", api)
+    browser = AsyncMock(return_value=BackendOutcome(body=body, url=url))
+    monkeypatch.setattr("stealthweb.fetch.camoufox_backend.fetch_via_camoufox", browser)
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["fetch", url, *args])
+
+    assert exit_code == 0
+    api.assert_awaited_once()
+    browser.assert_awaited_once_with(fake_sessions[0], url, cookies=[])
+    warning = stderr.getvalue()
+    assert warning.startswith(f"Warning: http {status}: GitHub API rate limit")
+    assert warning.count("gh auth login") == 1
+    assert "higher limit" in warning
+    if args:
+        payload = json.loads(stdout.getvalue())
+        assert payload["body"] == body
+        assert payload["backend"] == "camoufox+trafilatura"
+        assert payload["fallbacks"] == [
+            {"backend": "GitHub", "error": warning.removeprefix("Warning: ").strip()}
+        ]
+    else:
+        assert stdout.getvalue() == body + "\n"
 
 
 def test_fetch_invalid_url_prints_one_line_to_stderr(

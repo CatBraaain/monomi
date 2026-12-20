@@ -119,6 +119,9 @@ async def _run_fetch(command: FetchCommand) -> int:
     if response is None:
         return _EXIT_FAILURE
 
+    for fallback in response.fallbacks:
+        if fallback.warn_on_success:
+            _write_error(sys.stderr, f"Warning: {fallback.error}")
     if command.json_output:
         _write_output(json.dumps(format_fetch_json(response), ensure_ascii=False))
     else:

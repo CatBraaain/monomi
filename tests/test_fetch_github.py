@@ -1,6 +1,8 @@
 import base64
 import json
+import subprocess
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -11,9 +13,12 @@ from stealthweb.fetch.router import route_url
 from stealthweb.fetch.types import BackendFailedError
 
 
-def _clear_github_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+def _clear_github_tokens(monkeypatch: pytest.MonkeyPatch) -> Mock:
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GH_TOKEN", raising=False)
+    run = Mock(side_effect=FileNotFoundError)
+    monkeypatch.setattr(subprocess, "run", run)
+    return run
 
 
 @pytest.mark.parametrize("path", ["../repo", "owner/."])
@@ -403,11 +408,17 @@ async def test_fetch_github_discussion_fails_without_token_and_sends_no_request(
     assert request_count == 0
 
 
+@pytest.mark.parametrize("source", ["GITHUB_TOKEN", "gh"])
 async def test_fetch_github_discussion_queries_graphql_and_renders_markdown(
     monkeypatch: pytest.MonkeyPatch,
+    source: str,
 ) -> None:
-    _clear_github_tokens(monkeypatch)
-    monkeypatch.setenv("GITHUB_TOKEN", "ghp_discussion_secret")
+    run = _clear_github_tokens(monkeypatch)
+    if source == "gh":
+        run.side_effect = None
+        run.return_value.stdout = "ghp_discussion_secret\n"
+    else:
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_discussion_secret")
     captured_request: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -579,7 +590,8 @@ async def test_fetch_github_discussion_reports_missing_discussion_node(
 @pytest.mark.parametrize(
     ("github_token", "gh_token", "expected_auth_header"),
     [
-        (None, None, None),
+        (None, None, "Bearer ghp_cli"),
+        ("   ", " ", "Bearer ghp_cli"),
         ("ghp_primary", None, "Bearer ghp_primary"),
         (None, "ghp_secondary", "Bearer ghp_secondary"),
         ("   ", "ghp_secondary", "Bearer ghp_secondary"),
@@ -592,7 +604,9 @@ async def test_fetch_github_sends_expected_authorization_header(
     gh_token: str | None,
     expected_auth_header: str | None,
 ) -> None:
-    _clear_github_tokens(monkeypatch)
+    run = _clear_github_tokens(monkeypatch)
+    run.side_effect = None
+    run.return_value.stdout = "ghp_cli\n"
     if github_token is not None:
         monkeypatch.setenv("GITHUB_TOKEN", github_token)
     if gh_token is not None:
@@ -614,6 +628,80 @@ async def test_fetch_github_sends_expected_authorization_header(
         await fetch_github(route, client=client)
 
     assert seen_auth_headers == [expected_auth_header, expected_auth_header]
+    if expected_auth_header == "Bearer ghp_cli":
+        run.assert_called_once()
+        assert run.call_args.args[0] == ["gh", "auth", "token", "--hostname", "github.com"]
+        env = run.call_args.kwargs["env"]
+        assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
+        assert env["GH_PROMPT_DISABLED"] == "1"
+        assert run.call_args.kwargs["stdin"] == subprocess.DEVNULL
+        assert run.call_args.kwargs["stderr"] == subprocess.DEVNULL
+        assert run.call_args.kwargs["timeout"] > 0
+    else:
+        run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FileNotFoundError(),
+        subprocess.CalledProcessError(1, "gh"),
+        subprocess.TimeoutExpired("gh", 1),
+        None,
+    ],
+    ids=["missing", "logged-out", "timeout", "blank"],
+)
+async def test_fetch_github_uses_anonymous_rest_when_gh_has_no_token(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception | None,
+) -> None:
+    run = _clear_github_tokens(monkeypatch)
+    run.side_effect = failure
+    run.return_value.stdout = "  \n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "authorization" not in request.headers
+        if request.url.path.endswith("/readme"):
+            return httpx.Response(404)
+        return httpx.Response(200, json={"full_name": "octocat/auth-check"})
+
+    route = route_url("https://github.com/octocat/auth-check")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await fetch_github(route, client=client)
+    run.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("status", "remaining", "authenticated"),
+    [
+        (403, None, False),
+        (403, "1", False),
+        (429, None, False),
+        (500, "0", False),
+        (403, "0", True),
+        (429, "0", True),
+    ],
+)
+async def test_github_omits_login_hint_unless_anonymous_quota_is_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    remaining: str | None,
+    authenticated: bool,
+) -> None:
+    _clear_github_tokens(monkeypatch)
+    if authenticated:
+        monkeypatch.setenv("GH_TOKEN", "test-token")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers = {"X-RateLimit-Remaining": remaining} if remaining is not None else {}
+        return httpx.Response(status, headers=headers)
+
+    route = route_url("https://github.com/octocat/hello")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(BackendFailedError) as exc_info:
+            await fetch_github(route, client=client)
+    assert exc_info.value.error == f"http {status}"
+    assert not exc_info.value.warn_on_success
 
 
 async def test_fetch_github_maps_timeout_and_http_error(

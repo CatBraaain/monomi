@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
 import json
 import os
 import re
+import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -14,8 +16,8 @@ from urllib.parse import quote
 import httpx
 
 from stealthweb.fetch.format import ThreadComment, format_error_reason, render_thread_markdown
-from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, fetch_http
-from stealthweb.fetch.types import BackendFailedError, BackendOutcome, RouteMatch
+from stealthweb.fetch.http import HTTP_REQUEST_TIMEOUT_SEC, HttpStatusError, fetch_http
+from stealthweb.fetch.types import BackendFailedError, BackendOutcome, HttpResponseData, RouteMatch
 
 if TYPE_CHECKING:
     from stealthweb.browser.session import BrowserSession
@@ -26,6 +28,8 @@ _GITHUB_API_BASE = "https://api.github.com"
 _GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 _GITHUB_ACCEPT_HEADER = "application/vnd.github+json"
 _GITHUB_PAGE_SIZE = 100
+# gh may refresh an expiring token. Allow time for it to save the new credential.
+_GH_AUTH_TIMEOUT_SEC = 60
 _MAX_COMMENTS_PER_TYPE = 500
 _NOT_FOUND_ERROR = "http 404"
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
@@ -81,7 +85,7 @@ async def fetch_github(
     client: httpx.AsyncClient | None = None,
 ) -> BackendOutcome:
     target = _parse_target(route)
-    token = _resolve_github_token()
+    token = await _resolve_github_token()
 
     match target.kind:
         case "repo":
@@ -131,12 +135,35 @@ def _parse_target(route: RouteMatch) -> _GitHubTarget:
     )
 
 
-def _resolve_github_token() -> str | None:
-    for env_name in ("GITHUB_TOKEN", "GH_TOKEN"):
+async def _resolve_github_token() -> str | None:
+    token_names = ("GITHUB_TOKEN", "GH_TOKEN")
+    for env_name in token_names:
         candidate = os.environ.get(env_name, "").strip()
         if candidate:
             return candidate
-    return None
+
+    # Whitespace-only variables can hide the stored token from gh.
+    env = {key: value for key, value in os.environ.items() if key not in token_names}
+    env["GH_PROMPT_DISABLED"] = "1"
+    return await asyncio.to_thread(_read_gh_token, env)
+
+
+def _read_gh_token(env: dict[str, str]) -> str | None:
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token", "--hostname", "github.com"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=_GH_AUTH_TIMEOUT_SEC,
+            check=True,
+            encoding="ascii",
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    token = result.stdout.strip()
+    return token if token and token.isprintable() else None
 
 
 def _build_github_headers(token: str | None) -> dict[str, str]:
@@ -344,18 +371,42 @@ async def _fetch_discussion_page(
     return discussion
 
 
+async def _fetch_github_rest(
+    api_path: str,
+    *,
+    token: str | None,
+    client: httpx.AsyncClient | None,
+    params: Mapping[str, str] | None = None,
+) -> HttpResponseData:
+    try:
+        return await fetch_http(
+            f"{_GITHUB_API_BASE}{api_path}",
+            headers=_build_github_headers(token),
+            params=params,
+            timeout_sec=HTTP_REQUEST_TIMEOUT_SEC,
+            client=client,
+        )
+    except HttpStatusError as exc:
+        if (
+            token is None
+            and exc.status_code in (403, 429)
+            and exc.headers.get("X-RateLimit-Remaining") == "0"
+        ):
+            raise BackendFailedError(
+                f"{exc.error}: GitHub API rate limit reached (60 requests/hour without authentication). "
+                "Run `gh auth login` for a higher limit (typically 5,000 requests/hour).",
+                warn_on_success=True,
+            ) from exc
+        raise
+
+
 async def _fetch_github_json_object(
     api_path: str,
     *,
     token: str | None,
     client: httpx.AsyncClient | None,
 ) -> dict[str, Any]:
-    response = await fetch_http(
-        f"{_GITHUB_API_BASE}{api_path}",
-        headers=_build_github_headers(token),
-        timeout_sec=HTTP_REQUEST_TIMEOUT_SEC,
-        client=client,
-    )
+    response = await _fetch_github_rest(api_path, token=token, client=client)
     return _parse_json_object(response.text, context=f"GitHub API {api_path}")
 
 
@@ -369,11 +420,10 @@ async def _fetch_paginated_comments(
     page = 1
     seen_pages: set[bytes] = set()
     while True:
-        response = await fetch_http(
-            f"{_GITHUB_API_BASE}{api_path}",
-            headers=_build_github_headers(token),
+        response = await _fetch_github_rest(
+            api_path,
+            token=token,
             params={"per_page": str(_GITHUB_PAGE_SIZE), "page": str(page)},
-            timeout_sec=HTTP_REQUEST_TIMEOUT_SEC,
             client=client,
         )
         batch = _parse_json_list(response.text, context=f"GitHub API {api_path}")

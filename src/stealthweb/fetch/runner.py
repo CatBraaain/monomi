@@ -96,7 +96,11 @@ async def execute_fetch(
                 continue
             except BackendFailedError as exc:
                 for stage_error in exc.stage_failures:
-                    fallbacks.append(FetchFallback(backend=backend, error=stage_error))
+                    fallbacks.append(
+                        FetchFallback(
+                            backend=backend, error=stage_error, warn_on_success=exc.warn_on_success
+                        )
+                    )
                 last_failures.append(FetchFallback(backend=backend, error=exc.error))
                 continue
             except Exception as exc:
