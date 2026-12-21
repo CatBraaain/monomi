@@ -1,6 +1,8 @@
 # stealthweb CLI spec
 
-コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `display` / `server` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索と取得、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `display` / `server` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索・取得・ブラウザ操作、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+
+この仕様書は観測できる振る舞いと、本文で指定した実現方法を定める。それ以外の実現方法は実装に委ねる。
 
 usage:
 
@@ -158,7 +160,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログなど） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
 | 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`display` の action が `show` か `hide` の 1つでない、`server` の action が `start`、`stop`、`restart` のいずれか 1つでない | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`server` では `server` の 3行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
-| `search`・`fetch`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。`search`・`fetch`・`mcp` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
+| `search`・`fetch`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。CLI と MCP の `search`・`fetch` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。MCP の `browse` は「`stealthweb mcp`」節の中止時の規定に従う。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
 
@@ -593,25 +595,34 @@ server の自動起動や稼働確認で `server start` が返す ws エンド�
 
 ## `stealthweb mcp`
 
-MCP クライアントから `search` と `fetch` を使うための MCP サーバーを、stdio transport で foreground で動かす。
+MCP クライアントから `search`、`fetch`、`browse` を使うための MCP サーバーを、stdio transport で foreground で動かす。`browse` はコード実行、ホストのファイル操作、インストール、他のセッションの終了も可能なため、CLI と同じ権限を委ねられるクライアントだけに接続する。
 
 ### セッション
 
 - クライアントが `stealthweb mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoucat 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
-- サーバー識別名は `stealthweb` とし、`tools/list` で `search` と `fetch` を返す。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
+- サーバー識別名は `stealthweb` とし、`tools/list` で `search`、`fetch`、`browse` を返す。`browse` の説明には CLI と同じ権限が必要なことを含める。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
 - stdin の EOF を受けたら、受付を終え、枠の空き待ちと処理中の呼び出しをすべて中止し、終了コード 0 で終了する。SIGINT / SIGTERM / SIGHUP を受けたときは同じく中止し、「出力先と終了コード」の終了コードで終了する
 - ツール呼び出し単位のエラーで MCP セッションは閉じない
 
 ### ブラウザの運用
 
-同じ MCP セッション内でもツール呼び出しを並行して処理する。ブラウザが必要な呼び出しは「常駐ブラウザの利用」に従う。`search` では切断で失敗した engine だけを「engine ごとの試行」に従って再試行する。
+同じ MCP セッション内でもツール呼び出しを並行して処理する。`search` と `fetch` がブラウザを使うときは「常駐ブラウザの利用」に従う。`search` では切断で失敗した engine だけを「engine ごとの試行」に従って再試行する。
+
+`browse` は MCP サーバーの作業ディレクトリで `stealthweb browse` と同じ動作をする。`args` の各要素をシェルを介さずに引数として渡す。全コマンドとオプションを利用でき、セッション名とタブの扱いは内蔵 CLI に従う。MCP の stdin は CLI に渡さない。
+
+| 条件・操作 | 結果 |
+| --- | --- |
+| `open` で開いたセッションを別の呼び出しで指定する | 検索・取得の枠を使わず、同じページで操作を続けられる。呼び出しの間に「`stealthweb display show` / `stealthweb display hide`」の手動操作もできる |
+| セッションが失われた状態で操作する | CLI の結果を返す。MCP は再接続や操作の再試行をしない |
+| 呼び出しを中止する、または MCP が終了する | 実行中の該当 CLI コマンドを停止する。MCP はセッションを自動で閉じず、常駐ブラウザも停止しない |
 
 ### ツールの入力
 
-| ツール | `inputSchema` | 枠を取る前に行う検証 |
+| ツール | `inputSchema` | ツール実行前の検証 |
 | --- | --- | --- |
 | `search` | `query`（必須、文字列）、`lang`（任意、文字列） | `query` が空白だけではない |
 | `fetch` | `url`（必須、文字列）、`noAdapters`（任意、真偽値、既定は `false`）、`cookies`（任意、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`cookies` を指定した場合は、下記のファイル名・読み取り範囲と「Cookie ファイル」の形式を満たす |
+| `browse` | `args`（必須、文字列の配列。空配列も可） | 各要素に NUL 文字を含まない。コマンドとオプションの検証は CLI が行う |
 
 `inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。
 
@@ -621,12 +632,15 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 
 ### ツールの出力
 
-`search` ツールの検索と `fetch` ツールの取得は、CLI の `search` / `fetch` と同じ規定（全 engine の並列試行と統合、challenge / captcha の再試行、経路の選択、タイムアウト、出力の形式）に従う。CLI の stdout / stderr や終了コードをツールの応答へ流用しない。
+`search` ツールの検索と `fetch` ツールの取得は、CLI の `search` / `fetch` と同じ規定（全 engine の並列試行と統合、challenge / captcha の再試行、経路の選択、タイムアウト、出力の形式）に従う。この2ツールは CLI の stdout / stderr や終了コードをツールの応答へ流用しない。
 
 | ツール | `structuredContent` と `outputSchema` | `content` |
 | --- | --- | --- |
 | `search` | CLI の `--json` と同じオブジェクト。`query`・`engines`・`tookMs`・`results` は必須、`errors` は任意とする。`outputSchema` は各結果の必須フィールドを含めてこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
 | `fetch` | CLI の `fetch --json` と同じオブジェクト。`url`・`backend`・`body`・`tookMs` は必須とし、`title` と `fallbacks` は任意とする。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
+| `browse` | CLI の `stdout`・`stderr`（文字列）と `exitCode`（整数）を必須とする | stdout をテキストブロック 1個で返す。stderr が空でなければ続けて別のテキストブロックで返す |
+
+`browse` は CLI の終了コード 0 を成功とする。CLI が出力内で操作の失敗を報告した場合も、その内容をそのまま返す。スナップショットや画像の出力先は CLI に従う。
 
 ### エラーとタイムアウト
 
@@ -634,11 +648,13 @@ MCP クライアントから `search` と `fetch` を使うための MCP サー�
 | --- | --- |
 | 未知のツール、または `tools/call` のメッセージ自体が不正 | JSON-RPC のエラーで返す。ブラウザは起動しない |
 | 既知のツールに不正な引数を渡した | ツールエラーで、修正すべき引数を返す。ブラウザは起動しない |
+| `browse` の CLI を起動できない | ツールエラーで起動失敗の理由を返す |
+| `browse` の CLI の終了コードが 0 以外 | ツールエラーのテキストに終了コードと stdout・stderr の内容を区別して返す |
 | `search` の全 engine が失敗した | ツールエラーで、CLI の `Search failed:` の行と同じ内容を返す |
 | `fetch` が失敗した | ツールエラーで、CLI の `Fetch failed:` の行と同じ内容を返す |
 | `search` の再試行に必要な常駐ブラウザへの再接続に失敗した | 該当する engine だけの失敗として扱う。理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。成功済みの結果は維持する |
-| サーバー側の呼び出し全体の上限（300 秒）に達した | ツールエラーで、呼び出し全体の `timeout` を返す。新しい試行は開始せず、処理を中止して、呼び出しが使っているブラウザコンテキストを閉じる |
-| 枠の空き待ち、または処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止する。その呼び出しがブラウザコンテキストを使っていれば、そのコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
+| サーバー側の呼び出し全体の上限（300 秒）に達した | ツールエラーで、呼び出し全体の `timeout` を返す。新しい試行は開始せず、処理を中止する。`search`・`fetch` は呼び出しが使っているブラウザコンテキストを閉じる |
+| 枠の空き待ち、または処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止する。`search`・`fetch` はその呼び出しが使っているブラウザコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
 
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。
 

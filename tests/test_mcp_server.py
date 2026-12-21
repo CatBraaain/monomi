@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import signal
+import subprocess
 import sys
 import textwrap
 import time
@@ -15,6 +16,7 @@ from typing import Any, Self, cast
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 
+import anyio
 import pytest
 from mcp import types
 from playwright._impl._errors import TargetClosedError
@@ -26,6 +28,7 @@ from stealthweb import serve
 from stealthweb import signals as signals_module
 from stealthweb.browser import session as session_module
 from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
+from stealthweb.browser.xvfb import is_pid_alive
 from stealthweb.engines import SearchResult
 from stealthweb.fetch import BackendHandler, BackendName
 from stealthweb.fetch import runner as runner_module
@@ -683,7 +686,7 @@ async def test_initialize_reports_server_name_without_starting_browser(
     assert session.ensure_started_calls == 0
 
 
-async def test_tools_list_advertises_search_and_fetch_schemas_without_starting_browser(
+async def test_tools_list_advertises_all_schemas_without_starting_browser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _SpySession()
@@ -694,12 +697,33 @@ async def test_tools_list_advertises_search_and_fetch_schemas_without_starting_b
         response = await client.request("tools/list")
 
     result = _assert_success(response)
-    assert [tool["name"] for tool in result["tools"]] == ["search", "fetch"]
-    search_tool, fetch_tool = result["tools"]
+    assert [tool["name"] for tool in result["tools"]] == ["search", "fetch", "browse"]
+    search_tool, fetch_tool, browse_tool = result["tools"]
     assert search_tool["inputSchema"] == EXPECTED_SEARCH_INPUT_SCHEMA
     assert search_tool["outputSchema"] == EXPECTED_SEARCH_OUTPUT_SCHEMA
     assert fetch_tool["inputSchema"] == EXPECTED_FETCH_INPUT_SCHEMA
     assert fetch_tool["outputSchema"] == EXPECTED_FETCH_OUTPUT_SCHEMA
+    description = browse_tool["description"]
+    assert "same permissions as the CLI" in description
+    assert "-s=name" in description
+    assert "snapshot" in description and "ref" in description
+    assert "Stop if the session is lost" in description
+    assert browse_tool["inputSchema"] == {
+        "type": "object",
+        "properties": {"args": {"type": "array", "items": {"type": "string"}}},
+        "required": ["args"],
+        "additionalProperties": False,
+    }
+    assert browse_tool["outputSchema"] == {
+        "type": "object",
+        "properties": {
+            "stdout": {"type": "string"},
+            "stderr": {"type": "string"},
+            "exitCode": {"type": "integer"},
+        },
+        "required": ["stdout", "stderr", "exitCode"],
+        "additionalProperties": False,
+    }
     assert fake_fetch.urls == []
     assert session.ensure_started_calls == 0
 
@@ -748,6 +772,77 @@ async def test_fetch_returns_cli_json_as_structured_content_and_markdown_body_as
     assert "fallbacks" not in result["structuredContent"]
     assert _single_text_block(result) == FETCH_RESPONSE.body
     assert fake_fetch.urls == ["https://example.test/article"]
+
+
+async def test_browse_returns_builtin_help_without_a_free_browser_slot_or_cwd_imports(
+    three_cli_slots: None, connect: AsyncMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    expected = await anyio.run_process([sys.executable, "-m", "playwright", "cli", "--help"])
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    for name in ("stealthweb.py", "playwright.py"):
+        (tmp_path / name).write_text('raise AssertionError("unexpected import from cwd")')
+
+    async with serve.browser_slot(), _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("browse", {"args": ["--help"]})
+
+    assert "PYTHONSAFEPATH" not in os.environ
+    result = _assert_success(response)
+    help_text = expected.stdout.decode()
+    assert result["structuredContent"] == {"stdout": help_text, "stderr": "", "exitCode": 0}
+    assert _single_text_block(result) == help_text
+    connect.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["-s=work", "open", "https://example.test/?q=a&b=c", "--config=local file.json"],
+        ["--session", "work", "run-code", "async page => '$(echo x); $HOME'"],
+        ["upload", "a b.txt", ""],
+        ["state-load", "state.json"],
+        ["state-save"],
+        ["install"],
+        ["install-browser"],
+        ["kill-all"],
+        ["--future-option", "unknown-command", "--", "x\ny"],
+    ],
+)
+async def test_browse_passes_argv_verbatim_without_a_shell_or_mcp_stdin(
+    monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    spawn = AsyncMock(
+        return_value=Mock(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+    )
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    session_factory = Mock(side_effect=AssertionError("unexpected browser session"))
+    async with _McpTestClient(McpToolRuntime(session_factory=session_factory)) as client:
+        response = await client.call_tool("browse", {"args": args})
+
+    assert _single_text_block(_assert_success(response)) == ""
+    (call,) = spawn.await_args_list
+    assert call.args == (sys.executable, "-m", "stealthweb", "browse", *args)
+    assert call.kwargs["stdin"] == subprocess.DEVNULL
+    assert not call.kwargs.get("shell")
+    assert call.kwargs.get("cwd") is None
+
+
+async def test_browse_preserves_cli_error_output_and_stderr_on_zero_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stdout = "### Error\nNo such element: \u2603\n"
+    stderr = "warning\r\n"
+    process = Mock(
+        returncode=0, communicate=AsyncMock(return_value=(stdout.encode(), stderr.encode()))
+    )
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    async with _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("browse", {"args": ["click", "e1"]})
+
+    result = _assert_success(response)
+    assert result["structuredContent"] == {"stdout": stdout, "stderr": stderr, "exitCode": 0}
+    assert result["content"] == [{"type": "text", "text": stdout}, {"type": "text", "text": stderr}]
 
 
 def _fetch_session() -> AsyncMock:
@@ -1100,6 +1195,56 @@ async def test_invalid_fetch_arguments_return_tool_error_without_starting_browse
     assert session.ensure_started_calls == 0
 
 
+@pytest.mark.parametrize(
+    ("arguments", "mentioned_argument"),
+    [
+        (None, "args"),
+        ({}, "args"),
+        ({"args": "--help"}, "args"),
+        ({"args": ["--help", 3]}, "args"),
+        ({"args": ["--help", "a\0b"]}, "args"),
+        ({"args": [], "cwd": "/"}, "cwd"),
+    ],
+)
+async def test_invalid_browse_arguments_never_start_the_cli(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any] | None, mentioned_argument: str
+) -> None:
+    spawn = AsyncMock()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    async with _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("browse", arguments)
+
+    assert mentioned_argument in _tool_error_text(response)
+    spawn.assert_not_awaited()
+
+
+async def test_browse_start_failure_returns_the_reason_and_keeps_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spawn = AsyncMock(side_effect=OSError("process limit reached"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    async with _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("browse", {"args": ["--help"]})
+        assert "process limit reached" in _tool_error_text(response)
+        _assert_success(await client.request("tools/list"))
+    spawn.assert_awaited_once()
+
+
+async def test_browse_nonzero_exit_reports_both_streams_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = Mock(returncode=7, communicate=AsyncMock(return_value=(b"partial", b"session lost")))
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    async with _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("browse", {"args": ["-s=lost", "snapshot"]})
+    text = _tool_error_text(response)
+    assert "code 7" in text
+    assert "stdout:\npartial" in text
+    assert "stderr:\nsession lost" in text
+    spawn.assert_awaited_once()
+
+
 async def test_tools_call_without_arguments_is_a_tool_error_for_a_known_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1291,6 +1436,66 @@ async def test_eof_aborts_running_and_waiting_calls_and_disconnects(
     assert blocking_search.cancelled == {"first", "waiting"}
     assert browser.closed.is_set()
     assert connect.await_count == 1
+
+
+@pytest.mark.parametrize("stop", ["cancel", "eof", "timeout"])
+async def test_stopping_browse_stops_only_the_cli_group(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    fake_modules = tmp_path / "fake_modules"
+    fake_modules.mkdir()
+    monkeypatch.setenv("PYTHONPATH", str(fake_modules))
+    marker = tmp_path / "started"
+    (fake_modules / "playwright.py").write_text(
+        textwrap.dedent("""
+        import json, os, subprocess, sys, time
+        from pathlib import Path
+
+        if sys.argv[-1] == "--version":
+            print("ready")
+            sys.exit()
+
+        daemon = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=sys.platform != "win32",
+            creationflags=subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0,
+        )
+        Path("pids").write_text(json.dumps([os.getppid(), os.getpid(), daemon.pid]))
+        Path("pids").rename("started")
+        time.sleep(30)
+    """)
+    )
+    runtime = McpToolRuntime(timeout_sec=2 if stop == "timeout" else None)
+    try:
+        async with _McpTestClient(runtime) as client:
+            request_id = client.send_tool_call("browse", {"args": ["--help"]})
+            await _wait_for_marker(marker)
+            parent, child, daemon = json.loads(marker.read_text())
+            if stop == "cancel":
+                client.notify("notifications/cancelled", {"requestId": request_id})
+                async with asyncio.timeout(RESPONSE_TIMEOUT_SEC):
+                    while is_pid_alive(parent) or is_pid_alive(child):
+                        await asyncio.sleep(MARKER_POLL_INTERVAL_SEC)
+                after = await client.call_tool("browse", {"args": ["--version"]})
+                assert _single_text_block(_assert_success(after)).strip() == "ready"
+            elif stop == "timeout":
+                response = await client.stdout.wait_for_response(request_id)
+                assert "timeout" in _tool_error_text(response)
+
+        if stop == "cancel":
+            assert client.stdout.find_response(request_id) is None
+        elif stop == "eof":
+            assert "result" not in (client.stdout.find_response(request_id) or {})
+        assert not is_pid_alive(parent)
+        assert not is_pid_alive(child)
+        assert is_pid_alive(daemon)
+    finally:
+        if marker.exists():
+            for pid in json.loads(marker.read_text()):
+                if is_pid_alive(pid):
+                    os.kill(pid, signal.SIGTERM)
 
 
 async def test_api_only_fetch_succeeds_without_a_free_browser_slot(

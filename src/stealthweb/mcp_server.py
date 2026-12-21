@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import os
+import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -43,6 +45,7 @@ from stealthweb.search import (
 from stealthweb.signals import (
     DeadlineExceededError,
     SignalInterrupted,
+    check_deadline,
     now_monotonic,
     run_with_signal_handling,
 )
@@ -52,6 +55,7 @@ MCP_TOOL_TIMEOUT_SEC = 300.0
 
 SEARCH_TOOL_NAME = "search"
 FETCH_TOOL_NAME = "fetch"
+BROWSE_TOOL_NAME = "browse"
 
 _ENGINE_NAME_SCHEMA: dict[str, Any] = {"type": "string", "enum": list(ENGINE_ORDER)}
 _ENGINES_SCHEMA: dict[str, Any] = {"type": "array", "items": _ENGINE_NAME_SCHEMA}
@@ -137,6 +141,24 @@ FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["url", "backend", "body", "tookMs"],
+    "additionalProperties": False,
+}
+
+BROWSE_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"args": {"type": "array", "items": {"type": "string"}}},
+    "required": ["args"],
+    "additionalProperties": False,
+}
+
+BROWSE_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "stdout": {"type": "string"},
+        "stderr": {"type": "string"},
+        "exitCode": {"type": "integer"},
+    },
+    "required": ["stdout", "stderr", "exitCode"],
     "additionalProperties": False,
 }
 
@@ -262,6 +284,18 @@ class McpToolRuntime:
                 input_schema=FETCH_INPUT_SCHEMA,
                 output_schema=FETCH_OUTPUT_SCHEMA,
             ),
+            types.Tool(
+                name=BROWSE_TOOL_NAME,
+                description=(
+                    'Run stealthweb browse with Playwright CLI arguments (try {"args":["--help"]}). '
+                    "Repeat the same -s=name on each call and use refs from the latest snapshot. "
+                    "Stop if the session is lost. "
+                    "Use only with clients trusted with the same permissions as the CLI. "
+                    "It can run code, access host files, install software and stop other sessions."
+                ),
+                input_schema=BROWSE_INPUT_SCHEMA,
+                output_schema=BROWSE_OUTPUT_SCHEMA,
+            ),
         ]
 
     async def handle_call_tool(
@@ -300,6 +334,10 @@ class McpToolRuntime:
     async def _run_tool_call(
         self, name: str, arguments: dict[str, Any], deadline: float
     ) -> types.CallToolResult:
+        if name == BROWSE_TOOL_NAME:
+            check_deadline(deadline)
+            return await _run_browse(arguments["args"])
+
         cookies = None
         if "cookies" in arguments:
             configured = os.environ.get("STEALTHWEB_COOKIES_DIR")
@@ -351,6 +389,52 @@ class McpToolRuntime:
                     )
                 if cancelled is not None:
                     raise cancelled
+
+
+async def _run_browse(args: list[str]) -> types.CallToolResult:
+    try:
+        process, cancelled = await finish_before_cancelling(
+            asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "stealthweb",
+                "browse",
+                *args,
+                env={**os.environ, "PYTHONSAFEPATH": "1"},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=sys.platform != "win32",
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
+            )
+        )
+    except (OSError, ValueError) as exc:
+        return _tool_error(f"Failed to start stealthweb browse: {exc}")
+
+    try:
+        if cancelled is not None:
+            raise cancelled
+        stdout_bytes, stderr_bytes = await process.communicate()
+    except asyncio.CancelledError:
+        with suppress(ProcessLookupError):
+            if sys.platform == "win32":
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+        await process.communicate()
+        raise
+
+    stdout = stdout_bytes.decode("utf-8", errors="replace")
+    stderr = stderr_bytes.decode("utf-8", errors="replace")
+    exit_code = process.returncode
+    if exit_code != 0:
+        return _tool_error(
+            f"browse exited with code {exit_code}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        )
+    result = _text_result(stdout, {"stdout": stdout, "stderr": stderr, "exitCode": exit_code})
+    if stderr:
+        result.content.append(types.TextContent(type="text", text=stderr))
+    return result
 
 
 async def _cancel_work_and_wait(work_task: asyncio.Task[types.CallToolResult]) -> None:
@@ -416,6 +500,18 @@ def _validate_fetch_arguments(arguments: dict[str, Any]) -> str | None:
     return None
 
 
+def _validate_browse_arguments(arguments: dict[str, Any]) -> str | None:
+    reason = _describe_unknown_properties(arguments, ("args",))
+    if reason is not None:
+        return reason
+    args = arguments.get("args")
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        return "args is required and must be an array of strings"
+    if any("\0" in arg for arg in args):
+        return "args must not contain NUL characters"
+    return None
+
+
 def _describe_unknown_properties(arguments: dict[str, Any], allowed: tuple[str, ...]) -> str | None:
     unknown = sorted(set(arguments) - set(allowed))
     if not unknown:
@@ -426,4 +522,5 @@ def _describe_unknown_properties(arguments: dict[str, Any], allowed: tuple[str, 
 _ARGUMENT_VALIDATORS: dict[str, Callable[[dict[str, Any]], str | None]] = {
     SEARCH_TOOL_NAME: _validate_search_arguments,
     FETCH_TOOL_NAME: _validate_fetch_arguments,
+    BROWSE_TOOL_NAME: _validate_browse_arguments,
 }

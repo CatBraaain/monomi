@@ -7,7 +7,7 @@ stealthweb is a CLI that searches the web and fetches page content with [Camouca
 - `display`: Start or stop screen sharing for the shared browser (Linux only).
 - `server`: Manage the local Playwright server that runs the shared browser.
 - `browse`: Control the shared browser with the built-in Playwright CLI.
-- `mcp`: Start an MCP server over stdio that provides `search` and `fetch` to MCP clients.
+- `mcp`: Start an MCP server over stdio that provides `search`, `fetch`, and `browse` to MCP clients.
 - `setup`: Download Camoucat and install missing shared libraries on Debian or Ubuntu.
 
 ## Requirements
@@ -176,6 +176,8 @@ Run `stealthweb server start` and connect your client to the WebSocket URL it pr
 stealthweb mcp
 ```
 
+Only connect clients you trust with the same permissions as the CLI. The `browse` tool can run code and access files on the host.
+
 Register `stealthweb mcp` as the stdio server command in the configuration of your MCP client.
 
 ```json
@@ -189,7 +191,9 @@ Register `stealthweb mcp` as the stdio server command in the configuration of yo
 }
 ```
 
-The server provides two tools, `search` and `fetch`. Their output uses the same format as the `--json` option of the CLI. Each tool returns `structuredContent` and Markdown `content`.
+The `browse` tool accepts arguments for the built-in Playwright CLI as an array of strings in `args`. To keep the page state across calls, use the same session name. For example, call `browse` with `{"args":["-s=demo","open","https://example.com"]}`, then with `{"args":["-s=demo","snapshot"]}`.
+
+The `search` and `fetch` tools return `structuredContent` in the same format as the `--json` option of the CLI and Markdown `content`.
 
 The `fetch` tool requires `url` and accepts two optional arguments:
 
@@ -198,7 +202,7 @@ The `fetch` tool requires `url` and accepts two optional arguments:
 
 Place cookie files directly in the `cookies` folder under the state directory (by default, `~/.local/state/stealthweb/cookies/`). To use a different folder, set `STEALTHWEB_COOKIES_DIR` in the MCP server's environment.
 
-The CLI and MCP tools share four browser slots for `search` and `fetch`. Each call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
+The CLI and MCP tools share four browser slots for `search` and `fetch`. Each `search` or `fetch` call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
 
 Each tool call has a limit of 300 seconds. This limit includes the time spent waiting for a free slot and the first download of Camoucat. Set the tool call timeout of the client to longer than 300 seconds. Run `stealthweb setup` before you start the MCP server, so that the first tool call does not download the browser.
 
