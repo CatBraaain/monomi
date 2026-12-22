@@ -1,6 +1,6 @@
 # stealthweb CLI spec
 
-コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `display` / `server` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索・取得・ブラウザ操作、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `crawl` / `display` / `server` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、リンク先 URL の収集、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索・取得・ブラウザ操作、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
 
 この仕様書は観測できる振る舞いと、本文で指定した実現方法を定める。それ以外の実現方法は実装に委ねる。
 
@@ -9,6 +9,7 @@ usage:
 ```
 usage: stealthweb search "<query>" [--lang <code>] [--json]
        stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]
+       stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--json]
        stealthweb display show
        stealthweb display hide
        stealthweb server start [--port <port>]
@@ -34,14 +35,14 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 | ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
 | Linux の共有ライブラリ | 不足の検出には、Camoucat 本体の導入先の `camoucat-bin` と `libxul.so` を `ldd` に渡し、`not found` になる共有ライブラリを不足とする。導入には Python パッケージ `playwright==1.62.0` の `install-deps firefox`（同パッケージが Firefox のために導入する package の一覧）を使う。package 名の対応表は持たない |
 | Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
-| Playwright | `server`、`search`、`fetch`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`server` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
+| Playwright | `server`、`search`、`fetch`、`crawl`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`server` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
 | SERP parser | 全 engine で独自実装の内蔵 parser を使う |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
 | 画面共有 | Linux で `Xvfb` と `x11vnc` を使う。`x11vnc` は localhost の 5900 番ポートだけで待ち受ける |
 | MCP | 公式の Python MCP SDK（パッケージ `mcp`）を使う。transport はローカルの stdio とする。検索と取得は CLI の `search` / `fetch` と同じ処理を共有する |
 | 外部の playwright-cli からの接続 | server と Playwright の major / minor が一致するクライアントは、config（`.playwright/cli.config.json`）の `browser.remoteEndpoint` に server が公開する ws エンドポイントを指定して接続できる |
-| 常駐ブラウザへの接続 | `search`、`fetch`、`stealthweb browse` は既定ポートの server が公開する ws エンドポイントに接続する |
+| 常駐ブラウザへの接続 | `search`、`fetch`、`crawl`、`stealthweb browse` は既定ポートの server が公開する ws エンドポイントに接続する |
 
 ## 前提と依存
 
@@ -71,7 +72,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 - challenge / captcha ページ: 「challenge / captcha の検出」の条件に一致するページ
 - ws エンドポイント: Playwright server の接続先 URL
 - 常駐ブラウザ: 既定のポート（9379）で待ち受ける server が起動して所有する Camoucat
-- 枠: 常駐ブラウザを同時に使える `search` と `fetch` の件数。全エージェント合わせて4つ
+- 枠: 常駐ブラウザを同時に使える `search`・`fetch`・`crawl` の件数。全エージェント合わせて4つ
 - VNC の接続先: Linux で server の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
 - state directory: 全 OS 共通で、`XDG_STATE_HOME` が絶対パスならその直下の `stealthweb`、それ以外は `~/.local/state/stealthweb`。`~` はユーザーのホームディレクトリを表す
 
@@ -89,18 +90,18 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 ### ブラウザの所有
 
-各 server は起動時に専用のブラウザを立ち上げ、所有する。`search`、`fetch`、`stealthweb browse` は常駐ブラウザを使い回し、利用終了後も server と常駐ブラウザは動き続ける。
+各 server は起動時に専用のブラウザを立ち上げ、所有する。`search`、`fetch`、`crawl`、`stealthweb browse` は常駐ブラウザを使い回し、利用終了後も server と常駐ブラウザは動き続ける。
 
 server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
 
 ### 常駐ブラウザの利用
 
-`search` は処理の開始時に、`fetch` は最初に Camoucat 経路を試行するときに、次の手順で常駐ブラウザを使う。Camoucat を使わない backend の試行は、この手順を行わず、枠も使わない。
+`search` と `crawl` は処理の開始時に、`fetch` は最初に Camoucat 経路を試行するときに、次の手順で常駐ブラウザを使う。Camoucat を使わない backend の試行は、この手順を行わず、枠も使わない。
 
-1. `search`・`fetch` の1件ごとに枠を1つ取る。4つすべてが使われていれば、空くまで待つ
+1. `search`・`fetch`・`crawl` の1件ごとに枠を1つ取る。4つすべてが使われていれば、空くまで待つ
 2. `server start` の規定で server の稼働を確認し、稼働していなければ起動する。記録された ws エンドポイントへ接続する。この間は、進捗や警告は stderr へ出力し、ws エンドポイントと `Log:` の行は出力しない
-3. 試行ごとに新しいブラウザコンテキストを使い、試行の完了・失敗・中止時に閉じる
-4. `search`・`fetch` の終了時（成功・失敗・中止のいずれも）に、接続を閉じて枠を放す。server は動き続ける
+3. `search`・`fetch` は試行ごと、`crawl` はコマンドごとに新しいブラウザコンテキストを使い、完了・失敗・中止時に閉じる
+4. `search`・`fetch`・`crawl` の終了時（成功・失敗・中止のいずれも）に、接続を閉じて枠を放す。server は動き続ける
 
 | 条件・状態 | 結果 |
 | --- | --- |
@@ -113,8 +114,8 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | 対象 | 上限 |
 | --- | --- |
 | ブラウザ（仮想ディスプレイを含む）の起動（Camoucat 本体の導入を除く） | 60秒 |
-| `search`・`fetch` の常駐ブラウザへの接続 | 60秒 |
-| 検索ページ・取得対象ページの open（`DOMContentLoaded` まで） | 30秒 |
+| `search`・`fetch`・`crawl` の常駐ブラウザへの接続 | 60秒 |
+| 検索ページ・取得対象ページ・`crawl` の訪問ページの open（`DOMContentLoaded` まで） | 30秒 |
 | 検索結果または challenge / captcha の出現待ち | 各試行で 10秒（250ms 間隔で検査） |
 | `search` の Google の opaque なリンクの解決 | リンクごとに 15秒 |
 | `fetch` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
@@ -124,8 +125,8 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | `server stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
 | `server stop` の、強制終了してからのプロセスの終了待ち | 2秒 |
 | `server start` の、バックグラウンドの server の準備完了待ち（Camoucat 本体が導入済みのとき。ブラウザの起動と状態ファイルの書き込みを含む） | 90秒 |
-| CLI の `search`・`fetch` の枠の空き待ち | 上限なし。空くまで待つ |
-| server の停止（`server stop`・`server restart`・server の終了シグナル）の、`search`・`fetch` がその server のブラウザを使い終わるまでの待ち | 上限なし。使い終わるまで待つ |
+| CLI の `search`・`fetch`・`crawl` の枠の空き待ち | 上限なし。空くまで待つ |
+| server の停止（`server stop`・`server restart`・server の終了シグナル）の、`search`・`fetch`・`crawl` がその server のブラウザを使い終わるまでの待ち | 上限なし。使い終わるまで待つ |
 | `mcp` のツール呼び出し全体（枠の空き待ち、Camoucat 本体の導入、ブラウザの起動、フォールバック、再試行を含む） | 300秒 |
 | `setup` の Camoucat 本体の導入と共有ライブラリの導入 | 上限なし。完了まで待つ |
 
@@ -155,12 +156,12 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 
 | 条件 | 結果 |
 | --- | --- |
-| 成功 | 結果（Markdown、JSON、ws エンドポイント、VNC の接続先）だけを stdout へ出力し、終了コード 0 で終わる。各サブコマンドの表に stdout への出力が無いときは、stdout には何も出さない |
+| 成功 | 結果（Markdown、URL 一覧、JSON、ws エンドポイント、VNC の接続先）だけを stdout へ出力し、終了コード 0 で終わる。各サブコマンドの表に stdout への出力が無いときは、stdout には何も出さない |
 | 失敗 | エラーの内容を 1行の stderr へ出力し、stdout には何も出さず、終了コード 1 で終わる |
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログなど） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
 | 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`display` の action が `show` か `hide` の 1つでない、`server` の action が `start`、`stop`、`restart` のいずれか 1つでない | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`server` では `server` の 3行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
-| `search`・`fetch`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。CLI と MCP の `search`・`fetch` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。MCP の `browse` は「`stealthweb mcp`」節の中止時の規定に従う。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
+| `search`・`fetch`・`crawl`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。CLI と MCP の `search`・`fetch`、CLI の `crawl` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。MCP の `browse` は「`stealthweb mcp`」節の中止時の規定に従う。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
 
@@ -290,6 +291,54 @@ Google は `hl` に常に `<code>` を設定する。Google の `gl`、Startpage
 ```
 
 `snippet` が無い結果は 2行目を出力しない。`title` が無い結果は `title` の代わりに `<url>` をリンクの文字に使う。`title` と `snippet` の中の改行は空白に置き換え、`` ` ``、`*`、`_`、`[`、`]` を `\` で escape する。URL に `(`、`)`、空白のいずれかを含むときは、URL を `<` と `>` で囲む。
+
+## `stealthweb crawl <url>`
+
+起点 URL と、訪問したページのリンク先 URL を収集する。各ページは JavaScript が有効な常駐ブラウザで開き、描画後のリンクを抽出する。
+
+### 入力と範囲
+
+| 引数 | 規定 |
+| --- | --- |
+| `<url>` | 起点の `http:` または `https:` の絶対 URL |
+| `--depth <n>` | 内部ページの訪問深さの上限。0 以上の整数で、既定は 2。0 では起点だけを内部ページとして訪問する |
+| `--external-depth <n>` | 外部ページの訪問深さの上限。0 以上の整数。省略時は外部 URL を収集せず訪問もしない。0 は外部 URL の収集のみ、正数はその深さまで訪問する |
+| `--internal-host-regex <pattern>` | 内部ホストを判定する Python の正規表現。省略時は起点のホストから先頭の `www.` を除いて正規表現の特殊文字をエスケープし、`^(www\.)?<ホスト>$` を生成する。例えば `www.example.com` と `example.com` の既定値は `^(www\.)?example\.com$` |
+| `--limit <n>` | 起点を含む最大訪問ページ数。1 以上の整数で、既定は 100 |
+| `--json` | URL 一覧を JSON で出力する |
+
+正規表現は小文字に正規化された URL のホスト名だけに検索として照合する。ポート、パス、クエリ、フラグメントは照合しない。一致したホストを内部、不一致を外部とする。任意の正規表現は既定値を置き換える。起点は正規表現に一致しない場合も必ず訪問する。
+
+URL、正規表現または数値が不正な場合は、ブラウザを起動せず、理由を stderr に 1行出力し、終了コード 1 で終わる。
+
+### 収集と訪問
+
+1. 起点を内部深さ 0、外部深さ 0 として訪問する。以降の訪問候補は、リンクの段数が少ないものから幅優先で処理する。同じ段数では発見順に処理する。
+2. 訪問ページから見つけた各リンクについて、そのページの深さを引き継ぎ、リンク先が内部なら内部深さを、外部なら外部深さを 1 増やす。内部と外部の上限はそれぞれ対応する深さだけに適用する。外部から内部へ戻った場合も、それまでの両方の深さを引き継ぐ。例えば起点から内部、外部、外部とたどった先の深さは内部 1・外部 2 となる。
+3. リンク先が内部なら収集する。外部なら `--external-depth` が指定されたときに収集する。収集した URL のうち、対応する深さが上限以内のものを訪問候補にする。訪問深さが上限のページでもリンクは抽出し、上限を超えるリンク先も収集する。
+4. 候補を訪問する直前に訪問済みか確認する。各 URL の訪問は失敗した場合も含めて高々 1回とし、最初に訪問可能になった経路の深さを使う。訪問数が `--limit` に達したら新たなページを開かず、最後に訪問したページからの抽出を完了して、発見済みの URL を出力する。
+
+リンクの収集対象はページの DOM にある `href` を持つ `a` 要素のリンク先で、ブラウザのベース URL に対して解決した `http:`・`https:` の絶対 URL とする。起点もブラウザの URL 解決により絶対 URL とする。ブラウザが解決した URL をそのまま使い、フラグメントを保持する。リンク先として発見した異なるフラグメントの URL は別の URL として扱い、SPA のハッシュルートも訪問できる。URL の文字列が同じものは重複を除き、起点を先頭に、以降は最初の発見順で出力する。
+
+各ページは `DOMContentLoaded` まで開き、`load` と `networkidle` をそれぞれ最大 5秒待つ。その後、ページを 1画面分ずつスクロールし、各回 500ms 待つ。スクロール前と各回の待機後にリンクを収集する。ページ末尾に到達し、2回連続で文書の高さが変わらなければ終了する。無限に伸びるページでも最大 20回のスクロールで終了する。
+
+### リダイレクト・自動遷移と失敗
+
+HTTP リダイレクトの各移動先は、移動前に内部・外部の範囲と深さを判定する。起点以外の訪問では、その訪問候補を発見したページの深さを基準に、移動先の種類に対応する深さを 1 増やす。起点のリダイレクトでは内部深さ 0、外部深さ 0 を基準とし、内部への移動は内部深さ 0、外部への移動は外部深さ 1 とする。移動先はリンクと同じ条件で収集する。範囲外の移動先にはアクセスせず、その訪問を失敗とする。リダイレクト先が訪問済みなら再訪問せず、その訪問を終える。アクセスしたリダイレクト元と移動先の URL はいずれも訪問済みとして記録する。HTTP リダイレクトを含む移動は、最終文書までを訪問数の 1件として数える。
+
+JavaScript や meta refresh などによる別文書への自動遷移は止める。別のウィンドウを開く自動遷移も同様とする。自動遷移を理由に移動先 URL を収集したり、訪問候補にしたりしない。移動先を DOM のリンクとして発見した場合は「収集と訪問」に従う。自動遷移を止めただけでは元ページを失敗としない。
+
+初期描画中を含め、フラグメント変更など同一文書内の自動的な変化は訪問中のページの描画の一部とする。その時点で描画されたリンクは、その訪問の深さで収集する。変化自体を理由に URL を収集せず、新規訪問としても数えない。ページの描画に伴う画像・スクリプトなどのリソース要求は、リンク先の訪問とは区別する。
+
+ページの open 失敗、HTTP 4xx・5xx、または「challenge / captcha の検出」の Cloudflare と Google の HTML 条件に一致した場合は、そのページの訪問を失敗とする。失敗したページは再試行しない。起点の訪問が失敗した場合は、URL と理由を stderr にエラーとして 1行出力し、終了コード 1 で終わる。結果は出力しない。それ以外のページの失敗は URL と理由を stderr に警告として出し、残る候補の処理を続ける。得られた URL を出力して終了コード 0 で終わる。
+
+### 出力
+
+`--json` が無いときは URL を 1行に 1件ずつ stdout に出力する。`--json` があるときは同じ順序の URL を次の形式の単一 JSON として stdout に出力する。
+
+```json
+{ "urls": ["<url>"] }
+```
 
 ## `stealthweb fetch <url>`
 
@@ -535,7 +584,7 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 - 画面共有: server 起動時は非公開。共有中に server が終了したら、その画面の VNC 接続をすべて切断して待受を終了する。再起動後の画面に共有を引き継がない
 - 状態ファイル: server は ws エンドポイントの準備ができた時点で、自分のプロセス ID、ブラウザのプロセス ID、Playwright server（Node 子プロセス）のプロセス ID、ws エンドポイント（仮想ディスプレイを使うときは `Xvfb` のプロセス ID も）を、state directory の `serve-<port>.json` へ書く。終了するとき、ブラウザ・Playwright server・`Xvfb` の停止を確認できたら削除する。確認できなかったときは残す
 - ログファイル: server 自身と `Xvfb` と Playwright server（Node 子プロセス）の stderr を、state directory の `serve-<port>.log` へ追記する
-- 停止: `server stop`、`server restart` の停止、server が終了シグナルを受けたときは、その server のブラウザを使っている `search` と `fetch` が無くなるまで待ってから server の終了を要求する。待ちの間に新たに使い始めた `search` や `fetch` も使い終わるまで待つ。強制終了は、`search` や `fetch` がその server のブラウザを使っていないときだけ行う
+- 停止: `server stop`、`server restart` の停止、server が終了シグナルを受けたときは、その server のブラウザを使っている `search`・`fetch`・`crawl` が無くなるまで待ってから server の終了を要求する。待ちの間に新たに使い始めた `search`・`fetch`・`crawl` も使い終わるまで待つ。強制終了は、それらがその server のブラウザを使っていないときだけ行う
 
 ### バックグラウンドの server
 
@@ -543,7 +592,7 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 | --- | --- | --- |
 | ブラウザ（仮想ディスプレイを含む）の起動が上限を超えた、または失敗した、または状態ファイルを書けなかった | 起動 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 | ポートが既に使われている | 起動 | `Port <port> is already in use. Use --port to choose another port.` を stderr へ出力し、終了コード 1 で終了する |
-| SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから、Playwright server とブラウザを閉じ、`Xvfb` を止め、終了コード 0 で終了する |
+| SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのを待ってから、Playwright server とブラウザを閉じ、`Xvfb` を止め、終了コード 0 で終了する |
 | ブラウザが異常終了した | 終了 | エラー 1行を stderr へ出力し、終了コード 1 で終了する。ブラウザを起動し直さない |
 
 ### `stealthweb server start`
@@ -567,7 +616,7 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthweb の server であれば、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search` と `fetch` の利用が終わるのをもう一度待ってから server のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
+| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthweb の server であれば、共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのをもう一度待ってから server のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
 | 状態ファイルが無い | 停止 | 何もせず終了コード 0 で終わる |
 | 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の server でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | プロセスの終了を確認できない | 停止 | 状態ファイルを削除せず、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
@@ -591,7 +640,7 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 | 開いたセッションで `snapshot` や `click <target>` を実行する | コマンドをまたいで同じセッションのページを操作する |
 | `close` を実行する | 選択したセッションだけを閉じる。他のセッションや実行中の検索・取得は継続する |
 
-server の自動起動や稼働確認で `server start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthweb browse` は `search` と `fetch` の枠を使わない。
+server の自動起動や稼働確認で `server start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthweb browse` は `search`・`fetch`・`crawl` の枠を使わない。
 
 ## `stealthweb mcp`
 

@@ -35,6 +35,17 @@ class FetchCommand:
 
 
 @dataclass(frozen=True)
+class CrawlCommand:
+    url: str
+    depth: str | None = None
+    external_depth: str | None = None
+    internal_host_regex: str | None = None
+    limit: str | None = None
+    json_output: bool = False
+    kind: Literal["crawl"] = "crawl"
+
+
+@dataclass(frozen=True)
 class DisplayCommand:
     action: Literal["show", "hide"]
     kind: Literal["display"] = "display"
@@ -67,6 +78,7 @@ ParsedCommand = (
     HelpCommand
     | SearchCommand
     | FetchCommand
+    | CrawlCommand
     | DisplayCommand
     | ServeCommand
     | BrowseCommand
@@ -92,6 +104,8 @@ def parse_args(argv: Sequence[str]) -> ParsedCommand:
             return _parse_search(rest)
         case "fetch":
             return _parse_fetch(rest)
+        case "crawl":
+            return _parse_crawl(rest)
         case "display":
             return _parse_display(rest)
         case "server":
@@ -137,6 +151,25 @@ def _parse_fetch(rest: Sequence[str]) -> FetchCommand:
         json_output="--json" in tokens.booleans,
         no_adapters="--no-adapters" in tokens.booleans,
         cookie_file=tokens.values.get("--cookies"),
+    )
+
+
+def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
+    tokens = _tokenize(
+        rest,
+        value_flags=("--depth", "--external-depth", "--internal-host-regex", "--limit"),
+        boolean_flags=("--json",),
+    )
+    if tokens is None or len(tokens.positionals) != 1:
+        raise UsageError(usage.CRAWL_USAGE)
+
+    return CrawlCommand(
+        url=tokens.positionals[0],
+        depth=tokens.values.get("--depth"),
+        external_depth=tokens.values.get("--external-depth"),
+        internal_host_regex=tokens.values.get("--internal-host-regex"),
+        limit=tokens.values.get("--limit"),
+        json_output="--json" in tokens.booleans,
     )
 
 

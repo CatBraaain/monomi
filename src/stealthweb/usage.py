@@ -3,6 +3,9 @@ _CONTINUATION_INDENT = "       "
 
 _SEARCH_LINES = ('stealthweb search "<query>" [--lang <code>] [--json]',)
 _FETCH_LINES = ("stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]",)
+_CRAWL_LINES = (
+    "stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--json]",
+)
 _DISPLAY_LINES = (
     "stealthweb display show",
     "stealthweb display hide",
@@ -28,6 +31,7 @@ def _format_usage(lines: tuple[str, ...]) -> str:
 
 SEARCH_USAGE = _format_usage(_SEARCH_LINES)
 FETCH_USAGE = _format_usage(_FETCH_LINES)
+CRAWL_USAGE = _format_usage(_CRAWL_LINES)
 DISPLAY_USAGE = _format_usage(_DISPLAY_LINES)
 SERVE_USAGE = _format_usage(_SERVE_LINES)
 MCP_USAGE = _format_usage(_MCP_LINES)
@@ -36,6 +40,7 @@ FULL_USAGE = _format_usage(
     (
         *_SEARCH_LINES,
         *_FETCH_LINES,
+        *_CRAWL_LINES,
         *_DISPLAY_LINES,
         *_SERVE_LINES,
         *_BROWSE_LINES,

@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import asyncio
+import re
+import subprocess
+import sys
+from collections import deque
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+from stealthweb.browser.session import close_context_safely
+from stealthweb.detect import is_fetch_challenge
+from stealthweb.serve.playwright_node import resolve_node_executable
+
+if TYPE_CHECKING:
+    from playwright.async_api import Frame, Page, Route
+
+    from stealthweb.args import CrawlCommand
+    from stealthweb.browser.session import SharedBrowserSession
+
+
+class CrawlError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class CrawlOptions:
+    url: str
+    depth: int
+    external_depth: int | None
+    host_pattern: re.Pattern[str] | None
+    limit: int
+
+
+@dataclass(frozen=True)
+class Depth:
+    internal: int = 0
+    external: int = 0
+
+
+@dataclass(frozen=True)
+class Candidate:
+    url: str
+    depth: Depth
+    parent_depth: Depth | None
+
+
+def validate_options(command: CrawlCommand) -> CrawlOptions:
+    url = _validate_url(command.url)
+
+    try:
+        pattern = (
+            re.compile(command.internal_host_regex)
+            if command.internal_host_regex is not None
+            else None
+        )
+    except re.error as exc:
+        raise CrawlError(f"Invalid internal host regex: {exc}") from exc
+
+    return CrawlOptions(
+        url=url,
+        depth=_parse_number(command.depth, "--depth", 0, 2),
+        external_depth=(
+            _parse_number(command.external_depth, "--external-depth", 0, 0)
+            if command.external_depth is not None
+            else None
+        ),
+        host_pattern=pattern,
+        limit=_parse_number(command.limit, "--limit", 1, 100),
+    )
+
+
+def _validate_url(raw: str) -> str:
+    script = (
+        "try { const u = new URL(require('fs').readFileSync(0, 'utf8')); "
+        "if (!['http:', 'https:'].includes(u.protocol)) process.exit(1); "
+        "process.stdout.write(u.href); } catch { process.exit(1); }"
+    )
+    try:
+        result = subprocess.run(
+            [resolve_node_executable(), "-e", script],
+            input=raw,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        raise CrawlError(f"Could not validate URL: {exc}") from exc
+    if result.returncode != 0:
+        raise CrawlError("Invalid URL: expected an absolute HTTP or HTTPS URL")
+    return result.stdout
+
+
+def _parse_number(raw: str | None, name: str, minimum: int, default: int) -> int:
+    if raw is None:
+        return default
+    if not raw.isascii() or not raw.isdigit():
+        raise CrawlError(f"Invalid {name}: expected an integer >= {minimum}")
+    try:
+        number = int(raw)
+    except ValueError as exc:
+        raise CrawlError(f"Invalid {name}: integer is too large") from exc
+    if number < minimum:
+        raise CrawlError(f"Invalid {name}: expected an integer >= {minimum}")
+    return number
+
+
+async def execute_crawl(session: SharedBrowserSession, options: CrawlOptions) -> list[str]:
+    await session.ensure_started()
+    if session.browser is None:
+        raise CrawlError("Shared browser disconnected")
+    context = await session.browser.new_context(service_workers="block")
+    try:
+        await context.add_init_script("""navigation.addEventListener('navigate', event => {
+            if (!event.destination.sameDocument) event.preventDefault();
+        });
+        window.open = () => null;""")
+        page = await context.new_page()
+        start_url: str = await page.evaluate("url => new URL(url).href", options.url)
+        host = urlsplit(start_url).hostname or ""
+        host_pattern = options.host_pattern or re.compile(
+            r"^(www\.)?" + re.escape(host.removeprefix("www.")) + r"$"
+        )
+        crawler = _Crawler(page, options, host_pattern)
+        await context.route("**/*", crawler.route)
+        return await crawler.run(start_url)
+    finally:
+        await close_context_safely(context)
+
+
+class _Crawler:
+    def __init__(self, page: Page, options: CrawlOptions, host_pattern: re.Pattern[str]) -> None:
+        self.page = page
+        self.options = options
+        self.host_pattern = host_pattern
+        self.urls: dict[str, None] = {}
+        self.visited: set[str] = set()
+        self.pending: deque[Candidate] = deque()
+        self.queued: set[str] = set()
+        self.started_frames: set[Frame] = set()
+        self.allow_navigation = False
+        self.redirect: str | None = None
+        self.route_error: Exception | None = None
+
+    def is_internal(self, url: str) -> bool:
+        host = urlsplit(url).hostname or ""
+        return self.host_pattern.search(host) is not None
+
+    def classify(self, url: str, parent: Depth, *, root_redirect: bool = False) -> Depth:
+        if self.is_internal(url):
+            return Depth(parent.internal + (0 if root_redirect else 1), parent.external)
+        return Depth(parent.internal, parent.external + 1)
+
+    def collect(self, url: str) -> bool:
+        if self.is_internal(url) or self.options.external_depth is not None:
+            self.urls.setdefault(url, None)
+            return True
+        return False
+
+    def may_visit(self, url: str, depth: Depth) -> bool:
+        if self.is_internal(url):
+            return depth.internal <= self.options.depth
+        return (
+            self.options.external_depth is not None
+            and depth.external <= self.options.external_depth
+        )
+
+    async def route(self, route: Route) -> None:
+        request = route.request
+        if not request.is_navigation_request():
+            await route.continue_()
+            return
+        try:
+            frame = request.frame
+            if frame.page == self.page and frame.parent_frame is not None:
+                if frame not in self.started_frames:
+                    self.started_frames.add(frame)
+                    await route.continue_()
+                else:
+                    await route.abort()
+                return
+            is_main = frame == self.page.main_frame
+        except PlaywrightError:
+            is_main = False
+        if not is_main or not self.allow_navigation:
+            await route.abort()
+            return
+        self.allow_navigation = False
+        try:
+            response = await route.fetch(max_redirects=0, timeout=30000)
+            try:
+                location = response.headers.get("location")
+                if response.status in (301, 302, 303, 307, 308) and location is not None:
+                    self.redirect = location
+                    await route.abort()
+                else:
+                    await route.fulfill(response=response)
+            finally:
+                await response.dispose()
+        except PlaywrightError as exc:
+            self.route_error = exc
+            try:
+                await route.abort()
+            except PlaywrightError:
+                pass
+
+    async def run(self, start_url: str) -> list[str]:
+        self.urls[start_url] = None
+        self.queued.add(start_url)
+        self.pending.append(Candidate(start_url, Depth(), None))
+        count = 0
+        while self.pending and count < self.options.limit:
+            candidate = self.pending.popleft()
+            self.queued.remove(candidate.url)
+            if candidate.url in self.visited:
+                continue
+            count += 1
+            try:
+                if count > 1:
+                    await self.page.close()
+                    self.started_frames.clear()
+                    self.page = await self.page.context.new_page()
+                await self.visit(candidate)
+            except Exception as exc:
+                self.visited.add(candidate.url)
+                message = " ".join(str(exc).split())
+                if count == 1:
+                    raise CrawlError(f"Crawl failed: {candidate.url}: {message}") from exc
+                print(f"Warning: {candidate.url}: {message}", file=sys.stderr)
+        return list(self.urls)
+
+    async def visit(self, candidate: Candidate) -> None:
+        try:
+            async with asyncio.timeout(30):
+                depth = await self.open_page(candidate)
+        except TimeoutError as exc:
+            raise CrawlError("timeout") from exc
+        if depth is None:
+            return
+        for state in ("load", "networkidle"):
+            try:
+                await self.page.wait_for_load_state(state, timeout=5000)
+            except PlaywrightTimeoutError:
+                pass
+        if is_fetch_challenge(await self.page.content()):
+            raise CrawlError(f"{self.page.url}: captcha")
+        await self.collect_links(depth)
+        last_height = await self.page.evaluate("document.documentElement.scrollHeight")
+        stable_at_bottom = 0
+        for _ in range(20):
+            await self.page.evaluate("window.scrollBy(0, window.innerHeight)")
+            await asyncio.sleep(0.5)
+            await self.collect_links(depth)
+            height, bottom = await self.page.evaluate(
+                "() => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight >= document.documentElement.scrollHeight]"
+            )
+            stable_at_bottom = stable_at_bottom + 1 if bottom and height == last_height else 0
+            last_height = height
+            if stable_at_bottom >= 2:
+                break
+
+    async def open_page(self, candidate: Candidate) -> Depth | None:
+        url = candidate.url
+        depth = candidate.depth
+        while True:
+            self.visited.add(url)
+            self.redirect = None
+            self.route_error = None
+            self.allow_navigation = True
+            response = None
+            try:
+                response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            except PlaywrightError as exc:
+                if self.redirect is None:
+                    raise CrawlError(f"{url}: {self.route_error or exc}") from exc
+            finally:
+                self.allow_navigation = False
+            if self.redirect is None:
+                break
+            target: str = await self.page.evaluate(
+                """([location, base]) => {
+                    const target = new URL(location, base);
+                    if (!location.includes('#')) target.hash = new URL(base).hash;
+                    return target.href;
+                }""",
+                [self.redirect, url],
+            )
+            parsed = urlsplit(target)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise CrawlError(f"redirect to invalid URL: {target}")
+            depth = self.classify(
+                target,
+                candidate.parent_depth or Depth(),
+                root_redirect=candidate.parent_depth is None,
+            )
+            self.collect(target)
+            if not self.may_visit(target, depth):
+                raise CrawlError(f"redirect outside crawl range: {target}")
+            if target in self.visited:
+                return
+            url = target
+        if response is not None and 400 <= response.status <= 599:
+            raise CrawlError(f"{url}: http {response.status}")
+        return depth
+
+    async def collect_links(self, parent: Depth) -> None:
+        links: list[str] = await self.page.evaluate(
+            """() => {
+                const links = [];
+                for (const element of document.querySelectorAll('a[href]')) {
+                    try {
+                        const url = new URL(element.getAttribute('href'), element.baseURI);
+                        if (url.protocol === 'http:' || url.protocol === 'https:') {
+                            links.push(url.href);
+                        }
+                    } catch {}
+                }
+                return links;
+            }"""
+        )
+        for url in links:
+            if not self.collect(url):
+                continue
+            depth = self.classify(url, parent)
+            if url not in self.queued and url not in self.visited and self.may_visit(url, depth):
+                self.queued.add(url)
+                self.pending.append(Candidate(url, depth, parent))

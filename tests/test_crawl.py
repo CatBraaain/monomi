@@ -1,0 +1,486 @@
+import asyncio
+import json
+import re
+import signal
+import threading
+from collections.abc import AsyncIterator, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import pytest_asyncio
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page, Route, async_playwright
+
+from stealthweb import cli
+from stealthweb.args import CrawlCommand
+from stealthweb.browser.camoufox import resolve_executable_path
+from stealthweb.browser.session import SharedBrowserSession
+from stealthweb.crawl import Candidate, CrawlError, Depth, _Crawler, execute_crawl, validate_options
+
+
+class Site:
+    def __init__(self) -> None:
+        self.pages: dict[str, tuple[int, dict[str, str], str]] = {}
+        self.requests: list[tuple[str, str]] = []
+        site = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                site.requests.append((self.headers.get("Host", ""), self.path))
+                status, headers, body = site.pages.get(self.path, (200, {}, ""))
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.internal = f"http://127.0.0.1:{self.server.server_port}"
+        self.external = f"http://localhost:{self.server.server_port}"
+
+    def html(self, path: str, html: str) -> None:
+        self.pages[path] = (200, {"Content-Type": "text/html"}, html)
+
+    def redirect(self, path: str, target: str) -> None:
+        self.pages[path] = (302, {"Location": target}, "")
+
+
+@pytest.fixture
+def site() -> Iterator[Site]:
+    site = Site()
+    try:
+        yield site
+    finally:
+        site.server.shutdown()
+        site.server.server_close()
+        site.thread.join()
+
+
+@pytest_asyncio.fixture
+async def browser() -> AsyncIterator[Any]:
+    executable = resolve_executable_path()
+    if executable is None:
+        pytest.skip("Camoucat is not installed")
+    async with async_playwright() as playwright:
+        instance = await playwright.firefox.launch(headless=True, executable_path=executable)
+        try:
+            yield instance
+        finally:
+            await instance.close()
+
+
+class LocalSession:
+    def __init__(self, browser: Any) -> None:
+        self.browser = browser
+
+    async def ensure_started(self) -> None:
+        pass
+
+
+async def crawl(browser: Any, url: str, **kwargs: Any) -> list[str]:
+    options = validate_options(CrawlCommand(url=url, **kwargs))
+    return await execute_crawl(cast(SharedBrowserSession, LocalSession(browser)), options)
+
+
+async def test_breadth_first_depth_and_rendered_links(browser: Any, site: Site) -> None:
+    site.html(
+        "/",
+        """<a href='/one'>one</a><a href='/two'>two</a>
+        <script>document.body.insertAdjacentHTML('beforeend', "<a href='/js'>js</a>")</script>""",
+    )
+    site.html("/one", "<a href='/deep'>deep</a>")
+    site.html("/two", "<a href='/deep2'>deep2</a>")
+    urls = await crawl(browser, site.internal, depth="1")
+    assert urls == [site.internal + p for p in ("/", "/one", "/two", "/js", "/deep", "/deep2")]
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/",
+        "/one",
+        "/two",
+        "/js",
+    ]
+
+
+async def test_html_and_svg_links_use_element_base_url_in_dom_order(
+    browser: Any, site: Site
+) -> None:
+    site.html(
+        "/",
+        '<base href="/assets/"><a href="valid">valid</a>'
+        '<svg><a href="other"><text>other</text></a></svg>',
+    )
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [
+        site.internal + "/",
+        site.internal + "/assets/valid",
+        site.internal + "/assets/other",
+    ]
+
+
+async def test_invalid_and_non_http_links_do_not_hide_valid_links(browser: Any, site: Site) -> None:
+    site.html(
+        "/",
+        '<a href="http://[">invalid</a><a href="mailto:a@example.com">mail</a>'
+        '<a href="/ok">ok</a><svg><a href="https://["><text>invalid</text></a></svg>'
+        '<a href="/last">last</a>',
+    )
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [site.internal + "/", site.internal + "/ok", site.internal + "/last"]
+
+
+async def test_external_script_resource_can_render_a_link(browser: Any, site: Site) -> None:
+    site.html("/", f"<script src='{site.external}/app.js'></script>")
+    site.pages["/app.js"] = (
+        200,
+        {"Content-Type": "application/javascript"},
+        "document.write('<a href=\"/rendered\">rendered</a>')",
+    )
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [site.internal + "/", site.internal + "/rendered"]
+    assert any(path == "/app.js" for _, path in site.requests)
+
+
+async def test_frame_resource_renders_parent_link_and_cannot_auto_navigate(
+    browser: Any, site: Site
+) -> None:
+    site.html(
+        "/",
+        "<script>onmessage=()=>document.body.insertAdjacentHTML('beforeend', `<a href='/ready'>ready</a>`)</script><iframe src='/frame'></iframe>",
+    )
+    site.html(
+        "/frame",
+        f"<script>parent.postMessage('ready','*');location.href='{site.external}/forbidden'</script>",
+    )
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [site.internal + "/", site.internal + "/ready"]
+    assert any(path == "/frame" for _, path in site.requests)
+    assert all(path != "/forbidden" for _, path in site.requests)
+
+
+async def test_external_redirect_is_collected_but_never_requested(browser: Any, site: Site) -> None:
+    site.html("/", "<a href='/redirect'>redirect</a>")
+    site.redirect("/redirect", site.external + "/forbidden")
+    urls = await crawl(browser, site.internal, external_depth="0")
+    assert urls == [site.internal + "/", site.internal + "/redirect", site.external + "/forbidden"]
+    assert all(path != "/forbidden" for _, path in site.requests)
+
+
+@pytest.mark.parametrize("outcome", ["success", "redirect", "error", "cancelled"])
+async def test_route_disposes_each_fetched_response(outcome: str) -> None:
+    page = MagicMock()
+    frame = page.main_frame
+    frame.page = page
+    frame.parent_frame = None
+    response = MagicMock()
+    response.status = 302 if outcome == "redirect" else 200
+    response.headers = {"location": "/next"} if outcome == "redirect" else {}
+    response.dispose = AsyncMock()
+    route = MagicMock()
+    route.request.is_navigation_request.return_value = True
+    route.request.frame = frame
+    route.fetch = AsyncMock(return_value=response)
+    route.fulfill = AsyncMock()
+    route.abort = AsyncMock()
+    if outcome == "error":
+        route.fulfill.side_effect = PlaywrightError("fulfill failed")
+    if outcome == "cancelled":
+        route.fulfill.side_effect = asyncio.CancelledError()
+    options = validate_options(CrawlCommand(url="https://example.com"))
+    crawler = _Crawler(cast(Page, page), options, re.compile(r"^example\.com$"))
+    crawler.allow_navigation = True
+
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await crawler.route(cast(Route, route))
+    else:
+        await crawler.route(cast(Route, route))
+
+    response.dispose.assert_awaited_once()
+    if outcome == "redirect":
+        assert crawler.redirect == "/next"
+        route.abort.assert_awaited_once()
+    if outcome == "error":
+        assert str(crawler.route_error) == "fulfill failed"
+        route.abort.assert_awaited_once()
+
+
+async def test_redirect_chain_visits_in_range_without_automatic_redirect(
+    browser: Any, site: Site
+) -> None:
+    site.redirect("/", "/second")
+    site.redirect("/second", "/final")
+    site.html("/final", "<a href='/child'>child</a>")
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [site.internal + p for p in ("/", "/second", "/final", "/child")]
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/",
+        "/second",
+        "/final",
+    ]
+
+
+async def test_candidate_redirect_uses_discovering_page_depth(browser: Any, site: Site) -> None:
+    site.html("/", "<a href='/redirect'>redirect</a>")
+    site.redirect("/redirect", "/target")
+    site.html("/target", "<a href='/deep'>deep</a>")
+    urls = await crawl(browser, site.internal, depth="1")
+    assert urls == [site.internal + p for p in ("/", "/redirect", "/target", "/deep")]
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/",
+        "/redirect",
+        "/target",
+    ]
+
+
+async def test_redirect_preserves_fragment_when_location_has_none(browser: Any, site: Site) -> None:
+    site.redirect("/", "/final")
+    site.html(
+        "/final",
+        "<script>document.write('<a href=\"/route-' + location.hash.slice(1) + '\">route</a>')</script>",
+    )
+    urls = await crawl(browser, site.internal + "/#spa", depth="0")
+    assert urls == [
+        site.internal + "/#spa",
+        site.internal + "/final#spa",
+        site.internal + "/route-spa",
+    ]
+
+
+async def test_scroll_collects_new_links_and_limit_stops_new_visits(
+    browser: Any, site: Site
+) -> None:
+    site.html(
+        "/",
+        """<div style='height: 3000px'></div><a href='/first'>first</a>
+        <script>addEventListener('scroll', () => {
+            if (!document.querySelector('#late')) document.body.insertAdjacentHTML('beforeend',
+                '<a id="late" href="/late">late</a>');
+        });</script>""",
+    )
+    urls = await crawl(browser, site.internal, limit="1")
+    assert urls == [site.internal + "/", site.internal + "/first", site.internal + "/late"]
+    assert all(path not in ("/first", "/late") for _, path in site.requests)
+
+
+@pytest.mark.parametrize("transition", ["location.href={target}", "window.open({target})"])
+async def test_script_document_navigation_is_blocked(
+    browser: Any, site: Site, transition: str
+) -> None:
+    target = site.external + "/forbidden"
+    script = transition.format(target=json.dumps(target))
+    site.html("/", f"<a href='/link'>link</a><script>{script}</script>")
+    urls = await crawl(browser, site.internal, depth="0")
+    assert site.internal + "/link" in urls
+    assert target not in urls
+    assert all(path != "/forbidden" for _, path in site.requests)
+
+
+async def test_about_blank_navigation_is_blocked_without_losing_original_links(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", "<a href='/link'>link</a><script>location.href='about:blank'</script>")
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [site.internal + "/", site.internal + "/link"]
+
+
+async def test_window_open_does_not_create_blank_popup(browser: Any, site: Site) -> None:
+    site.html(
+        "/",
+        "<script>if (window.open('about:blank')) document.write('<a href=\"/opened\">opened</a>')</script><a href='/link'>link</a>",
+    )
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [site.internal + "/", site.internal + "/link"]
+
+
+async def test_meta_refresh_is_blocked_without_failing_page(browser: Any, site: Site) -> None:
+    target = site.external + "/forbidden"
+    site.html("/", f"<meta http-equiv='refresh' content='0;url={target}'><a href='/link'>link</a>")
+    urls = await crawl(browser, site.internal, depth="0")
+    assert site.internal + "/link" in urls
+    assert target not in urls
+    assert all(path != "/forbidden" for _, path in site.requests)
+
+
+async def test_external_and_internal_depths_are_independent(browser: Any, site: Site) -> None:
+    site.html("/", f"<a href='{site.external}/external'>external</a>")
+    site.html("/external", f"<a href='{site.internal}/return'>return</a>")
+    site.html("/return", f"<a href='{site.external}/too-deep'>external again</a>")
+    urls = await crawl(browser, site.internal, depth="1", external_depth="1")
+    assert urls == [
+        site.internal + "/",
+        site.external + "/external",
+        site.internal + "/return",
+        site.external + "/too-deep",
+    ]
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/",
+        "/external",
+        "/return",
+    ]
+
+
+async def test_collected_url_can_become_visitable_via_another_route(
+    browser: Any, site: Site
+) -> None:
+    site.html(
+        "/", f"<a href='/internal'>internal</a><a href='{site.external}/external'>external</a>"
+    )
+    site.html("/internal", "<a href='/target'>target</a>")
+    site.html("/external", f"<a href='{site.internal}/target'>target</a>")
+    site.html("/target", "<a href='/found'>found</a>")
+    urls = await crawl(browser, site.internal, depth="1", external_depth="1")
+    assert urls == [
+        site.internal + "/",
+        site.internal + "/internal",
+        site.external + "/external",
+        site.internal + "/target",
+        site.internal + "/found",
+    ]
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/",
+        "/internal",
+        "/external",
+        "/target",
+    ]
+
+
+async def test_repeated_links_queue_once_and_keep_the_first_visitable_route() -> None:
+    url = "https://example.com/target"
+    page = MagicMock()
+    page.evaluate = AsyncMock(return_value=[url, url])
+    options = validate_options(
+        CrawlCommand(url="https://example.com", depth="1", external_depth="1")
+    )
+    crawler = _Crawler(cast(Page, page), options, re.compile(r"^example\.com$"))
+
+    await crawler.collect_links(Depth(internal=1))
+    assert list(crawler.urls) == [url]
+    assert not crawler.pending
+
+    for _ in range(21):
+        await crawler.collect_links(Depth(external=1))
+    await crawler.collect_links(Depth())
+
+    assert list(crawler.pending) == [
+        Candidate(url, Depth(internal=1, external=1), Depth(external=1))
+    ]
+
+
+async def test_custom_host_regex_replaces_default_but_always_visits_start(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", f"<a href='{site.external}/inside'>inside</a><a href='/outside'>outside</a>")
+    site.html("/inside", "<a href='/found'>found</a>")
+    urls = await crawl(browser, site.internal, depth="1", internal_host_regex="local")
+    assert urls == [site.internal + "/", site.external + "/inside", site.external + "/found"]
+    assert all(path != "/outside" for _, path in site.requests)
+
+
+async def test_http_failure_warns_and_other_pages_continue(
+    browser: Any, site: Site, capsys: Any
+) -> None:
+    site.html("/", "<a href='/bad'>bad</a><a href='/good'>good</a>")
+    site.pages["/bad"] = (404, {}, "not found")
+    site.html("/good", "<a href='/found'>found</a>")
+    urls = await crawl(browser, site.internal, depth="1")
+    assert urls == [site.internal + p for p in ("/", "/bad", "/good", "/found")]
+    assert "http 404" in capsys.readouterr().err
+
+
+async def test_push_state_is_part_of_the_same_document(browser: Any, site: Site) -> None:
+    site.html(
+        "/",
+        "<script>history.pushState({}, '', '/spa/');document.write('<a href=\"child\">child</a>')</script>",
+    )
+    urls = await crawl(browser, site.internal, depth="0")
+    assert urls == [site.internal + "/", site.internal + "/spa/child"]
+    assert all(path != "/spa/" for _, path in site.requests)
+
+
+async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: Site) -> None:
+    site.html(
+        "/",
+        """<script>
+        if (!location.hash) location.hash = 'start';
+        document.write('<a href="#next">next</a><a href="/found-' + location.hash.slice(1) + '">found</a>');
+        </script>""",
+    )
+    urls = await crawl(browser, site.internal, depth="1", limit="2")
+    assert urls == [site.internal + p for p in ("/", "/#next", "/found-start", "/found-next")]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["crawl", "ftp://example.com"],
+        ["crawl", "http://%zz/"],
+        ["crawl", "http://127.0.0.999/"],
+        ["crawl", "http://example.com", "--depth", "-1"],
+        ["crawl", "http://example.com", "--limit", "0"],
+        ["crawl", "http://example.com", "--internal-host-regex", "["],
+    ],
+)
+def test_invalid_input_fails_before_session_start(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, args: list[str]
+) -> None:
+    def unexpected_start() -> None:
+        raise AssertionError("browser started")
+
+    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", unexpected_start)
+    assert cli.main(args) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+
+
+def test_cli_outputs_json_and_closes_session(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    class Session:
+        async def close(self) -> list[str]:
+            return []
+
+    async def fake_crawl(session: Any, options: Any) -> list[str]:
+        return [options.url]
+
+    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", Session)
+    monkeypatch.setattr("stealthweb.crawl.execute_crawl", fake_crawl)
+    assert cli.main(["crawl", "https://example.com", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"urls": ["https://example.com/"]}
+
+
+@pytest.mark.parametrize(
+    ("signum", "exit_code"),
+    [(signal.SIGINT, 130), (signal.SIGTERM, 143)]
+    + ([(signal.SIGHUP, 129)] if hasattr(signal, "SIGHUP") else []),
+)
+def test_signal_closes_shared_session(
+    monkeypatch: pytest.MonkeyPatch, signum: int, exit_code: int
+) -> None:
+    closed = []
+
+    class Session:
+        async def close(self) -> list[str]:
+            closed.append(True)
+            return []
+
+    async def interrupted_crawl(session: Any, options: Any) -> list[str]:
+        signal.raise_signal(signum)
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", Session)
+    monkeypatch.setattr("stealthweb.crawl.execute_crawl", interrupted_crawl)
+    assert cli.main(["crawl", "https://example.com"]) == exit_code
+    assert closed == [True]
+
+
+async def test_start_redirect_outside_scope_is_fatal(browser: Any, site: Site) -> None:
+    site.redirect("/", site.external + "/forbidden")
+    with pytest.raises(CrawlError, match="outside crawl range"):
+        await crawl(browser, site.internal)
+    assert all(path != "/forbidden" for _, path in site.requests)

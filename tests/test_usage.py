@@ -9,6 +9,7 @@ SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
 EXPECTED_FULL_USAGE = (
     'usage: stealthweb search "<query>" [--lang <code>] [--json]\n'
     "       stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]\n"
+    "       stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--json]\n"
     "       stealthweb display show\n"
     "       stealthweb display hide\n"
     "       stealthweb server start [--port <port>]\n"
@@ -20,9 +21,9 @@ EXPECTED_FULL_USAGE = (
 )
 
 
-def test_full_usage_matches_expected_ten_lines() -> None:
+def test_full_usage_matches_expected_eleven_lines() -> None:
     assert usage.FULL_USAGE == EXPECTED_FULL_USAGE
-    assert len(usage.FULL_USAGE.splitlines()) == 10
+    assert len(usage.FULL_USAGE.splitlines()) == 11
 
 
 def test_full_usage_matches_spec_markdown_block() -> None:
@@ -42,6 +43,13 @@ def test_search_usage_matches_spec() -> None:
 def test_fetch_usage_matches_spec() -> None:
     assert usage.FETCH_USAGE == (
         "usage: stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]"
+    )
+
+
+def test_crawl_usage_matches_spec() -> None:
+    assert usage.CRAWL_USAGE == (
+        "usage: stealthweb crawl <url> [--depth <n>] [--external-depth <n>] "
+        "[--internal-host-regex <pattern>] [--limit <n>] [--json]"
     )
 
 
@@ -71,6 +79,7 @@ def test_setup_usage_matches_spec() -> None:
     [
         usage.SEARCH_USAGE,
         usage.FETCH_USAGE,
+        usage.CRAWL_USAGE,
         usage.DISPLAY_USAGE,
         usage.SERVE_USAGE,
         usage.MCP_USAGE,

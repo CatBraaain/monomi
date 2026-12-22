@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, TextIO
 
 from stealthweb.args import (
     BrowseCommand,
+    CrawlCommand,
     DisplayCommand,
     FetchCommand,
     HelpCommand,
@@ -77,6 +78,8 @@ def _dispatch(command: ParsedCommand) -> int:
             return asyncio.run(_run_search(query, lang, json_output))
         case FetchCommand():
             return asyncio.run(_run_fetch(command))
+        case CrawlCommand():
+            return asyncio.run(_run_crawl(command))
         case McpCommand():
             from stealthweb.mcp_server import run_mcp_server
 
@@ -101,6 +104,39 @@ async def _run_search(query: str, lang: str | None, json_output: bool) -> int:
         _write_output(json.dumps(format_search_json(response), ensure_ascii=False))
     else:
         _write_output(format_search_markdown(response))
+    return _EXIT_OK
+
+
+async def _run_crawl(command: CrawlCommand) -> int:
+    from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
+    from stealthweb.crawl import CrawlError, execute_crawl, validate_options
+    from stealthweb.signals import SignalInterrupted, run_with_signal_handling
+
+    try:
+        options = validate_options(command)
+    except CrawlError as exc:
+        _write_error(sys.stderr, str(exc))
+        return _EXIT_FAILURE
+
+    session = SharedBrowserSession()
+
+    async def crawl_then_close() -> list[str]:
+        try:
+            return await execute_crawl(session, options)
+        finally:
+            await _close_session(session)
+
+    try:
+        urls = await run_with_signal_handling(crawl_then_close())
+    except SignalInterrupted as interrupted:
+        return interrupted.exit_code
+    except (CrawlError, BrowserLaunchError) as exc:
+        _write_error(sys.stderr, str(exc))
+        return _EXIT_FAILURE
+    if command.json_output:
+        _write_output(json.dumps({"urls": urls}, ensure_ascii=False))
+    else:
+        _write_output("\n".join(urls))
     return _EXIT_OK
 
 
