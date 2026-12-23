@@ -15,6 +15,7 @@ from stealthweb.args import (
     SearchCommand,
     ServeCommand,
     SetupCommand,
+    SkillCommand,
     UsageError,
     parse_args,
 )
@@ -66,6 +67,8 @@ def _dispatch(command: ParsedCommand) -> int:
             from stealthweb.browse import run_browse
 
             return run_browse(args)
+        case SkillCommand(directory=directory):
+            return _write_skill(directory)
         case SetupCommand():
             from stealthweb.setup import run_setup
 
@@ -84,6 +87,25 @@ def _dispatch(command: ParsedCommand) -> int:
             from stealthweb.mcp_server import run_mcp_server
 
             return asyncio.run(run_mcp_server())
+
+
+def _write_skill(directory: str) -> int:
+    from pathlib import Path
+
+    from stealthweb.browse_skill import SKILL_NAME, render_skill
+
+    files = render_skill("cli")
+    destination = Path(directory) / SKILL_NAME
+    destination.mkdir(parents=True)
+    for name, content in files.items():
+        path = destination / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("x", encoding="utf-8", newline="\n") as output:
+                output.write(content)
+        except OSError as exc:
+            raise OSError(f"cannot write {path}: {exc}") from exc
+    return _EXIT_OK
 
 
 async def _run_search(query: str, lang: str | None, json_output: bool) -> int:

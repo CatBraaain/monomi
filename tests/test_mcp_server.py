@@ -581,8 +581,11 @@ class _FakeStdout:
 
 
 class _McpTestClient:
-    def __init__(self, runtime: McpToolRuntime) -> None:
+    def __init__(
+        self, runtime: McpToolRuntime, *, request_meta: dict[str, Any] | None = None
+    ) -> None:
         self._runtime = runtime
+        self._request_meta = request_meta
         self.stdin = _FakeStdin()
         self.stdout = _FakeStdout()
         self.initialize_response: dict[str, Any] = {}
@@ -591,8 +594,9 @@ class _McpTestClient:
 
     async def __aenter__(self) -> Self:
         self._serve_task = asyncio.create_task(self._serve())
-        self.initialize_response = await self.request("initialize", INITIALIZE_PARAMS)
-        self.notify("notifications/initialized")
+        if self._request_meta is None:
+            self.initialize_response = await self.request("initialize", INITIALIZE_PARAMS)
+            self.notify("notifications/initialized")
         return self
 
     async def __aexit__(
@@ -622,6 +626,8 @@ class _McpTestClient:
         self._last_request_id += 1
         request_id = self._last_request_id
         message: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
+        if self._request_meta is not None:
+            params = {**(params or {}), "_meta": self._request_meta}
         if params is not None:
             message["params"] = params
         self.stdin.send(message)
@@ -684,6 +690,65 @@ async def test_initialize_reports_server_name_without_starting_browser(
     assert "tools" in result["capabilities"]
     assert fake_search.calls == []
     assert session.ensure_started_calls == 0
+
+
+SKILLS_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": INITIALIZE_PARAMS["clientInfo"],
+    "io.modelcontextprotocol/clientCapabilities": {
+        "extensions": {"io.modelcontextprotocol/skills": {}}
+    },
+}
+
+
+async def test_tool_listing_does_not_require_the_skill_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    render = Mock(side_effect=FileNotFoundError("SKILL.md"))
+    monkeypatch.setattr(mcp_server_module, "render_skill", render)
+    async with _McpTestClient(McpToolRuntime(), request_meta=SKILLS_META) as client:
+        _assert_success(await client.request("server/discover"))
+        _assert_success(await client.request("tools/list"))
+        render.assert_not_called()
+        _jsonrpc_error(await client.request("skills/list"))
+        _assert_success(await client.request("tools/list"))
+
+
+async def test_skills_extension_serves_the_browse_bundle_without_starting_browser() -> None:
+    session = _SpySession()
+    runtime = McpToolRuntime(session_factory=lambda: session)
+    async with _McpTestClient(runtime, request_meta=SKILLS_META) as client:
+        discovery = _assert_success(await client.request("server/discover"))
+        assert "resources" in discovery["capabilities"]
+        assert "io.modelcontextprotocol/skills" in discovery["capabilities"]["extensions"]
+
+        (skill,) = _assert_success(await client.request("skills/list"))["skills"]
+        assert skill["frontmatter"]["name"] == "stealthweb-browse"
+        assert skill["frontmatter"]["description"]
+        assert skill["uri"] == "skill://stealthweb-browse/SKILL.md"
+        details = _assert_success(await client.request("skills/get", {"uri": skill["uri"]}))
+        assert details["skill"] == skill
+
+        uris = {resource["uri"] for resource in skill["resources"]}
+        assert skill["uri"] in uris
+        assert len(uris) == 10
+        for uri in uris:
+            result = _assert_success(await client.request("resources/read", {"uri": uri}))
+            (content,) = result["contents"]
+            assert content["uri"] == uri
+            assert 'browse {"args":[' in content["text"]
+            assert "stealthweb browse " not in content["text"]
+    assert session.ensure_started_calls == 0
+
+
+@pytest.mark.parametrize("method", ["skills/get", "resources/read"])
+async def test_skill_requests_reject_unknown_and_local_uris(method: str, tmp_path: Path) -> None:
+    local = tmp_path / "SKILL.md"
+    local.write_text("private", encoding="utf-8")
+    async with _McpTestClient(McpToolRuntime(), request_meta=SKILLS_META) as client:
+        for uri in ("skill://unknown/SKILL.md", local.as_uri()):
+            error = _jsonrpc_error(await client.request(method, {"uri": uri}))
+            assert "private" not in str(error)
 
 
 async def test_tools_list_advertises_all_schemas_without_starting_browser(

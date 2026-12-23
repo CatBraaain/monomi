@@ -1,6 +1,6 @@
 # stealthweb CLI spec
 
-コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `crawl` / `display` / `server` / `browse` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、リンク先 URL の収集、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、MCP クライアントからの検索・取得・ブラウザ操作、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `crawl` / `display` / `server` / `browse` / `skill` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、リンク先 URL の収集、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、CLI と MCP でのブラウザ操作スキルの配布、MCP クライアントからの検索・取得・ブラウザ操作、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
 
 この仕様書は観測できる振る舞いと、本文で指定した実現方法を定める。それ以外の実現方法は実装に委ねる。
 
@@ -16,6 +16,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
        stealthweb server stop [--port <port>]
        stealthweb server restart [--port <port>]
        stealthweb browse [<args>...]
+       stealthweb skill <dir>
        stealthweb mcp
        stealthweb setup
 ```
@@ -36,6 +37,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 | Linux の共有ライブラリ | 不足の検出には、Camoucat 本体の導入先の `camoucat-bin` と `libxul.so` を `ldd` に渡し、`not found` になる共有ライブラリを不足とする。導入には Python パッケージ `playwright==1.62.0` の `install-deps firefox`（同パッケージが Firefox のために導入する package の一覧）を使う。package 名の対応表は持たない |
 | Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
 | Playwright | `server`、`search`、`fetch`、`crawl`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`server` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
+| ブラウザ操作スキル | `browse` と同じ Playwright パッケージに同梱された `playwright-cli` スキルを配布時に変換する。MCP では公式の Skills over MCP 拡張（`io.modelcontextprotocol/skills`）を使う |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
 | SERP parser | 全 engine で独自実装の内蔵 parser を使う |
 | サイト別の取得 | 「サイト別の取得方法」の表に挙げた API とライブラリを使う。動画は YouTube、SNS は X のみを対象とする |
@@ -642,9 +644,36 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 
 server の自動起動や稼働確認で `server start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthweb browse` は `search`・`fetch`・`crawl` の枠を使わない。
 
+## ブラウザ操作スキル `stealthweb-browse`
+
+CLI と MCP のどちらでも、ブラウザを起動せずに `SKILL.md` と `references/` の参照資料を取得できる。スキル名は `stealthweb-browse` とし、本文から参照資料をたどれるように相対パスを保つ。
+
+### 操作例の変換
+
+本文と参照資料の `playwright-cli` の操作例を、コマンドの種類によらず次の形式で提供する。引数の順序と値を保つ。コマンド名ではない `.playwright-cli/` などのパスは変更しない。
+
+| 取得元 | 形式 | `playwright-cli fill e5 "search query"` の変換例 |
+| --- | --- | --- |
+| CLI | コマンド名を `stealthweb browse` に置き換える。シェルによる出力の加工や保存はそのまま使える | `stealthweb browse fill e5 "search query"` |
+| MCP | `browse` ツール名と、その入力を JSON で示す。空白や改行を含む引用符付きの引数も、引用符を解釈した後の値を 1 要素とする | `browse` に `{"args":["fill","e5","search query"]}` を渡す |
+
+MCP では、パイプやリダイレクトなどシェルが処理する部分は `args` に含めず、呼び出し側が `stdout` をどう扱うかを示す。引用符内の `|` や `>` は引数の一部として保つ。
+
+両方のスキルで、`open` が常駐ブラウザに接続することと、同じページで操作を続けるには同じセッション名を使うことを説明する。別のブラウザを起動する前提の `open` の例と、外部の `playwright-cli` の導入手順は載せない。
+
+### `stealthweb skill <dir>`
+
+`<dir>` はスキルの配置先となる親ディレクトリ。存在しなければ作成する。
+
+| 条件 | 結果 |
+| --- | --- |
+| 生成成功 | `<dir>/stealthweb-browse/` に CLI 版の一式を UTF-8 で出力する。stdout には何も出さない |
+| `<dir>/stealthweb-browse` がすでに存在する | 既存のファイルやディレクトリを変更せずに失敗する |
+| 原本の読み取り、変換、出力に失敗する | 対象と原因を示し、「出力先と終了コード」の失敗時の扱いに従う |
+
 ## `stealthweb mcp`
 
-MCP クライアントから `search`、`fetch`、`browse` を使うための MCP サーバーを、stdio transport で foreground で動かす。`browse` はコード実行、ホストのファイル操作、インストール、他のセッションの終了も可能なため、CLI と同じ権限を委ねられるクライアントだけに接続する。
+MCP クライアントから `search`、`fetch`、`browse` を使い、ブラウザ操作スキルを取得するための MCP サーバーを、stdio transport で foreground で動かす。`browse` はコード実行、ホストのファイル操作、インストール、他のセッションの終了も可能なため、CLI と同じ権限を委ねられるクライアントだけに接続する。
 
 ### セッション
 
@@ -652,6 +681,17 @@ MCP クライアントから `search`、`fetch`、`browse` を使うための MC
 - サーバー識別名は `stealthweb` とし、`tools/list` で `search`、`fetch`、`browse` を返す。`browse` の説明には CLI と同じ権限が必要なことを含める。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
 - stdin の EOF を受けたら、受付を終え、枠の空き待ちと処理中の呼び出しをすべて中止し、終了コード 0 で終了する。SIGINT / SIGTERM / SIGHUP を受けたときは同じく中止し、「出力先と終了コード」の終了コードで終了する
 - ツール呼び出し単位のエラーで MCP セッションは閉じない
+
+### Skills over MCP
+
+`server/discover` で `resources` と `io.modelcontextprotocol/skills` 拡張を宣言する。スキルの取得にはツール呼び出しを使わない。
+
+| リクエスト | 結果 |
+| --- | --- |
+| `skills/list` | `stealthweb-browse` の名前、説明、`SKILL.md` の URI、参照資料を含むファイル情報を返す |
+| `skills/get` に `SKILL.md` の URI を指定 | 一覧と同じスキル情報を返す |
+| `resources/read` にスキル内のファイルの URI を指定 | 「操作例の変換」に従った MCP 版の該当ファイルを返す |
+| `skills/get` または `resources/read` に未知の URI を指定 | MCP エラーを返す。ホスト上の任意のファイルは読み出せない |
 
 ### ブラウザの運用
 

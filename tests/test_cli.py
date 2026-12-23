@@ -6,6 +6,7 @@ import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from io import BytesIO, StringIO, TextIOWrapper
+from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock
 
@@ -166,7 +167,7 @@ import sys
 from stealthweb.cli import main
 
 exit_code = main(["--help"])
-for name in ("browse", "browser", "display", "fetch", "mcp_server", "search", "serve", "setup", "x11vnc"):
+for name in ("browse", "browse_skill", "browser", "display", "fetch", "mcp_server", "search", "serve", "setup", "x11vnc"):
     if f"stealthweb.{name}" in sys.modules:
         sys.exit(f"Unexpected import: stealthweb.{name}")
 sys.exit(exit_code)
@@ -574,6 +575,59 @@ def test_server_delegates_to_dispatch_serve(monkeypatch: pytest.MonkeyPatch, act
     assert cli.main(["server", action, "--port", "9380"]) == 7
     assert calls[0].action == action
     assert calls[0].port == 9380
+
+
+def test_skill_writes_the_cli_bundle_without_output(tmp_path: Path) -> None:
+    parent = tmp_path / "new" / "my skills"
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["skill", str(parent)])
+
+    assert exit_code == 0
+    assert stdout.getvalue() == stderr.getvalue() == ""
+    skill = parent / "stealthweb-browse"
+    assert "stealthweb browse open" in (skill / "SKILL.md").read_text(encoding="utf-8")
+    references = list((skill / "references").glob("*.md"))
+    assert len(references) == 9
+    for path in references:
+        assert "stealthweb browse " in path.read_text(encoding="utf-8"), path
+
+
+@pytest.mark.parametrize("existing", ["file", "directory"])
+def test_skill_does_not_overwrite_an_existing_destination(tmp_path: Path, existing: str) -> None:
+    destination = tmp_path / "stealthweb-browse"
+    if existing == "directory":
+        destination.mkdir()
+        original = destination / "SKILL.md"
+    else:
+        original = destination
+    original.write_text("original", encoding="utf-8")
+
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["skill", str(tmp_path)])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert len(stderr.getvalue().splitlines()) == 1
+    assert "stealthweb-browse" in stderr.getvalue()
+    assert original.read_text(encoding="utf-8") == "original"
+    if existing == "directory":
+        assert list(destination.iterdir()) == [original]
+
+
+def test_skill_reports_source_error_before_creating_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_render(target: str) -> None:
+        raise ValueError("SKILL.md:\ninvalid frontmatter")
+
+    monkeypatch.setattr("stealthweb.browse_skill.render_skill", fail_render)
+    with _captured_output() as (stdout, stderr):
+        exit_code = cli.main(["skill", str(tmp_path)])
+
+    assert exit_code == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == "error: SKILL.md: invalid frontmatter\n"
+    assert not list(tmp_path.iterdir())
 
 
 def test_mcp_delegates_to_run_mcp_server(monkeypatch: pytest.MonkeyPatch) -> None:

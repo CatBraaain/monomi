@@ -16,6 +16,7 @@ _SERVE_LINES = (
     "stealthweb server restart [--port <port>]",
 )
 _BROWSE_LINES = ("stealthweb browse [<args>...]",)
+_SKILL_LINES = ("stealthweb skill <dir>",)
 _MCP_LINES = ("stealthweb mcp",)
 _SETUP_LINES = ("stealthweb setup",)
 
@@ -34,6 +35,7 @@ FETCH_USAGE = _format_usage(_FETCH_LINES)
 CRAWL_USAGE = _format_usage(_CRAWL_LINES)
 DISPLAY_USAGE = _format_usage(_DISPLAY_LINES)
 SERVE_USAGE = _format_usage(_SERVE_LINES)
+SKILL_USAGE = _format_usage(_SKILL_LINES)
 MCP_USAGE = _format_usage(_MCP_LINES)
 SETUP_USAGE = _format_usage(_SETUP_LINES)
 FULL_USAGE = _format_usage(
@@ -44,6 +46,7 @@ FULL_USAGE = _format_usage(
         *_DISPLAY_LINES,
         *_SERVE_LINES,
         *_BROWSE_LINES,
+        *_SKILL_LINES,
         *_MCP_LINES,
         *_SETUP_LINES,
     )

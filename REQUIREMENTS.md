@@ -42,6 +42,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - 自動操作を一時中断し、`stealthweb display show` でサーバーのブラウザ画面を共有して利用者が手動操作できる。`stealthweb display hide` で共有を終了した後、エージェントは手動操作の結果を保った同じセッションで自動操作を再開できる
 - コーディングエージェントが MCP クライアントから、検索結果とページ本文を取得できる
 - コーディングエージェントが `stealthweb mcp` の `browse` で内蔵 Playwright CLI の全機能を使える。CLI と同じ出力とセッション管理を利用して画面を確認し、別の呼び出しで入力内容や操作結果を保った同じページを操作できる
+- コーディングエージェントが CLI と MCP のそれぞれから、`browse` の操作手順をまとめたスキルを取得できる。本文と参照資料の操作例は、取得元に応じて `stealthweb browse` のコマンドまたは MCP の `browse` ツールの呼び出し例としてそのまま使える
 
 ## 制約
 
@@ -49,6 +50,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 - Python で実装し、`uv` で管理されるパッケージとして配布する。Python 3.12 から 3.14 で動き、`uvx stealthweb` で実行できる。Go の runtime や、利用者によるサーバーの事前起動を必要としない
 - Camoucat は公式 launcher（Python パッケージ `camoucat`）を使う。ブラウザ本体は配布物に同梱せず、実行時に公式 launcher が利用者の環境へ導入する
 - Playwright サーバー、`search`、`fetch`、`stealthweb browse` は同じ Python 版 Playwright を使い、ブラウザ操作用の CLI はそのパッケージの内蔵 CLI を使う。Node.js、npm、外部の `playwright-cli` の別途導入を必要としない
+- `browse` のスキルは、実行環境の Playwright に同梱された `playwright-cli` スキルを配布時に変換し、内蔵 CLI と同じバージョンの操作手順を提供する
 - 常駐ブラウザは Playwright サーバーが所有し、`search`、`fetch` やブラウザ操作用の CLI が終了しても維持する。`search` と `fetch` のブラウザコンテキストはリクエストごとに分離する
 - 常駐ブラウザを使う `search` と `fetch` は、全エージェント合わせて最大4件を同時に処理し、超過分は空きを待つ。API だけで完結する取得はこの制限を受けない
 - 常駐ブラウザの停止・再起動は、実行中の検索・取得がブラウザを使い終わるまで待つ

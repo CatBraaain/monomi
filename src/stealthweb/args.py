@@ -65,6 +65,12 @@ class BrowseCommand:
 
 
 @dataclass(frozen=True)
+class SkillCommand:
+    directory: str
+    kind: Literal["skill"] = "skill"
+
+
+@dataclass(frozen=True)
 class McpCommand:
     kind: Literal["mcp"] = "mcp"
 
@@ -82,6 +88,7 @@ ParsedCommand = (
     | DisplayCommand
     | ServeCommand
     | BrowseCommand
+    | SkillCommand
     | McpCommand
     | SetupCommand
 )
@@ -112,6 +119,10 @@ def parse_args(argv: Sequence[str]) -> ParsedCommand:
             return _parse_serve(rest)
         case "browse":
             return BrowseCommand(tuple(rest))
+        case "skill":
+            if len(rest) != 1 or not rest[0] or rest[0].startswith(_FLAG_PREFIX):
+                raise UsageError(usage.SKILL_USAGE)
+            return SkillCommand(rest[0])
         case "mcp":
             return _parse_mcp(rest)
         case "setup":

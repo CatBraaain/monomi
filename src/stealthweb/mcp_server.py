@@ -15,12 +15,16 @@ from typing import Any, Protocol, Self, TextIO
 
 import anyio
 from mcp import types
+from mcp.extensions.skills.catalog import SkillCatalog
+from mcp.extensions.skills.server import Skills
+from mcp.server import apply_extensions
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 
+from stealthweb.browse_skill import SKILL_NAME, render_skill
 from stealthweb.browser.session import (
     BrowserLaunchError,
     SharedBrowserSession,
@@ -257,7 +261,18 @@ def create_mcp_server(runtime: McpToolRuntime) -> Server:
     ) -> types.CallToolResult:
         return await runtime.handle_call_tool(params.name, params.arguments)
 
-    return Server(MCP_SERVER_NAME, on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    catalog: SkillCatalog | None = None
+
+    async def get_catalog(ctx: ServerRequestContext[Any]) -> SkillCatalog:
+        nonlocal catalog
+        if catalog is None:
+            files = render_skill("mcp")
+            catalog = SkillCatalog({f"{SKILL_NAME}/{name}": body for name, body in files.items()})
+        return catalog
+
+    server = Server(MCP_SERVER_NAME, on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    apply_extensions(server, [Skills(get_catalog=get_catalog)])
+    return server
 
 
 class McpToolRuntime:
