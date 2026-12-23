@@ -424,6 +424,8 @@ async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: S
         ["crawl", "http://example.com", "--depth", "-1"],
         ["crawl", "http://example.com", "--limit", "0"],
         ["crawl", "http://example.com", "--internal-host-regex", "["],
+        ["crawl", "http://example.com", "--internal-host-regex", "a{4294967296}"],
+        ["crawl", "http://example.com", "--internal-host-regex", "(" * 500],
     ],
 )
 def test_invalid_input_fails_before_session_start(
@@ -437,6 +439,8 @@ def test_invalid_input_fails_before_session_start(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert len(captured.err.splitlines()) == 1
+    if "--internal-host-regex" in args:
+        assert "Invalid internal host regex" in captured.err
 
 
 def test_cli_outputs_json_and_closes_session(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:

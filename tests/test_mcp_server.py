@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -22,13 +23,16 @@ from mcp import types
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import StorageStateCookie
 
+from stealthweb import crawl as crawl_module
 from stealthweb import mcp_server as mcp_server_module
 from stealthweb import search as search_module
 from stealthweb import serve
 from stealthweb import signals as signals_module
+from stealthweb.args import CrawlCommand
 from stealthweb.browser import session as session_module
 from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
 from stealthweb.browser.xvfb import is_pid_alive
+from stealthweb.crawl import CrawlOptions, CrawlProgress
 from stealthweb.engines import SearchResult
 from stealthweb.fetch import BackendHandler, BackendName
 from stealthweb.fetch import runner as runner_module
@@ -228,6 +232,33 @@ SEARCH_CAPTCHA_HTML = '<html><body><form id="challenge-form"></form></body></htm
 EMPTY_HTML = "<html><head></head><body></body></html>"
 CLOUDFLARE_HTML = '<html><body><div id="challenge-running"></div></body></html>'
 ARTICLE_URL = "https://example.test/article"
+CRAWL_URL = "https://example.test/"
+CRAWL_LINKS = ["https://example.test/a", "https://example.test/b"]
+HARD_TIMEOUT_SEC = 0.5
+
+EXPECTED_CRAWL_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "url": {"type": "string"},
+        "depth": {"type": "integer", "minimum": 0},
+        "externalDepth": {"type": "integer", "minimum": 0},
+        "internalHostRegex": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 1},
+        "timeout": {"type": "integer", "minimum": 1},
+    },
+    "required": ["url"],
+    "additionalProperties": False,
+}
+
+EXPECTED_CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "urls": {"type": "array", "items": {"type": "string"}},
+        "timedOut": {"type": "boolean"},
+    },
+    "required": ["urls"],
+    "additionalProperties": False,
+}
 
 
 class _SpySession(SharedBrowserSession):
@@ -254,6 +285,20 @@ class _FakeClock:
 
     def jump_past_deadline(self) -> None:
         self.now += CLOCK_JUMP_SEC
+
+
+class _LinksAdvancingClock(list[str]):
+    def __init__(self, links: list[str], clock: _FakeClock, *, after: int, by: float) -> None:
+        super().__init__(links)
+        self._clock = clock
+        self._after = after
+        self._by = by
+
+    def __iter__(self) -> Iterator[str]:
+        for index, link in enumerate(super().__iter__()):
+            yield link
+            if index + 1 == self._after:
+                self._clock.now += self._by
 
 
 class _FakePage:
@@ -347,11 +392,137 @@ class _FakeBrowser:
     async def close(self) -> None:
         self.closed.set()
 
-    async def new_context(self) -> _FakeContext:
+    async def new_context(self, **kwargs: Any) -> _FakeContext:
         page = self._pages.pop(0) if self._pages else _FakePage()
         context = _FakeContext(page)
         self.contexts.append(context)
         return context
+
+
+class _FakeCrawlPage:
+    def __init__(
+        self,
+        *,
+        links: list[str] | None = None,
+        late_links: list[str] | None = None,
+        on_goto: Callable[[], None] | None = None,
+        on_evaluate: Callable[[str], None] | None = None,
+        goto_status: int = 200,
+        resume: asyncio.Event | None = None,
+    ) -> None:
+        self.links = list(links or [])
+        self.late_links = list(late_links or [])
+        self.on_goto = on_goto
+        self.on_evaluate = on_evaluate
+        self.goto_status = goto_status
+        self.resume = resume
+        self.goto_entered = asyncio.Event()
+        self.context: _FakeCrawlContext | None = None
+        self.scrolled = False
+
+    async def goto(self, url: str, **kwargs: Any) -> _FakeResponse:
+        self.goto_entered.set()
+        if self.on_goto is not None:
+            self.on_goto()
+        if self.resume is not None:
+            await self.resume.wait()
+        response = _FakeResponse()
+        response.status = self.goto_status
+        return response
+
+    async def wait_for_load_state(self, state: str, timeout: int | None = None) -> None:
+        pass
+
+    async def content(self) -> str:
+        return EMPTY_HTML
+
+    async def evaluate(self, expression: str, arg: Any = None) -> Any:
+        if self.on_evaluate is not None:
+            self.on_evaluate(expression)
+        if "new URL(url).href" in expression:
+            return arg
+        if "scrollBy" in expression:
+            self.scrolled = True
+            return None
+        if "querySelectorAll('a[href]')" in expression:
+            return (self.links + self.late_links) if self.scrolled else self.links
+        if expression.startswith("() => [document.documentElement.scrollHeight"):
+            return [2000, True]
+        return 2000
+
+    async def close(self) -> None:
+        pass
+
+
+class _FakeCrawlContext:
+    def __init__(
+        self, pages: list[_FakeCrawlPage], *, route_resume: asyncio.Event | None = None
+    ) -> None:
+        self._pages = pages
+        self._next_index = 0
+        self.route_resume = route_resume
+        self.route_entered = asyncio.Event()
+        self.closed = asyncio.Event()
+        for page in pages:
+            page.context = self
+
+    async def add_init_script(self, script: str) -> None:
+        pass
+
+    async def route(self, pattern: str, handler: Any) -> None:
+        self.route_entered.set()
+        if self.route_resume is not None:
+            await self.route_resume.wait()
+
+    async def new_page(self) -> _FakeCrawlPage:
+        page = self._pages[min(self._next_index, len(self._pages) - 1)]
+        self._next_index += 1
+        return page
+
+    async def close(self) -> None:
+        self.closed.set()
+
+
+class _FakeCrawlBrowser:
+    def __init__(self, context: _FakeCrawlContext) -> None:
+        self.context = context
+        self.new_context_calls = 0
+
+    async def new_context(self, **kwargs: Any) -> _FakeCrawlContext:
+        self.new_context_calls += 1
+        return self.context
+
+
+class _FakeCrawlSession(SharedBrowserSession):
+    def __init__(
+        self,
+        *pages: _FakeCrawlPage,
+        on_ensure_started: Callable[[], None] | None = None,
+        route_resume: asyncio.Event | None = None,
+    ) -> None:
+        super().__init__()
+        self._browser = _FakeCrawlBrowser(_FakeCrawlContext(list(pages), route_resume=route_resume))
+        self._on_ensure_started = on_ensure_started
+        self.ensure_started_calls = 0
+        self.close_calls = 0
+
+    @property
+    def browser(self) -> Any:
+        return self._browser
+
+    async def ensure_started(self) -> None:
+        self.ensure_started_calls += 1
+        if self._on_ensure_started is not None:
+            self._on_ensure_started()
+
+    async def close(self) -> list[str]:
+        self.close_calls += 1
+        return []
+
+
+@pytest.fixture
+def no_scroll_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(crawl_module, "SCROLL_STEP_WAIT_SEC", 0)
 
 
 @pytest.fixture
@@ -762,12 +933,14 @@ async def test_tools_list_advertises_all_schemas_without_starting_browser(
         response = await client.request("tools/list")
 
     result = _assert_success(response)
-    assert [tool["name"] for tool in result["tools"]] == ["search", "fetch", "browse"]
-    search_tool, fetch_tool, browse_tool = result["tools"]
+    assert [tool["name"] for tool in result["tools"]] == ["search", "fetch", "crawl", "browse"]
+    search_tool, fetch_tool, crawl_tool, browse_tool = result["tools"]
     assert search_tool["inputSchema"] == EXPECTED_SEARCH_INPUT_SCHEMA
     assert search_tool["outputSchema"] == EXPECTED_SEARCH_OUTPUT_SCHEMA
     assert fetch_tool["inputSchema"] == EXPECTED_FETCH_INPUT_SCHEMA
     assert fetch_tool["outputSchema"] == EXPECTED_FETCH_OUTPUT_SCHEMA
+    assert crawl_tool["inputSchema"] == EXPECTED_CRAWL_INPUT_SCHEMA
+    assert crawl_tool["outputSchema"] == EXPECTED_CRAWL_OUTPUT_SCHEMA
     description = browse_tool["description"]
     assert "same permissions as the CLI" in description
     assert "-s=name" in description
@@ -1120,6 +1293,371 @@ async def test_fetch_omits_title_when_the_page_has_none(monkeypatch: pytest.Monk
     result = _assert_success(response)
     assert result["structuredContent"] == format_fetch_json(untitled)
     assert "title" not in result["structuredContent"]
+
+
+def _capture_crawl_options(monkeypatch: pytest.MonkeyPatch) -> list[CrawlOptions]:
+    captured: list[CrawlOptions] = []
+
+    async def fake_execute_crawl(
+        _session: SharedBrowserSession,
+        options: CrawlOptions,
+        *,
+        deadline: float | None = None,
+        progress: CrawlProgress | None = None,
+    ) -> list[str]:
+        captured.append(options)
+        return [options.url]
+
+    monkeypatch.setattr(mcp_server_module, "execute_crawl", fake_execute_crawl)
+    return captured
+
+
+async def test_crawl_returns_cli_json_as_structured_content_and_cli_url_list_as_content(
+    no_scroll_wait: None,
+) -> None:
+    session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS))
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": f"  {CRAWL_URL}  ", "depth": 0})
+
+    urls = [CRAWL_URL, *CRAWL_LINKS]
+    result = _assert_success(response)
+    assert result["structuredContent"] == {"urls": urls}
+    assert _single_text_block(result) == "\n".join(urls)
+    assert session.ensure_started_calls == 1
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_options"),
+    [
+        pytest.param(
+            {},
+            CrawlOptions(url=CRAWL_URL, depth=2, external_depth=None, host_pattern=None, limit=100),
+            id="cli-defaults",
+        ),
+        pytest.param(
+            {"depth": 1, "externalDepth": 0, "limit": 5, "internalHostRegex": "local"},
+            CrawlOptions(
+                url=CRAWL_URL,
+                depth=1,
+                external_depth=0,
+                host_pattern=re.compile("local"),
+                limit=5,
+            ),
+            id="all-arguments",
+        ),
+    ],
+)
+async def test_crawl_maps_arguments_to_the_cli_options(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any], expected_options: CrawlOptions
+) -> None:
+    captured = _capture_crawl_options(monkeypatch)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=_SpySession)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, **arguments})
+
+    assert _assert_success(response)["structuredContent"] == {"urls": [CRAWL_URL]}
+    assert captured == [expected_options]
+
+
+async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _capture_crawl_options(monkeypatch)
+    huge = 10**400
+
+    async with _McpTestClient(McpToolRuntime(session_factory=_SpySession)) as client:
+        response = await client.call_tool(
+            "crawl",
+            {
+                "url": CRAWL_URL,
+                "depth": huge,
+                "externalDepth": huge,
+                "limit": huge,
+                "timeout": huge,
+            },
+        )
+
+    assert _assert_success(response)["structuredContent"] == {"urls": [CRAWL_URL]}
+    (options,) = captured
+    assert (options.depth, options.external_depth, options.limit) == (huge, huge, huge)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "mentioned_argument"),
+    [
+        pytest.param({}, "url", id="url-missing"),
+        pytest.param({"url": 7}, "url", id="url-not-string"),
+        pytest.param({"url": "ftp://example.test/"}, "url", id="scheme-not-http"),
+        pytest.param({"url": "/relative"}, "url", id="relative-url"),
+        pytest.param({"url": CRAWL_URL, "depth": -1}, "depth", id="depth-negative"),
+        pytest.param({"url": CRAWL_URL, "depth": 1.5}, "depth", id="depth-float"),
+        pytest.param({"url": CRAWL_URL, "depth": "1"}, "depth", id="depth-string"),
+        pytest.param({"url": CRAWL_URL, "depth": True}, "depth", id="depth-bool"),
+        pytest.param({"url": CRAWL_URL, "depth": None}, "depth", id="depth-null"),
+        pytest.param(
+            {"url": CRAWL_URL, "externalDepth": -1}, "externalDepth", id="external-depth-negative"
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "externalDepth": True}, "externalDepth", id="external-depth-bool"
+        ),
+        pytest.param({"url": CRAWL_URL, "limit": 0}, "limit", id="limit-zero"),
+        pytest.param({"url": CRAWL_URL, "limit": False}, "limit", id="limit-bool"),
+        pytest.param({"url": CRAWL_URL, "timeout": 0}, "timeout", id="timeout-zero"),
+        pytest.param({"url": CRAWL_URL, "timeout": -5}, "timeout", id="timeout-negative"),
+        pytest.param({"url": CRAWL_URL, "timeout": 2.5}, "timeout", id="timeout-float"),
+        pytest.param({"url": CRAWL_URL, "timeout": "5"}, "timeout", id="timeout-string"),
+        pytest.param({"url": CRAWL_URL, "timeout": True}, "timeout", id="timeout-bool"),
+        pytest.param({"url": CRAWL_URL, "timeout": None}, "timeout", id="timeout-null"),
+        pytest.param(
+            {"url": CRAWL_URL, "internalHostRegex": "["}, "internalHostRegex", id="regex-invalid"
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "internalHostRegex": "a{4294967296}"},
+            "internalHostRegex",
+            id="regex-repeat-overflow",
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "internalHostRegex": "(" * 500},
+            "internalHostRegex",
+            id="regex-recursion-overflow",
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "internalHostRegex": 3}, "internalHostRegex", id="regex-not-string"
+        ),
+        pytest.param({"url": CRAWL_URL, "json": True}, "json", id="unknown-property"),
+    ],
+)
+async def test_invalid_crawl_arguments_return_tool_error_without_starting_browser(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any], mentioned_argument: str
+) -> None:
+    session = _SpySession()
+    _capture_crawl_options(monkeypatch)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", arguments)
+
+    assert mentioned_argument in _tool_error_text(response)
+    assert session.ensure_started_calls == 0
+
+
+async def test_crawl_start_failure_returns_the_cli_error_without_a_result(
+    no_scroll_wait: None,
+) -> None:
+    session = _FakeCrawlSession(_FakeCrawlPage(goto_status=404))
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL})
+
+    assert _tool_error_text(response) == f"Crawl failed: {CRAWL_URL}: {CRAWL_URL}: http 404"
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+
+
+async def test_crawl_timeout_before_the_crawl_starts_acquires_no_browser_slot(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    clock = _install_fake_clock(monkeypatch)
+    validate_options = mcp_server_module.validate_options
+
+    def slow_validate_options(command: CrawlCommand) -> CrawlOptions:
+        clock.jump_past_deadline()
+        return validate_options(command)
+
+    monkeypatch.setattr(mcp_server_module, "validate_options", slow_validate_options)
+    session = _FakeCrawlSession(_FakeCrawlPage())
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": 1})
+
+    result = _assert_success(response)
+    assert result["structuredContent"] == {"urls": [], "timedOut": True}
+    assert _single_text_block(result) == ""
+    assert session.ensure_started_calls == 0
+    assert session.close_calls == 1
+
+
+async def test_crawl_timeout_before_the_start_url_is_resolved_returns_no_urls(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    clock = _install_fake_clock(monkeypatch)
+    session = _FakeCrawlSession(_FakeCrawlPage(), on_ensure_started=clock.jump_past_deadline)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": 1})
+
+    result = _assert_success(response)
+    assert result["structuredContent"] == {"urls": [], "timedOut": True}
+    assert session.ensure_started_calls == 1
+    assert session.browser.new_context_calls == 0
+    assert session.close_calls == 1
+
+
+async def test_crawl_timeout_mid_page_returns_the_links_collected_so_far(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    clock = _install_fake_clock(monkeypatch)
+
+    def jump_after_initial_collection(expression: str) -> None:
+        if expression == "document.documentElement.scrollHeight":
+            clock.jump_past_deadline()
+
+    page = _FakeCrawlPage(
+        links=CRAWL_LINKS[:1],
+        late_links=CRAWL_LINKS[1:],
+        on_evaluate=jump_after_initial_collection,
+    )
+    session = _FakeCrawlSession(page)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": 1})
+
+    urls = [CRAWL_URL, CRAWL_LINKS[0]]
+    result = _assert_success(response)
+    assert result["structuredContent"] == {"urls": urls, "timedOut": True}
+    assert _single_text_block(result) == "\n".join(urls)
+    assert page.scrolled is False
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("timeout_sec", "expected_content"),
+    [
+        pytest.param(
+            1,
+            {"urls": [CRAWL_URL, *CRAWL_LINKS], "timedOut": True},
+            id="timeout-shorter-than-elapsed-time",
+        ),
+        pytest.param(
+            3,
+            {"urls": [CRAWL_URL, *CRAWL_LINKS, "https://example.test/c", "https://example.test/d"]},
+            id="timeout-longer-than-elapsed-time",
+        ),
+    ],
+)
+async def test_crawl_collects_no_links_after_the_timeout_given_in_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+    no_scroll_wait: None,
+    timeout_sec: int,
+    expected_content: dict[str, Any],
+) -> None:
+    clock = _install_fake_clock(monkeypatch)
+    page = _FakeCrawlPage()
+    page.links = _LinksAdvancingClock(
+        [*CRAWL_LINKS, "https://example.test/c", "https://example.test/d"], clock, after=2, by=2.0
+    )
+    session = _FakeCrawlSession(page)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": timeout_sec})
+
+    result = _assert_success(response)
+    assert result["structuredContent"] == expected_content
+    assert _single_text_block(result) == "\n".join(expected_content["urls"])
+    assert clock.now - 1_000.0 == 2.0
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+
+
+async def test_crawl_timeout_between_pages_keeps_the_next_page_unvisited(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    clock = _install_fake_clock(monkeypatch)
+    height_reads = 0
+
+    def jump_after_the_first_page(expression: str) -> None:
+        nonlocal height_reads
+        if expression.startswith("() => [document.documentElement.scrollHeight"):
+            height_reads += 1
+            if height_reads == 2:
+                clock.jump_past_deadline()
+
+    second = _FakeCrawlPage(links=["https://example.test/second"])
+    session = _FakeCrawlSession(
+        _FakeCrawlPage(links=CRAWL_LINKS, on_evaluate=jump_after_the_first_page), second
+    )
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": 1})
+
+    result = _assert_success(response)
+    assert result["structuredContent"] == {"urls": [CRAWL_URL, *CRAWL_LINKS], "timedOut": True}
+    assert second.goto_entered.is_set() is False
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+
+
+async def test_crawl_timeout_while_registering_routes_keeps_the_resolved_start_url(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    monkeypatch.setattr(mcp_server_module, "MCP_CRAWL_TIMEOUT_SEC", HARD_TIMEOUT_SEC)
+    page = _FakeCrawlPage(links=CRAWL_LINKS)
+    session = _FakeCrawlSession(page, route_resume=asyncio.Event())
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL})
+
+    result = _assert_success(response)
+    assert session.browser.context.route_entered.is_set()
+    assert result["structuredContent"] == {"urls": [CRAWL_URL], "timedOut": True}
+    assert _single_text_block(result) == CRAWL_URL
+    assert page.goto_entered.is_set() is False
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+
+
+async def test_crawl_default_timeout_covers_the_whole_call_and_returns_partial_urls(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    assert mcp_server_module.MCP_CRAWL_TIMEOUT_SEC == 3600.0
+    monkeypatch.setattr(mcp_server_module, "MCP_CRAWL_TIMEOUT_SEC", HARD_TIMEOUT_SEC)
+    second = _FakeCrawlPage(resume=asyncio.Event())
+    session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS), second)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL})
+
+    result = _assert_success(response)
+    assert result["structuredContent"] == {"urls": [CRAWL_URL, *CRAWL_LINKS], "timedOut": True}
+    assert second.goto_entered.is_set()
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+
+
+async def test_crawl_timeout_while_waiting_for_a_slot_returns_no_urls_without_connecting(
+    monkeypatch: pytest.MonkeyPatch, three_cli_slots: None, connect: AsyncMock
+) -> None:
+    monkeypatch.setattr(mcp_server_module, "MCP_CRAWL_TIMEOUT_SEC", HARD_TIMEOUT_SEC)
+    async with serve.browser_slot(), _McpTestClient(McpToolRuntime()) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL})
+
+    assert _assert_success(response)["structuredContent"] == {"urls": [], "timedOut": True}
+    connect.assert_not_awaited()
+
+
+async def test_cancelled_crawl_closes_its_context_and_returns_no_result(
+    no_scroll_wait: None,
+) -> None:
+    second = _FakeCrawlPage(resume=asyncio.Event())
+    session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS), second)
+    after = _FakeCrawlSession(_FakeCrawlPage())
+    sessions = iter((session, after))
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: next(sessions))) as client:
+        cancelled_id = client.send_tool_call("crawl", {"url": CRAWL_URL})
+        await asyncio.wait_for(second.goto_entered.wait(), RESPONSE_TIMEOUT_SEC)
+        client.notify("notifications/cancelled", {"requestId": cancelled_id, "reason": "user"})
+        await client.stdout.assert_no_response(cancelled_id)
+        ok_response = await client.call_tool("crawl", {"url": CRAWL_URL})
+
+    assert client.stdout.find_response(cancelled_id) is None
+    assert session.browser.context.closed.is_set()
+    assert session.close_calls == 1
+    assert _assert_success(ok_response)["structuredContent"] == {"urls": [CRAWL_URL]}
+    assert after.browser.context.closed.is_set()
+    assert after.close_calls == 1
 
 
 async def test_unknown_tool_returns_jsonrpc_error_without_starting_browser(

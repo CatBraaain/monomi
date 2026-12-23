@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -15,6 +15,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from stealthweb.browser.session import close_context_safely
 from stealthweb.detect import is_fetch_challenge
 from stealthweb.serve.playwright_node import resolve_node_executable
+from stealthweb.signals import DeadlineExceededError, check_deadline
 
 if TYPE_CHECKING:
     from playwright.async_api import Frame, Page, Route
@@ -23,8 +24,16 @@ if TYPE_CHECKING:
     from stealthweb.browser.session import SharedBrowserSession
 
 
+SCROLL_STEP_WAIT_SEC = 0.5
+
+
 class CrawlError(Exception):
     pass
+
+
+@dataclass
+class CrawlProgress:
+    urls: dict[str, None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -54,11 +63,11 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
 
     try:
         pattern = (
-            re.compile(command.internal_host_regex)
+            compile_host_pattern(command.internal_host_regex)
             if command.internal_host_regex is not None
             else None
         )
-    except re.error as exc:
+    except ValueError as exc:
         raise CrawlError(f"Invalid internal host regex: {exc}") from exc
 
     return CrawlOptions(
@@ -111,8 +120,23 @@ def _parse_number(raw: str | None, name: str, minimum: int, default: int) -> int
     return number
 
 
-async def execute_crawl(session: SharedBrowserSession, options: CrawlOptions) -> list[str]:
+def compile_host_pattern(pattern: str) -> re.Pattern[str]:
+    try:
+        return re.compile(pattern)
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ValueError(str(exc)) from exc
+
+
+async def execute_crawl(
+    session: SharedBrowserSession,
+    options: CrawlOptions,
+    *,
+    deadline: float | None = None,
+    progress: CrawlProgress | None = None,
+) -> list[str]:
+    check_deadline(deadline)
     await session.ensure_started()
+    check_deadline(deadline)
     if session.browser is None:
         raise CrawlError("Shared browser disconnected")
     context = await session.browser.new_context(service_workers="block")
@@ -123,11 +147,13 @@ async def execute_crawl(session: SharedBrowserSession, options: CrawlOptions) ->
         window.open = () => null;""")
         page = await context.new_page()
         start_url: str = await page.evaluate("url => new URL(url).href", options.url)
+        check_deadline(deadline)
         host = urlsplit(start_url).hostname or ""
         host_pattern = options.host_pattern or re.compile(
             r"^(www\.)?" + re.escape(host.removeprefix("www.")) + r"$"
         )
-        crawler = _Crawler(page, options, host_pattern)
+        crawler = _Crawler(page, options, host_pattern, deadline=deadline, progress=progress)
+        crawler.urls[start_url] = None
         await context.route("**/*", crawler.route)
         return await crawler.run(start_url)
     finally:
@@ -135,11 +161,20 @@ async def execute_crawl(session: SharedBrowserSession, options: CrawlOptions) ->
 
 
 class _Crawler:
-    def __init__(self, page: Page, options: CrawlOptions, host_pattern: re.Pattern[str]) -> None:
+    def __init__(
+        self,
+        page: Page,
+        options: CrawlOptions,
+        host_pattern: re.Pattern[str],
+        *,
+        deadline: float | None = None,
+        progress: CrawlProgress | None = None,
+    ) -> None:
         self.page = page
         self.options = options
         self.host_pattern = host_pattern
-        self.urls: dict[str, None] = {}
+        self.deadline = deadline
+        self.urls: dict[str, None] = progress.urls if progress is not None else {}
         self.visited: set[str] = set()
         self.pending: deque[Candidate] = deque()
         self.queued: set[str] = set()
@@ -158,7 +193,9 @@ class _Crawler:
         return Depth(parent.internal, parent.external + 1)
 
     def collect(self, url: str) -> bool:
-        if self.is_internal(url) or self.options.external_depth is not None:
+        internal = self.is_internal(url)
+        check_deadline(self.deadline)
+        if internal or self.options.external_depth is not None:
             self.urls.setdefault(url, None)
             return True
         return False
@@ -211,7 +248,6 @@ class _Crawler:
                 pass
 
     async def run(self, start_url: str) -> list[str]:
-        self.urls[start_url] = None
         self.queued.add(start_url)
         self.pending.append(Candidate(start_url, Depth(), None))
         count = 0
@@ -220,6 +256,7 @@ class _Crawler:
             self.queued.remove(candidate.url)
             if candidate.url in self.visited:
                 continue
+            check_deadline(self.deadline)
             count += 1
             try:
                 if count > 1:
@@ -227,6 +264,8 @@ class _Crawler:
                     self.started_frames.clear()
                     self.page = await self.page.context.new_page()
                 await self.visit(candidate)
+            except DeadlineExceededError:
+                raise
             except Exception as exc:
                 self.visited.add(candidate.url)
                 message = " ".join(str(exc).split())
@@ -254,8 +293,9 @@ class _Crawler:
         last_height = await self.page.evaluate("document.documentElement.scrollHeight")
         stable_at_bottom = 0
         for _ in range(20):
+            check_deadline(self.deadline)
             await self.page.evaluate("window.scrollBy(0, window.innerHeight)")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(SCROLL_STEP_WAIT_SEC)
             await self.collect_links(depth)
             height, bottom = await self.page.evaluate(
                 "() => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight >= document.documentElement.scrollHeight]"
@@ -269,6 +309,7 @@ class _Crawler:
         url = candidate.url
         depth = candidate.depth
         while True:
+            check_deadline(self.deadline)
             self.visited.add(url)
             self.redirect = None
             self.route_error = None

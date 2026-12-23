@@ -7,7 +7,7 @@ stealthweb is a CLI that searches the web and fetches page content with [Camouca
 - `display`: Start or stop screen sharing for the shared browser (Linux only).
 - `server`: Manage the local Playwright server that runs the shared browser.
 - `browse`: Control the shared browser with the built-in Playwright CLI.
-- `mcp`: Start an MCP server over stdio that provides `search`, `fetch`, and `browse` to MCP clients.
+- `mcp`: Start an MCP server over stdio that provides `search`, `fetch`, `crawl`, and `browse` to MCP clients.
 - `setup`: Download Camoucat and install missing shared libraries on Debian or Ubuntu.
 
 ## Requirements
@@ -202,9 +202,11 @@ The `fetch` tool requires `url` and accepts two optional arguments:
 
 Place cookie files directly in the `cookies` folder under the state directory (by default, `~/.local/state/stealthweb/cookies/`). To use a different folder, set `STEALTHWEB_COOKIES_DIR` in the MCP server's environment.
 
-The CLI and MCP tools share four browser slots for `search` and `fetch`. Each `search` or `fetch` call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
+The `crawl` tool collects URLs starting from `url`. The optional arguments `depth`, `externalDepth`, `internalHostRegex`, and `limit` work like the corresponding CLI options. Set `timeout` to a positive integer to limit the entire call in seconds. The default is 3,600 seconds. If the call times out, `structuredContent` includes the URLs collected so far in `urls` and sets `timedOut` to `true`.
 
-Each tool call has a limit of 300 seconds. This limit includes the time spent waiting for a free slot and the first download of Camoucat. Set the tool call timeout of the client to longer than 300 seconds. Run `stealthweb setup` before you start the MCP server, so that the first tool call does not download the browser.
+The CLI and MCP tools share four browser slots for `search`, `fetch`, and `crawl`. Each call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
+
+All tools except `crawl` have a limit of 300 seconds per call. For every tool, the limit includes the time spent waiting for a free slot and the first download of Camoucat. Set the client timeout longer than the server limit for each call. Run `stealthweb setup` before you start the MCP server, so that the first tool call does not download the browser.
 
 ### Set up the browser: `setup`
 

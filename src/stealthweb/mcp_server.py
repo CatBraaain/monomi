@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import math
 import os
 import signal
 import subprocess
@@ -24,6 +25,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 
+from stealthweb.args import CrawlCommand
 from stealthweb.browse_skill import SKILL_NAME, render_skill
 from stealthweb.browser.session import (
     BrowserLaunchError,
@@ -32,6 +34,13 @@ from stealthweb.browser.session import (
     protect_cookie_values,
     redact_browser_secrets,
     without_playwright_debug,
+)
+from stealthweb.crawl import (
+    CrawlError,
+    CrawlProgress,
+    compile_host_pattern,
+    execute_crawl,
+    validate_options,
 )
 from stealthweb.engines.registry import ENGINE_ORDER
 from stealthweb.fetch.cookies import load_cookies_from_directory
@@ -56,9 +65,11 @@ from stealthweb.signals import (
 
 MCP_SERVER_NAME = "stealthweb"
 MCP_TOOL_TIMEOUT_SEC = 300.0
+MCP_CRAWL_TIMEOUT_SEC = 3600.0
 
 SEARCH_TOOL_NAME = "search"
 FETCH_TOOL_NAME = "fetch"
+CRAWL_TOOL_NAME = "crawl"
 BROWSE_TOOL_NAME = "browse"
 
 _ENGINE_NAME_SCHEMA: dict[str, Any] = {"type": "string", "enum": list(ENGINE_ORDER)}
@@ -147,6 +158,32 @@ FETCH_OUTPUT_SCHEMA: dict[str, Any] = {
     "required": ["url", "backend", "body", "tookMs"],
     "additionalProperties": False,
 }
+
+CRAWL_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "url": {"type": "string"},
+        "depth": {"type": "integer", "minimum": 0},
+        "externalDepth": {"type": "integer", "minimum": 0},
+        "internalHostRegex": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 1},
+        "timeout": {"type": "integer", "minimum": 1},
+    },
+    "required": ["url"],
+    "additionalProperties": False,
+}
+
+CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "urls": {"type": "array", "items": {"type": "string"}},
+        "timedOut": {"type": "boolean"},
+    },
+    "required": ["urls"],
+    "additionalProperties": False,
+}
+
+_INTEGER_MINIMUMS = {"depth": 0, "externalDepth": 0, "limit": 1, "timeout": 1}
 
 BROWSE_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -285,6 +322,7 @@ class McpToolRuntime:
     ) -> None:
         self._session_factory = session_factory
         self._timeout_sec = MCP_TOOL_TIMEOUT_SEC if timeout_sec is None else timeout_sec
+        self._crawl_timeout_sec = MCP_CRAWL_TIMEOUT_SEC
         self._stderr = stderr
 
     def handle_list_tools(self) -> list[types.Tool]:
@@ -298,6 +336,11 @@ class McpToolRuntime:
                 name=FETCH_TOOL_NAME,
                 input_schema=FETCH_INPUT_SCHEMA,
                 output_schema=FETCH_OUTPUT_SCHEMA,
+            ),
+            types.Tool(
+                name=CRAWL_TOOL_NAME,
+                input_schema=CRAWL_INPUT_SCHEMA,
+                output_schema=CRAWL_OUTPUT_SCHEMA,
             ),
             types.Tool(
                 name=BROWSE_TOOL_NAME,
@@ -323,14 +366,18 @@ class McpToolRuntime:
         invalid_reason = validate_arguments(supplied_arguments)
         if invalid_reason is not None:
             return _tool_error(f"Invalid arguments for {name}: {invalid_reason}")
-        deadline = now_monotonic() + self._timeout_sec
-        hard_deadline = time.monotonic() + self._timeout_sec
-        work_task = asyncio.create_task(self._run_tool_call(name, supplied_arguments, deadline))
+        timeout_sec = self._call_timeout_sec(name, supplied_arguments)
+        deadline = now_monotonic() + timeout_sec
+        hard_deadline = time.monotonic() + timeout_sec
+        crawl_progress = CrawlProgress() if name == CRAWL_TOOL_NAME else None
+        work_task = asyncio.create_task(
+            self._run_tool_call(name, supplied_arguments, deadline, crawl_progress)
+        )
         try:
             async with asyncio.timeout_at(hard_deadline):
                 result = await asyncio.shield(work_task)
         except DeadlineExceededError:
-            return _tool_error(self._timeout_message())
+            return self._deadline_result(timeout_sec, crawl_progress)
         except asyncio.CancelledError:
             await _cancel_work_and_wait(work_task)
             raise
@@ -338,16 +385,34 @@ class McpToolRuntime:
             if time.monotonic() < hard_deadline:
                 raise
             await _cancel_work_and_wait(work_task)
-            return _tool_error(self._timeout_message())
+            return self._deadline_result(timeout_sec, crawl_progress)
         if time.monotonic() >= hard_deadline or now_monotonic() >= deadline:
-            return _tool_error(self._timeout_message())
+            return self._deadline_result(timeout_sec, crawl_progress)
         return result
 
-    def _timeout_message(self) -> str:
-        return f"timeout: the tool call did not finish within {self._timeout_sec:g}s"
+    def _call_timeout_sec(self, name: str, arguments: dict[str, Any]) -> float:
+        if name != CRAWL_TOOL_NAME:
+            return self._timeout_sec
+        if "timeout" not in arguments:
+            return self._crawl_timeout_sec
+        try:
+            return float(arguments["timeout"])
+        except OverflowError:
+            return math.inf
+
+    def _deadline_result(
+        self, timeout_sec: float, crawl_progress: CrawlProgress | None
+    ) -> types.CallToolResult:
+        if crawl_progress is None:
+            return _tool_error(_timeout_message(timeout_sec))
+        return _crawl_result(list(crawl_progress.urls), timed_out=True)
 
     async def _run_tool_call(
-        self, name: str, arguments: dict[str, Any], deadline: float
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        deadline: float,
+        crawl_progress: CrawlProgress | None,
     ) -> types.CallToolResult:
         if name == BROWSE_TOOL_NAME:
             check_deadline(deadline)
@@ -383,6 +448,9 @@ class McpToolRuntime:
                     return _text_result(
                         format_search_markdown(response), format_search_json(response)
                     )
+                if name == CRAWL_TOOL_NAME:
+                    urls = await _execute_crawl(arguments, session, deadline, crawl_progress)
+                    return _crawl_result(urls)
                 response = await execute_fetch(
                     arguments["url"].strip(),
                     session=session,
@@ -391,7 +459,7 @@ class McpToolRuntime:
                     deadline=deadline,
                 )
                 return _text_result(response.body, format_fetch_json(response))
-            except (SearchFailedError, FetchFailedError) as exc:
+            except (SearchFailedError, FetchFailedError, CrawlError) as exc:
                 return _tool_error(str(exc))
             except BrowserLaunchError as exc:
                 return _tool_error(redact_browser_secrets(str(exc)))
@@ -404,6 +472,27 @@ class McpToolRuntime:
                     )
                 if cancelled is not None:
                     raise cancelled
+
+
+async def _execute_crawl(
+    arguments: dict[str, Any],
+    session: SharedBrowserSession,
+    deadline: float,
+    progress: CrawlProgress | None,
+) -> list[str]:
+    command = CrawlCommand(
+        url=arguments["url"].strip(),
+        depth=_decimal_string(arguments.get("depth")),
+        external_depth=_decimal_string(arguments.get("externalDepth")),
+        internal_host_regex=arguments.get("internalHostRegex"),
+        limit=_decimal_string(arguments.get("limit")),
+    )
+    options = await asyncio.to_thread(validate_options, command)
+    return await execute_crawl(session, options, deadline=deadline, progress=progress)
+
+
+def _decimal_string(value: int | None) -> str | None:
+    return None if value is None else str(value)
 
 
 async def _run_browse(args: list[str]) -> types.CallToolResult:
@@ -483,6 +572,17 @@ def _text_result(text: str, structured_content: dict[str, Any]) -> types.CallToo
     )
 
 
+def _crawl_result(urls: list[str], *, timed_out: bool = False) -> types.CallToolResult:
+    structured_content: dict[str, Any] = {"urls": urls}
+    if timed_out:
+        structured_content["timedOut"] = True
+    return _text_result("\n".join(urls), structured_content)
+
+
+def _timeout_message(timeout_sec: float) -> str:
+    return f"timeout: the tool call did not finish within {timeout_sec:g}s"
+
+
 def _validate_search_arguments(arguments: dict[str, Any]) -> str | None:
     reason = _describe_unknown_properties(arguments, ("query", "lang"))
     if reason is not None:
@@ -527,6 +627,41 @@ def _validate_browse_arguments(arguments: dict[str, Any]) -> str | None:
     return None
 
 
+def _validate_crawl_arguments(arguments: dict[str, Any]) -> str | None:
+    reason = _describe_unknown_properties(arguments, tuple(CRAWL_INPUT_SCHEMA["properties"]))
+    if reason is not None:
+        return reason
+    url = arguments.get("url")
+    if not isinstance(url, str):
+        return "url is required and must be a string"
+    try:
+        validate_fetch_url(url.strip())
+    except InvalidFetchUrlError:
+        return "url must be an absolute http or https URL"
+    for name, minimum in _INTEGER_MINIMUMS.items():
+        if name in arguments:
+            reason = _describe_invalid_integer(arguments[name], name, minimum)
+            if reason is not None:
+                return reason
+    if "internalHostRegex" in arguments:
+        pattern = arguments["internalHostRegex"]
+        if not isinstance(pattern, str):
+            return "internalHostRegex must be a string"
+        try:
+            compile_host_pattern(pattern)
+        except ValueError as exc:
+            return f"internalHostRegex must be a Python regular expression: {exc}"
+    return None
+
+
+def _describe_invalid_integer(value: object, name: str, minimum: int) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return f"{name} must be an integer"
+    if value < minimum:
+        return f"{name} must be an integer >= {minimum}"
+    return None
+
+
 def _describe_unknown_properties(arguments: dict[str, Any], allowed: tuple[str, ...]) -> str | None:
     unknown = sorted(set(arguments) - set(allowed))
     if not unknown:
@@ -537,5 +672,6 @@ def _describe_unknown_properties(arguments: dict[str, Any], allowed: tuple[str, 
 _ARGUMENT_VALIDATORS: dict[str, Callable[[dict[str, Any]], str | None]] = {
     SEARCH_TOOL_NAME: _validate_search_arguments,
     FETCH_TOOL_NAME: _validate_fetch_arguments,
+    CRAWL_TOOL_NAME: _validate_crawl_arguments,
     BROWSE_TOOL_NAME: _validate_browse_arguments,
 }
