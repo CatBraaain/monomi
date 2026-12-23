@@ -3,6 +3,7 @@ import json
 import re
 import signal
 import threading
+import time
 from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
@@ -24,11 +25,13 @@ class Site:
     def __init__(self) -> None:
         self.pages: dict[str, tuple[int, dict[str, str], str]] = {}
         self.requests: list[tuple[str, str]] = []
+        self.delays: dict[str, float] = {}
         site = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 site.requests.append((self.headers.get("Host", ""), self.path))
+                time.sleep(site.delays.get(self.path, 0))
                 status, headers, body = site.pages.get(self.path, (200, {}, ""))
                 self.send_response(status)
                 for name, value in headers.items():
@@ -266,6 +269,23 @@ async def test_scroll_collects_new_links_and_limit_stops_new_visits(
     urls = await crawl(browser, site.internal, limit="1")
     assert urls == [site.internal + "/", site.internal + "/first", site.internal + "/late"]
     assert all(path not in ("/first", "/late") for _, path in site.requests)
+
+
+async def test_scroll_waits_for_slow_lazy_load_at_page_bottom(browser: Any, site: Site) -> None:
+    site.html(
+        "/",
+        """<div style='height: 200vh'></div>
+        <script>let requested = false; addEventListener('scroll', () => {
+            if (requested) return;
+            requested = true;
+            fetch('/late').then(response => response.text()).then(html =>
+                document.body.insertAdjacentHTML('beforeend', html));
+        });</script>""",
+    )
+    site.html("/late", """<a id="late" href="/late-link">late</a>""")
+    site.delays["/late"] = 1.25
+    urls = await crawl(browser, site.internal, limit="1")
+    assert urls == [site.internal + "/", site.internal + "/late-link"]
 
 
 @pytest.mark.parametrize("transition", ["location.href={target}", "window.open({target})"])

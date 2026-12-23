@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 
 SCROLL_STEP_WAIT_SEC = 0.5
+SCROLL_NETWORKIDLE_WAIT_SEC = 2.0
 
 
 class CrawlError(Exception):
@@ -295,7 +296,10 @@ class _Crawler:
         for _ in range(20):
             check_deadline(self.deadline)
             await self.page.evaluate("window.scrollBy(0, window.innerHeight)")
-            await asyncio.sleep(SCROLL_STEP_WAIT_SEC)
+            await asyncio.gather(
+                asyncio.sleep(SCROLL_STEP_WAIT_SEC),
+                self.wait_for_networkidle(SCROLL_NETWORKIDLE_WAIT_SEC),
+            )
             await self.collect_links(depth)
             height, bottom = await self.page.evaluate(
                 "() => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight >= document.documentElement.scrollHeight]"
@@ -304,6 +308,12 @@ class _Crawler:
             last_height = height
             if stable_at_bottom >= 2:
                 break
+
+    async def wait_for_networkidle(self, timeout_sec: float) -> None:
+        try:
+            await self.page.wait_for_load_state("networkidle", timeout=timeout_sec * 1000)
+        except PlaywrightTimeoutError:
+            pass
 
     async def open_page(self, candidate: Candidate) -> Depth | None:
         url = candidate.url
