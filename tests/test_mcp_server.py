@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 
 import anyio
+import httpx
 import pytest
 from mcp import types
 from playwright._impl._errors import TargetClosedError
@@ -234,6 +235,7 @@ CLOUDFLARE_HTML = '<html><body><div id="challenge-running"></div></body></html>'
 ARTICLE_URL = "https://example.test/article"
 CRAWL_URL = "https://example.test/"
 CRAWL_LINKS = ["https://example.test/a", "https://example.test/b"]
+CRAWL_RECORDS = [{"url": url, "text": "label", "found_on": CRAWL_URL} for url in CRAWL_LINKS]
 HARD_TIMEOUT_SEC = 0.5
 
 EXPECTED_CRAWL_INPUT_SCHEMA: dict[str, Any] = {
@@ -244,6 +246,7 @@ EXPECTED_CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         "externalDepth": {"type": "integer", "minimum": 0},
         "internalHostRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
+        "respectRobots": {"type": "boolean", "default": False},
         "timeout": {"type": "integer", "minimum": 1},
     },
     "required": ["url"],
@@ -254,9 +257,22 @@ EXPECTED_CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "urls": {"type": "array", "items": {"type": "string"}},
+        "links": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "text": {"type": "string"},
+                    "found_on": {"type": "string"},
+                },
+                "required": ["url", "text", "found_on"],
+                "additionalProperties": False,
+            },
+        },
         "timedOut": {"type": "boolean"},
     },
-    "required": ["urls"],
+    "required": ["urls", "links"],
     "additionalProperties": False,
 }
 
@@ -445,7 +461,8 @@ class _FakeCrawlPage:
             self.scrolled = True
             return None
         if "querySelectorAll('a[href]')" in expression:
-            return (self.links + self.late_links) if self.scrolled else self.links
+            urls = self.links + self.late_links if self.scrolled else self.links
+            return ((url, "label") for url in urls)
         if expression.startswith("() => [document.documentElement.scrollHeight"):
             return [2000, True]
         return 2000
@@ -1322,7 +1339,7 @@ async def test_crawl_returns_cli_json_as_structured_content_and_cli_url_list_as_
 
     urls = [CRAWL_URL, *CRAWL_LINKS]
     result = _assert_success(response)
-    assert result["structuredContent"] == {"urls": urls}
+    assert result["structuredContent"] == {"urls": urls, "links": CRAWL_RECORDS}
     assert _single_text_block(result) == "\n".join(urls)
     assert session.ensure_started_calls == 1
     assert session.browser.context.closed.is_set()
@@ -1338,13 +1355,20 @@ async def test_crawl_returns_cli_json_as_structured_content_and_cli_url_list_as_
             id="cli-defaults",
         ),
         pytest.param(
-            {"depth": 1, "externalDepth": 0, "limit": 5, "internalHostRegex": "local"},
+            {
+                "depth": 1,
+                "externalDepth": 0,
+                "limit": 5,
+                "internalHostRegex": "local",
+                "respectRobots": True,
+            },
             CrawlOptions(
                 url=CRAWL_URL,
                 depth=1,
                 external_depth=0,
                 host_pattern=re.compile("local"),
                 limit=5,
+                respect_robots=True,
             ),
             id="all-arguments",
         ),
@@ -1358,7 +1382,7 @@ async def test_crawl_maps_arguments_to_the_cli_options(
     async with _McpTestClient(McpToolRuntime(session_factory=_SpySession)) as client:
         response = await client.call_tool("crawl", {"url": CRAWL_URL, **arguments})
 
-    assert _assert_success(response)["structuredContent"] == {"urls": [CRAWL_URL]}
+    assert _assert_success(response)["structuredContent"] == {"urls": [CRAWL_URL], "links": []}
     assert captured == [expected_options]
 
 
@@ -1380,7 +1404,7 @@ async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
             },
         )
 
-    assert _assert_success(response)["structuredContent"] == {"urls": [CRAWL_URL]}
+    assert _assert_success(response)["structuredContent"] == {"urls": [CRAWL_URL], "links": []}
     (options,) = captured
     assert (options.depth, options.external_depth, options.limit) == (huge, huge, huge)
 
@@ -1405,6 +1429,8 @@ async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
         ),
         pytest.param({"url": CRAWL_URL, "limit": 0}, "limit", id="limit-zero"),
         pytest.param({"url": CRAWL_URL, "limit": False}, "limit", id="limit-bool"),
+        pytest.param({"url": CRAWL_URL, "respectRobots": 1}, "respectRobots", id="robots-integer"),
+        pytest.param({"url": CRAWL_URL, "respectRobots": None}, "respectRobots", id="robots-null"),
         pytest.param({"url": CRAWL_URL, "timeout": 0}, "timeout", id="timeout-zero"),
         pytest.param({"url": CRAWL_URL, "timeout": -5}, "timeout", id="timeout-negative"),
         pytest.param({"url": CRAWL_URL, "timeout": 2.5}, "timeout", id="timeout-float"),
@@ -1473,7 +1499,7 @@ async def test_crawl_timeout_before_the_crawl_starts_acquires_no_browser_slot(
         response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": 1})
 
     result = _assert_success(response)
-    assert result["structuredContent"] == {"urls": [], "timedOut": True}
+    assert result["structuredContent"] == {"urls": [], "links": [], "timedOut": True}
     assert _single_text_block(result) == ""
     assert session.ensure_started_calls == 0
     assert session.close_calls == 1
@@ -1489,10 +1515,60 @@ async def test_crawl_timeout_before_the_start_url_is_resolved_returns_no_urls(
         response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": 1})
 
     result = _assert_success(response)
-    assert result["structuredContent"] == {"urls": [], "timedOut": True}
+    assert result["structuredContent"] == {"urls": [], "links": [], "timedOut": True}
     assert session.ensure_started_calls == 1
     assert session.browser.new_context_calls == 0
     assert session.close_calls == 1
+
+
+async def test_crawl_timeout_waiting_for_robots_does_not_collect_an_unchecked_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_server_module, "MCP_CRAWL_TIMEOUT_SEC", HARD_TIMEOUT_SEC)
+    entered = asyncio.Event()
+
+    async def wait_for_rules(*args: Any) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", wait_for_rules)
+    page = _FakeCrawlPage()
+    session = _FakeCrawlSession(page)
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "respectRobots": True})
+
+    result = _assert_success(response)
+    assert entered.is_set()
+    assert result["structuredContent"] == {"urls": [], "links": [], "timedOut": True}
+    assert _single_text_block(result) == ""
+    assert not page.goto_entered.is_set()
+    assert session.browser.context.closed.is_set()
+
+
+async def test_crawl_timeout_during_crawl_delay_keeps_only_allowed_links(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    monkeypatch.setattr(mcp_server_module, "MCP_CRAWL_TIMEOUT_SEC", HARD_TIMEOUT_SEC)
+    rules = httpx.Response(200, text="User-agent: *\nDisallow: /b\nCrawl-delay: 60")
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=rules))
+    robots = crawl_module.Robots()
+    monkeypatch.setattr(crawl_module, "Robots", lambda: robots)
+    page = _FakeCrawlPage(links=CRAWL_LINKS, on_goto=lambda: robots.record_page_start(CRAWL_URL))
+    second = _FakeCrawlPage()
+    session = _FakeCrawlSession(page, second)
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "respectRobots": True})
+
+    result = _assert_success(response)
+    urls = [CRAWL_URL, CRAWL_LINKS[0]]
+    assert result["structuredContent"] == {
+        "urls": urls,
+        "links": CRAWL_RECORDS[:1],
+        "timedOut": True,
+    }
+    assert _single_text_block(result) == "\n".join(urls)
+    assert not second.goto_entered.is_set()
+    assert session.browser.context.closed.is_set()
 
 
 async def test_crawl_timeout_mid_page_returns_the_links_collected_so_far(
@@ -1516,11 +1592,18 @@ async def test_crawl_timeout_mid_page_returns_the_links_collected_so_far(
 
     urls = [CRAWL_URL, CRAWL_LINKS[0]]
     result = _assert_success(response)
-    assert result["structuredContent"] == {"urls": urls, "timedOut": True}
+    assert result["structuredContent"] == {
+        "urls": urls,
+        "links": CRAWL_RECORDS[:1],
+        "timedOut": True,
+    }
     assert _single_text_block(result) == "\n".join(urls)
     assert page.scrolled is False
     assert session.browser.context.closed.is_set()
     assert session.close_calls == 1
+
+
+ALL_CRAWL_LINKS = [*CRAWL_LINKS, "https://example.test/c", "https://example.test/d"]
 
 
 @pytest.mark.parametrize(
@@ -1528,12 +1611,19 @@ async def test_crawl_timeout_mid_page_returns_the_links_collected_so_far(
     [
         pytest.param(
             1,
-            {"urls": [CRAWL_URL, *CRAWL_LINKS], "timedOut": True},
+            {"urls": [CRAWL_URL, *CRAWL_LINKS], "links": CRAWL_RECORDS, "timedOut": True},
             id="timeout-shorter-than-elapsed-time",
         ),
         pytest.param(
             3,
-            {"urls": [CRAWL_URL, *CRAWL_LINKS, "https://example.test/c", "https://example.test/d"]},
+            {
+                "urls": [CRAWL_URL, *ALL_CRAWL_LINKS],
+                "links": [
+                    {"url": url, "text": "label", "found_on": source}
+                    for source in [CRAWL_URL, *ALL_CRAWL_LINKS]
+                    for url in ALL_CRAWL_LINKS
+                ],
+            },
             id="timeout-longer-than-elapsed-time",
         ),
     ],
@@ -1546,9 +1636,7 @@ async def test_crawl_collects_no_links_after_the_timeout_given_in_seconds(
 ) -> None:
     clock = _install_fake_clock(monkeypatch)
     page = _FakeCrawlPage()
-    page.links = _LinksAdvancingClock(
-        [*CRAWL_LINKS, "https://example.test/c", "https://example.test/d"], clock, after=2, by=2.0
-    )
+    page.links = _LinksAdvancingClock(ALL_CRAWL_LINKS, clock, after=2, by=2.0)
     session = _FakeCrawlSession(page)
 
     async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
@@ -1584,7 +1672,11 @@ async def test_crawl_timeout_between_pages_keeps_the_next_page_unvisited(
         response = await client.call_tool("crawl", {"url": CRAWL_URL, "timeout": 1})
 
     result = _assert_success(response)
-    assert result["structuredContent"] == {"urls": [CRAWL_URL, *CRAWL_LINKS], "timedOut": True}
+    assert result["structuredContent"] == {
+        "urls": [CRAWL_URL, *CRAWL_LINKS],
+        "links": CRAWL_RECORDS,
+        "timedOut": True,
+    }
     assert second.goto_entered.is_set() is False
     assert session.browser.context.closed.is_set()
     assert session.close_calls == 1
@@ -1602,7 +1694,7 @@ async def test_crawl_timeout_while_registering_routes_keeps_the_resolved_start_u
 
     result = _assert_success(response)
     assert session.browser.context.route_entered.is_set()
-    assert result["structuredContent"] == {"urls": [CRAWL_URL], "timedOut": True}
+    assert result["structuredContent"] == {"urls": [CRAWL_URL], "links": [], "timedOut": True}
     assert _single_text_block(result) == CRAWL_URL
     assert page.goto_entered.is_set() is False
     assert session.browser.context.closed.is_set()
@@ -1621,7 +1713,11 @@ async def test_crawl_default_timeout_covers_the_whole_call_and_returns_partial_u
         response = await client.call_tool("crawl", {"url": CRAWL_URL})
 
     result = _assert_success(response)
-    assert result["structuredContent"] == {"urls": [CRAWL_URL, *CRAWL_LINKS], "timedOut": True}
+    assert result["structuredContent"] == {
+        "urls": [CRAWL_URL, *CRAWL_LINKS],
+        "links": CRAWL_RECORDS,
+        "timedOut": True,
+    }
     assert second.goto_entered.is_set()
     assert session.browser.context.closed.is_set()
     assert session.close_calls == 1
@@ -1634,7 +1730,11 @@ async def test_crawl_timeout_while_waiting_for_a_slot_returns_no_urls_without_co
     async with serve.browser_slot(), _McpTestClient(McpToolRuntime()) as client:
         response = await client.call_tool("crawl", {"url": CRAWL_URL})
 
-    assert _assert_success(response)["structuredContent"] == {"urls": [], "timedOut": True}
+    assert _assert_success(response)["structuredContent"] == {
+        "urls": [],
+        "links": [],
+        "timedOut": True,
+    }
     connect.assert_not_awaited()
 
 
@@ -1655,7 +1755,7 @@ async def test_cancelled_crawl_closes_its_context_and_returns_no_result(
     assert client.stdout.find_response(cancelled_id) is None
     assert session.browser.context.closed.is_set()
     assert session.close_calls == 1
-    assert _assert_success(ok_response)["structuredContent"] == {"urls": [CRAWL_URL]}
+    assert _assert_success(ok_response)["structuredContent"] == {"urls": [CRAWL_URL], "links": []}
     assert after.browser.context.closed.is_set()
     assert after.close_calls == 1
 

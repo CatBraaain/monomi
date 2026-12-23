@@ -81,6 +81,7 @@ def test_default_serve_port_matches_spec() -> None:
                 "^(www\\.)?example\\.com$",
                 "--limit",
                 "25",
+                "--respect-robots",
                 "--json",
             ],
             CrawlCommand(
@@ -89,6 +90,7 @@ def test_default_serve_port_matches_spec() -> None:
                 external_depth="0",
                 internal_host_regex="^(www\\.)?example\\.com$",
                 limit="25",
+                respect_robots=True,
                 json_output=True,
             ),
         ),
@@ -176,6 +178,10 @@ def test_parse_args_accepts_valid_commands(argv: list[str], expected: ParsedComm
         (["crawl", "https://example.com", "--limit"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--depth", "1", "--depth", "2"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--json", "--json"], usage.CRAWL_USAGE),
+        (
+            ["crawl", "https://example.com", "--respect-robots", "--respect-robots"],
+            usage.CRAWL_USAGE,
+        ),
         (["fetch", "https://example.com", "--json=1"], usage.FETCH_USAGE),
         (["login", "twitter"], usage.FULL_USAGE),
         (["display"], usage.DISPLAY_USAGE),

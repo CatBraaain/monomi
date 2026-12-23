@@ -9,7 +9,7 @@ SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
 EXPECTED_FULL_USAGE = (
     'usage: stealthweb search "<query>" [--lang <code>] [--json]\n'
     "       stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]\n"
-    "       stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--json]\n"
+    "       stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--json]\n"
     "       stealthweb display show\n"
     "       stealthweb display hide\n"
     "       stealthweb server start [--port <port>]\n"
@@ -50,7 +50,7 @@ def test_fetch_usage_matches_spec() -> None:
 def test_crawl_usage_matches_spec() -> None:
     assert usage.CRAWL_USAGE == (
         "usage: stealthweb crawl <url> [--depth <n>] [--external-depth <n>] "
-        "[--internal-host-regex <pattern>] [--limit <n>] [--json]"
+        "[--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--json]"
     )
 
 

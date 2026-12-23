@@ -14,6 +14,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb.browser.session import close_context_safely
 from stealthweb.detect import is_fetch_challenge
+from stealthweb.robots import Robots
 from stealthweb.serve.playwright_node import resolve_node_executable
 from stealthweb.signals import DeadlineExceededError, check_deadline
 
@@ -35,6 +36,12 @@ class CrawlError(Exception):
 @dataclass
 class CrawlProgress:
     urls: dict[str, None] = field(default_factory=dict)
+    links: dict[tuple[str, str, str], None] = field(default_factory=dict)
+
+    def link_records(self) -> list[dict[str, str]]:
+        return [
+            {"url": url, "text": text, "found_on": found_on} for url, text, found_on in self.links
+        ]
 
 
 @dataclass(frozen=True)
@@ -44,6 +51,7 @@ class CrawlOptions:
     external_depth: int | None
     host_pattern: re.Pattern[str] | None
     limit: int
+    respect_robots: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +89,7 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
         ),
         host_pattern=pattern,
         limit=_parse_number(command.limit, "--limit", 1, 100),
+        respect_robots=command.respect_robots,
     )
 
 
@@ -154,7 +163,8 @@ async def execute_crawl(
             r"^(www\.)?" + re.escape(host.removeprefix("www.")) + r"$"
         )
         crawler = _Crawler(page, options, host_pattern, deadline=deadline, progress=progress)
-        crawler.urls[start_url] = None
+        if not await crawler.collect(start_url, start=True):
+            return []
         await context.route("**/*", crawler.route)
         return await crawler.run(start_url)
     finally:
@@ -175,7 +185,8 @@ class _Crawler:
         self.options = options
         self.host_pattern = host_pattern
         self.deadline = deadline
-        self.urls: dict[str, None] = progress.urls if progress is not None else {}
+        self.progress = progress or CrawlProgress()
+        self.robots = Robots() if options.respect_robots else None
         self.visited: set[str] = set()
         self.pending: deque[Candidate] = deque()
         self.queued: set[str] = set()
@@ -193,13 +204,19 @@ class _Crawler:
             return Depth(parent.internal + (0 if root_redirect else 1), parent.external)
         return Depth(parent.internal, parent.external + 1)
 
-    def collect(self, url: str) -> bool:
-        internal = self.is_internal(url)
+    async def collect(self, url: str, *, start: bool = False) -> bool:
         check_deadline(self.deadline)
-        if internal or self.options.external_depth is not None:
-            self.urls.setdefault(url, None)
+        if not start and self.options.external_depth is None and not self.is_internal(url):
+            return False
+        if url in self.progress.urls:
             return True
-        return False
+        if self.robots is not None:
+            allowed = await self.robots.allows(url)
+            check_deadline(self.deadline)
+            if not allowed:
+                return False
+        self.progress.urls[url] = None
+        return True
 
     def may_visit(self, url: str, depth: Depth) -> bool:
         if self.is_internal(url):
@@ -231,6 +248,8 @@ class _Crawler:
             return
         self.allow_navigation = False
         try:
+            if self.robots is not None:
+                self.robots.record_page_start(request.url)
             response = await route.fetch(max_redirects=0, timeout=30000)
             try:
                 location = response.headers.get("location")
@@ -273,16 +292,16 @@ class _Crawler:
                 if count == 1:
                     raise CrawlError(f"Crawl failed: {candidate.url}: {message}") from exc
                 print(f"Warning: {candidate.url}: {message}", file=sys.stderr)
-        return list(self.urls)
+        return list(self.progress.urls)
 
     async def visit(self, candidate: Candidate) -> None:
         try:
-            async with asyncio.timeout(30):
-                depth = await self.open_page(candidate)
+            document = await self.open_page(candidate)
         except TimeoutError as exc:
             raise CrawlError("timeout") from exc
-        if depth is None:
+        if document is None:
             return
+        found_on, depth = document
         for state in ("load", "networkidle"):
             try:
                 await self.page.wait_for_load_state(state, timeout=5000)
@@ -290,7 +309,7 @@ class _Crawler:
                 pass
         if is_fetch_challenge(await self.page.content()):
             raise CrawlError(f"{self.page.url}: captcha")
-        await self.collect_links(depth)
+        await self.collect_links(depth, found_on)
         last_height = await self.page.evaluate("document.documentElement.scrollHeight")
         stable_at_bottom = 0
         for _ in range(20):
@@ -300,7 +319,7 @@ class _Crawler:
                 asyncio.sleep(SCROLL_STEP_WAIT_SEC),
                 self.wait_for_networkidle(SCROLL_NETWORKIDLE_WAIT_SEC),
             )
-            await self.collect_links(depth)
+            await self.collect_links(depth, found_on)
             height, bottom = await self.page.evaluate(
                 "() => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight >= document.documentElement.scrollHeight]"
             )
@@ -315,33 +334,22 @@ class _Crawler:
         except PlaywrightTimeoutError:
             pass
 
-    async def open_page(self, candidate: Candidate) -> Depth | None:
+    async def open_page(self, candidate: Candidate) -> tuple[str, Depth] | None:
         url = candidate.url
         depth = candidate.depth
+        loop = asyncio.get_running_loop()
+        remaining_sec = 30.0
         while True:
+            if self.robots is not None:
+                await self.robots.wait_for_page(url)
             check_deadline(self.deadline)
             self.visited.add(url)
-            self.redirect = None
-            self.route_error = None
-            self.allow_navigation = True
-            response = None
-            try:
-                response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            except PlaywrightError as exc:
-                if self.redirect is None:
-                    raise CrawlError(f"{url}: {self.route_error or exc}") from exc
-            finally:
-                self.allow_navigation = False
-            if self.redirect is None:
-                break
-            target: str = await self.page.evaluate(
-                """([location, base]) => {
-                    const target = new URL(location, base);
-                    if (!location.includes('#')) target.hash = new URL(base).hash;
-                    return target.href;
-                }""",
-                [self.redirect, url],
-            )
+            started = loop.time()
+            async with asyncio.timeout(remaining_sec):
+                target = await self.navigate(url)
+            remaining_sec -= loop.time() - started
+            if target is None:
+                return url, depth
             parsed = urlsplit(target)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 raise CrawlError(f"redirect to invalid URL: {target}")
@@ -350,34 +358,60 @@ class _Crawler:
                 candidate.parent_depth or Depth(),
                 root_redirect=candidate.parent_depth is None,
             )
-            self.collect(target)
+            collected = await self.collect(target)
             if not self.may_visit(target, depth):
                 raise CrawlError(f"redirect outside crawl range: {target}")
-            if target in self.visited:
-                return
+            if not collected or target in self.visited:
+                return None
             url = target
+
+    async def navigate(self, url: str) -> str | None:
+        self.redirect = None
+        self.route_error = None
+        self.allow_navigation = True
+        response = None
+        try:
+            response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        except PlaywrightError as exc:
+            if self.redirect is None:
+                raise CrawlError(f"{url}: {self.route_error or exc}") from exc
+        finally:
+            self.allow_navigation = False
+        if self.redirect is not None:
+            return await self.page.evaluate(
+                """([location, base]) => {
+                    const target = new URL(location, base);
+                    if (!location.includes('#')) target.hash = new URL(base).hash;
+                    return target.href;
+                }""",
+                [self.redirect, url],
+            )
         if response is not None and 400 <= response.status <= 599:
             raise CrawlError(f"{url}: http {response.status}")
-        return depth
+        return None
 
-    async def collect_links(self, parent: Depth) -> None:
-        links: list[str] = await self.page.evaluate(
+    async def collect_links(self, parent: Depth, found_on: str) -> None:
+        links: list[tuple[str, str]] = await self.page.evaluate(
             """() => {
                 const links = [];
                 for (const element of document.querySelectorAll('a[href]')) {
                     try {
                         const url = new URL(element.getAttribute('href'), element.baseURI);
                         if (url.protocol === 'http:' || url.protocol === 'https:') {
-                            links.push(url.href);
+                            const text = element.checkVisibility()
+                                ? element.innerText ?? element.textContent ?? ''
+                                : '';
+                            links.push([url.href, text]);
                         }
                     } catch {}
                 }
                 return links;
             }"""
         )
-        for url in links:
-            if not self.collect(url):
+        for url, text in links:
+            if not await self.collect(url):
                 continue
+            self.progress.links[url, " ".join(text.split()), found_on] = None
             depth = self.classify(url, parent)
             if url not in self.queued and url not in self.visited and self.may_visit(url, depth):
                 self.queued.add(url)

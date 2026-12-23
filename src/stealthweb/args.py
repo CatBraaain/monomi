@@ -42,6 +42,7 @@ class CrawlCommand:
     internal_host_regex: str | None = None
     limit: str | None = None
     json_output: bool = False
+    respect_robots: bool = False
     kind: Literal["crawl"] = "crawl"
 
 
@@ -169,7 +170,7 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
     tokens = _tokenize(
         rest,
         value_flags=("--depth", "--external-depth", "--internal-host-regex", "--limit"),
-        boolean_flags=("--json",),
+        boolean_flags=("--respect-robots", "--json"),
     )
     if tokens is None or len(tokens.positionals) != 1:
         raise UsageError(usage.CRAWL_USAGE)
@@ -180,6 +181,7 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
         external_depth=tokens.values.get("--external-depth"),
         internal_host_regex=tokens.values.get("--internal-host-regex"),
         limit=tokens.values.get("--limit"),
+        respect_robots="--respect-robots" in tokens.booleans,
         json_output="--json" in tokens.booleans,
     )
 

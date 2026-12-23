@@ -4,7 +4,7 @@ _CONTINUATION_INDENT = "       "
 _SEARCH_LINES = ('stealthweb search "<query>" [--lang <code>] [--json]',)
 _FETCH_LINES = ("stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]",)
 _CRAWL_LINES = (
-    "stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--json]",
+    "stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--json]",
 )
 _DISPLAY_LINES = (
     "stealthweb display show",

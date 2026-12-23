@@ -167,6 +167,7 @@ CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         "externalDepth": {"type": "integer", "minimum": 0},
         "internalHostRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
+        "respectRobots": {"type": "boolean", "default": False},
         "timeout": {"type": "integer", "minimum": 1},
     },
     "required": ["url"],
@@ -177,9 +178,22 @@ CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "urls": {"type": "array", "items": {"type": "string"}},
+        "links": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "text": {"type": "string"},
+                    "found_on": {"type": "string"},
+                },
+                "required": ["url", "text", "found_on"],
+                "additionalProperties": False,
+            },
+        },
         "timedOut": {"type": "boolean"},
     },
-    "required": ["urls"],
+    "required": ["urls", "links"],
     "additionalProperties": False,
 }
 
@@ -405,7 +419,9 @@ class McpToolRuntime:
     ) -> types.CallToolResult:
         if crawl_progress is None:
             return _tool_error(_timeout_message(timeout_sec))
-        return _crawl_result(list(crawl_progress.urls), timed_out=True)
+        return _crawl_result(
+            list(crawl_progress.urls), crawl_progress.link_records(), timed_out=True
+        )
 
     async def _run_tool_call(
         self,
@@ -448,9 +464,9 @@ class McpToolRuntime:
                     return _text_result(
                         format_search_markdown(response), format_search_json(response)
                     )
-                if name == CRAWL_TOOL_NAME:
+                if crawl_progress is not None:
                     urls = await _execute_crawl(arguments, session, deadline, crawl_progress)
-                    return _crawl_result(urls)
+                    return _crawl_result(urls, crawl_progress.link_records())
                 response = await execute_fetch(
                     arguments["url"].strip(),
                     session=session,
@@ -478,7 +494,7 @@ async def _execute_crawl(
     arguments: dict[str, Any],
     session: SharedBrowserSession,
     deadline: float,
-    progress: CrawlProgress | None,
+    progress: CrawlProgress,
 ) -> list[str]:
     command = CrawlCommand(
         url=arguments["url"].strip(),
@@ -486,6 +502,7 @@ async def _execute_crawl(
         external_depth=_decimal_string(arguments.get("externalDepth")),
         internal_host_regex=arguments.get("internalHostRegex"),
         limit=_decimal_string(arguments.get("limit")),
+        respect_robots=arguments.get("respectRobots", False),
     )
     options = await asyncio.to_thread(validate_options, command)
     return await execute_crawl(session, options, deadline=deadline, progress=progress)
@@ -572,8 +589,10 @@ def _text_result(text: str, structured_content: dict[str, Any]) -> types.CallToo
     )
 
 
-def _crawl_result(urls: list[str], *, timed_out: bool = False) -> types.CallToolResult:
-    structured_content: dict[str, Any] = {"urls": urls}
+def _crawl_result(
+    urls: list[str], links: list[dict[str, str]], *, timed_out: bool = False
+) -> types.CallToolResult:
+    structured_content: dict[str, Any] = {"urls": urls, "links": links}
     if timed_out:
         structured_content["timedOut"] = True
     return _text_result("\n".join(urls), structured_content)
@@ -643,6 +662,8 @@ def _validate_crawl_arguments(arguments: dict[str, Any]) -> str | None:
             reason = _describe_invalid_integer(arguments[name], name, minimum)
             if reason is not None:
                 return reason
+    if "respectRobots" in arguments and not isinstance(arguments["respectRobots"], bool):
+        return "respectRobots must be a boolean"
     if "internalHostRegex" in arguments:
         pattern = arguments["internalHostRegex"]
         if not isinstance(pattern, str):

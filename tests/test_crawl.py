@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
@@ -18,18 +19,28 @@ from stealthweb import cli
 from stealthweb.args import CrawlCommand
 from stealthweb.browser.camoufox import resolve_executable_path
 from stealthweb.browser.session import SharedBrowserSession
-from stealthweb.crawl import Candidate, CrawlError, Depth, _Crawler, execute_crawl, validate_options
+from stealthweb.crawl import (
+    Candidate,
+    CrawlError,
+    CrawlProgress,
+    Depth,
+    _Crawler,
+    execute_crawl,
+    validate_options,
+)
 
 
 class Site:
     def __init__(self) -> None:
         self.pages: dict[str, tuple[int, dict[str, str], str]] = {}
         self.requests: list[tuple[str, str]] = []
+        self.started: dict[str, float] = {}
         self.delays: dict[str, float] = {}
         site = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
+                site.started[self.path] = time.monotonic()
                 site.requests.append((self.headers.get("Host", ""), self.path))
                 time.sleep(site.delays.get(self.path, 0))
                 status, headers, body = site.pages.get(self.path, (200, {}, ""))
@@ -86,10 +97,97 @@ class LocalSession:
     async def ensure_started(self) -> None:
         pass
 
+    async def close(self) -> list[str]:
+        return []
 
-async def crawl(browser: Any, url: str, **kwargs: Any) -> list[str]:
+
+async def crawl(
+    browser: Any, url: str, *, progress: CrawlProgress | None = None, **kwargs: Any
+) -> list[str]:
     options = validate_options(CrawlCommand(url=url, **kwargs))
-    return await execute_crawl(cast(SharedBrowserSession, LocalSession(browser)), options)
+    return await execute_crawl(
+        cast(SharedBrowserSession, LocalSession(browser)), options, progress=progress
+    )
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+async def test_cli_omits_forbidden_start_without_a_failure(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any, json_output: bool
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nDisallow: /")
+    monkeypatch.setattr(
+        "stealthweb.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+    )
+    command = CrawlCommand(url=site.internal, respect_robots=True, json_output=json_output)
+    assert await cli._run_crawl(command) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    if json_output:
+        assert json.loads(output.out) == {"urls": [], "links": []}
+    else:
+        assert output.out == ""
+    assert [path for _, path in site.requests] == ["/robots.txt"]
+
+
+async def test_robots_filters_link_only_origins_and_blocked_redirects_before_requests(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nDisallow: /private")
+    site.html(
+        "/",
+        f"""<a href="/private">hidden</a><a href="/alias">alias</a>
+        <a href="{site.external}/private">private</a>
+        <a href="{site.external}/public">external</a><a href="/next">next</a>""",
+    )
+    site.redirect("/alias", "/first")
+    site.redirect("/first", "/private/redirect")
+    site.html("/next", "<a href='/private/deep'>deep</a><a href='/ok'>ok</a>")
+    monkeypatch.setattr(
+        "stealthweb.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+    )
+    command = CrawlCommand(
+        url=site.internal, respect_robots=True, external_depth="0", depth="1", limit="3"
+    )
+    assert await cli._run_crawl(command) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines() == [
+        site.internal + "/",
+        site.internal + "/alias",
+        site.external + "/public",
+        site.internal + "/next",
+        site.internal + "/first",
+        site.internal + "/ok",
+    ]
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/robots.txt",
+        "/",
+        "/robots.txt",
+        "/alias",
+        "/first",
+        "/next",
+    ]
+    assert [host for host, path in site.requests if path == "/robots.txt"] == [
+        urlsplit(url).netloc for url in (site.internal, site.external)
+    ]
+
+
+async def test_crawl_delay_applies_to_each_redirect_request(browser: Any, site: Site) -> None:
+    site.html(
+        "/robots.txt",
+        """User-agent: stealthweb
+        Crawl-delay: 0.25
+        Crawl-delay: 0.01
+        User-agent: stealthweb
+        Crawl-delay: invalid""",
+    )
+    site.redirect("/", "/second")
+    site.redirect("/second", "/final")
+    site.html("/final", "done")
+    urls = await crawl(browser, site.internal, respect_robots=True)
+    assert urls == [site.internal + path for path in ("/", "/second", "/final")]
+    assert site.started["/second"] - site.started["/"] >= 0.25
+    assert site.started["/final"] - site.started["/second"] >= 0.25
 
 
 async def test_breadth_first_depth_and_rendered_links(browser: Any, site: Site) -> None:
@@ -118,12 +216,14 @@ async def test_html_and_svg_links_use_element_base_url_in_dom_order(
         '<base href="/assets/"><a href="valid">valid</a>'
         '<svg><a href="other"><text>other</text></a></svg>',
     )
-    urls = await crawl(browser, site.internal, depth="0")
+    progress = CrawlProgress()
+    urls = await crawl(browser, site.internal, depth="0", progress=progress)
     assert urls == [
         site.internal + "/",
         site.internal + "/assets/valid",
         site.internal + "/assets/other",
     ]
+    assert [link["text"] for link in progress.link_records()] == ["valid", "other"]
 
 
 async def test_invalid_and_non_http_links_do_not_hide_valid_links(browser: Any, site: Site) -> None:
@@ -266,8 +366,13 @@ async def test_scroll_collects_new_links_and_limit_stops_new_visits(
                 '<a id="late" href="/late">late</a>');
         });</script>""",
     )
-    urls = await crawl(browser, site.internal, limit="1")
+    progress = CrawlProgress()
+    urls = await crawl(browser, site.internal, limit="1", progress=progress)
     assert urls == [site.internal + "/", site.internal + "/first", site.internal + "/late"]
+    assert progress.link_records() == [
+        {"url": site.internal + "/first", "text": "first", "found_on": site.internal + "/"},
+        {"url": site.internal + "/late", "text": "late", "found_on": site.internal + "/"},
+    ]
     assert all(path not in ("/first", "/late") for _, path in site.requests)
 
 
@@ -373,19 +478,19 @@ async def test_collected_url_can_become_visitable_via_another_route(
 async def test_repeated_links_queue_once_and_keep_the_first_visitable_route() -> None:
     url = "https://example.com/target"
     page = MagicMock()
-    page.evaluate = AsyncMock(return_value=[url, url])
+    page.evaluate = AsyncMock(return_value=[(url, "first"), (url, "second")])
     options = validate_options(
         CrawlCommand(url="https://example.com", depth="1", external_depth="1")
     )
     crawler = _Crawler(cast(Page, page), options, re.compile(r"^example\.com$"))
 
-    await crawler.collect_links(Depth(internal=1))
-    assert list(crawler.urls) == [url]
+    await crawler.collect_links(Depth(internal=1), options.url)
+    assert list(crawler.progress.urls) == [url]
     assert not crawler.pending
 
     for _ in range(21):
-        await crawler.collect_links(Depth(external=1))
-    await crawler.collect_links(Depth())
+        await crawler.collect_links(Depth(external=1), options.url)
+    await crawler.collect_links(Depth(), options.url)
 
     assert list(crawler.pending) == [
         Candidate(url, Depth(internal=1, external=1), Depth(external=1))
@@ -468,13 +573,13 @@ def test_cli_outputs_json_and_closes_session(monkeypatch: pytest.MonkeyPatch, ca
         async def close(self) -> list[str]:
             return []
 
-    async def fake_crawl(session: Any, options: Any) -> list[str]:
+    async def fake_crawl(session: Any, options: Any, *, progress: CrawlProgress) -> list[str]:
         return [options.url]
 
     monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", Session)
     monkeypatch.setattr("stealthweb.crawl.execute_crawl", fake_crawl)
     assert cli.main(["crawl", "https://example.com", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"urls": ["https://example.com/"]}
+    assert json.loads(capsys.readouterr().out) == {"urls": ["https://example.com/"], "links": []}
 
 
 @pytest.mark.parametrize(
@@ -492,7 +597,9 @@ def test_signal_closes_shared_session(
             closed.append(True)
             return []
 
-    async def interrupted_crawl(session: Any, options: Any) -> list[str]:
+    async def interrupted_crawl(
+        session: Any, options: Any, *, progress: CrawlProgress
+    ) -> list[str]:
         signal.raise_signal(signum)
         await asyncio.Event().wait()
         return []
@@ -501,6 +608,51 @@ def test_signal_closes_shared_session(
     monkeypatch.setattr("stealthweb.crawl.execute_crawl", interrupted_crawl)
     assert cli.main(["crawl", "https://example.com"]) == exit_code
     assert closed == [True]
+
+
+async def test_cli_json_preserves_rendered_link_text_and_visited_sources(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nDisallow: /hidden")
+    site.redirect("/", "/index")
+    site.html(
+        "/index",
+        """
+        <a href="/alias">  Current <b>rate</b>
+           sheet </a><a href="/alias">Current rate sheet</a>
+        <a href="/alias"><img alt="not text"></a>
+        <a href="/hidden">private</a>
+        <script>history.pushState({}, '', '/spa/');
+        document.body.insertAdjacentHTML('beforeend', '<a href="file">JS</a>');</script>
+    """,
+    )
+    site.redirect("/alias", "/final")
+    site.html("/final", '<a href="/alias">Current rate sheet</a><a href="/">start</a>')
+    monkeypatch.setattr(
+        "stealthweb.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+    )
+    command = CrawlCommand(url=site.internal, respect_robots=True, limit="2", json_output=True)
+    assert await cli._run_crawl(command) == 0
+    root, index, alias, file, final = [
+        site.internal + path for path in ("/", "/index", "/alias", "/spa/file", "/final")
+    ]
+    assert json.loads(capsys.readouterr().out) == {
+        "urls": [root, index, alias, file, final],
+        "links": [
+            {"url": alias, "text": "Current rate sheet", "found_on": index},
+            {"url": alias, "text": "", "found_on": index},
+            {"url": file, "text": "JS", "found_on": index},
+            {"url": alias, "text": "Current rate sheet", "found_on": final},
+            {"url": root, "text": "start", "found_on": final},
+        ],
+    }
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/robots.txt",
+        "/",
+        "/index",
+        "/alias",
+        "/final",
+    ]
 
 
 async def test_start_redirect_outside_scope_is_fatal(browser: Any, site: Site) -> None:

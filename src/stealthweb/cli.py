@@ -131,7 +131,7 @@ async def _run_search(query: str, lang: str | None, json_output: bool) -> int:
 
 async def _run_crawl(command: CrawlCommand) -> int:
     from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
-    from stealthweb.crawl import CrawlError, execute_crawl, validate_options
+    from stealthweb.crawl import CrawlError, CrawlProgress, execute_crawl, validate_options
     from stealthweb.signals import SignalInterrupted, run_with_signal_handling
 
     try:
@@ -142,9 +142,11 @@ async def _run_crawl(command: CrawlCommand) -> int:
 
     session = SharedBrowserSession()
 
+    progress = CrawlProgress()
+
     async def crawl_then_close() -> list[str]:
         try:
-            return await execute_crawl(session, options)
+            return await execute_crawl(session, options, progress=progress)
         finally:
             await _close_session(session)
 
@@ -156,8 +158,10 @@ async def _run_crawl(command: CrawlCommand) -> int:
         _write_error(sys.stderr, str(exc))
         return _EXIT_FAILURE
     if command.json_output:
-        _write_output(json.dumps({"urls": urls}, ensure_ascii=False))
-    else:
+        _write_output(
+            json.dumps({"urls": urls, "links": progress.link_records()}, ensure_ascii=False)
+        )
+    elif urls:
         _write_output("\n".join(urls))
     return _EXIT_OK
 
