@@ -53,11 +53,12 @@ async def execute_fetch(
     *,
     session: BrowserClient | None = None,
     no_adapters: bool = False,
+    html: bool = False,
     cookies: list[StorageStateCookie] | None = None,
     backend_overrides: Mapping[BackendName, BackendHandler] | None = None,
     deadline: float | None = None,
 ) -> FetchResponse:
-    if no_adapters or cookies is not None:
+    if html or no_adapters or cookies is not None:
         validated_url = validate_fetch_url(url)
         route = RouteMatch(
             backends=("camoufox",), normalized_url=validated_url, params={}, input_url=validated_url
@@ -74,7 +75,7 @@ async def execute_fetch(
     try:
         for backend in route.backends:
             check_deadline(deadline)
-            handler = _resolve_backend_handler(backend, backend_overrides, cookies or [])
+            handler = _resolve_backend_handler(backend, backend_overrides, cookies or [], html)
             if backend == "camoufox" and active_session is None:
                 from stealthweb.browser.session import BrowserSession
 
@@ -123,7 +124,7 @@ async def execute_fetch(
                 fallbacks.append(FetchFallback(backend=backend, error=stage_error))
 
             final_url = outcome.url if outcome.url is not None else route.normalized_url
-            title = extract_title_from_markdown(outcome.body)
+            title = None if html else extract_title_from_markdown(outcome.body)
             return FetchResponse(
                 url=final_url,
                 backend=backend,
@@ -146,11 +147,12 @@ def _resolve_backend_handler(
     backend: BackendName,
     backend_overrides: Mapping[BackendName, BackendHandler] | None,
     cookies: list[StorageStateCookie],
+    html: bool,
 ) -> BackendHandler:
     if backend_overrides is not None and backend in backend_overrides:
         return backend_overrides[backend]
     if backend == "camoufox":
-        return partial(_camoufox_backend_handler, cookies=cookies)
+        return partial(_camoufox_backend_handler, cookies=cookies, html=html)
     module_name, attr_name = _BACKEND_IMPORT_SPECS[backend]
     module = importlib.import_module(module_name)
     handler: BackendHandler = getattr(module, attr_name)
@@ -162,9 +164,12 @@ async def _camoufox_backend_handler(
     session: BrowserClient | None,
     *,
     cookies: list[StorageStateCookie],
+    html: bool,
 ) -> BackendOutcome:
     from stealthweb.fetch.camoufox_backend import fetch_via_camoufox
 
     if session is None:
         raise RuntimeError("BrowserSession is required for camoufox backend")
+    if html:
+        return await fetch_via_camoufox(session, route.input_url, cookies=cookies, html=True)
     return await fetch_via_camoufox(session, route.input_url, cookies=cookies)

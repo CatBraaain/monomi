@@ -5,7 +5,8 @@ import re
 import subprocess
 import sys
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -13,7 +14,9 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb.browser.session import close_context_safely
+from stealthweb.crawl_output import CrawlError, CrawlProgress, PageDirectory, prepare_page_directory
 from stealthweb.detect import is_fetch_challenge
+from stealthweb.fetch.format import format_camoufox_markdown
 from stealthweb.robots import Robots
 from stealthweb.serve.playwright_node import resolve_node_executable
 from stealthweb.signals import DeadlineExceededError, check_deadline
@@ -29,21 +32,6 @@ SCROLL_STEP_WAIT_SEC = 0.5
 SCROLL_NETWORKIDLE_WAIT_SEC = 2.0
 
 
-class CrawlError(Exception):
-    pass
-
-
-@dataclass
-class CrawlProgress:
-    urls: dict[str, None] = field(default_factory=dict)
-    links: dict[tuple[str, str, str], None] = field(default_factory=dict)
-
-    def link_records(self) -> list[dict[str, str]]:
-        return [
-            {"url": url, "text": text, "found_on": found_on} for url, text, found_on in self.links
-        ]
-
-
 @dataclass(frozen=True)
 class CrawlOptions:
     url: str
@@ -52,6 +40,8 @@ class CrawlOptions:
     host_pattern: re.Pattern[str] | None
     limit: int
     respect_robots: bool = False
+    format: str = "markdown"
+    output_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +58,10 @@ class Candidate:
 
 
 def validate_options(command: CrawlCommand) -> CrawlOptions:
+    if command.output_dir == "":
+        raise CrawlError("Invalid --output-dir: expected a directory")
+    if command.output_dir is not None and command.format == "links":
+        raise CrawlError("Cannot use --output-dir with --format links")
     url = _validate_url(command.url)
 
     try:
@@ -90,6 +84,8 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
         host_pattern=pattern,
         limit=_parse_number(command.limit, "--limit", 1, 100),
         respect_robots=command.respect_robots,
+        format=command.format,
+        output_dir=command.output_dir,
     )
 
 
@@ -143,8 +139,15 @@ async def execute_crawl(
     *,
     deadline: float | None = None,
     progress: CrawlProgress | None = None,
-) -> list[str]:
+    output_root: Path | None = None,
+) -> CrawlProgress:
     check_deadline(deadline)
+    directory = None
+    if options.output_dir is not None:
+        directory = await asyncio.to_thread(
+            prepare_page_directory, options.output_dir, output_root, deadline
+        )
+        check_deadline(deadline)
     await session.ensure_started()
     check_deadline(deadline)
     if session.browser is None:
@@ -164,11 +167,18 @@ async def execute_crawl(
         )
         crawler = _Crawler(page, options, host_pattern, deadline=deadline, progress=progress)
         if not await crawler.collect(start_url, start=True):
-            return []
+            return crawler.progress
         await context.route("**/*", crawler.route)
-        return await crawler.run(start_url)
+        await crawler.run(start_url, directory)
+        return crawler.progress
     finally:
         await close_context_safely(context)
+
+
+def _extract_markdown(html: str, url: str) -> tuple[str | None, str | None]:
+    from stealthweb.fetch.camoufox_backend import extract_html_markdown
+
+    return extract_html_markdown(html, url)
 
 
 class _Crawler:
@@ -185,7 +195,7 @@ class _Crawler:
         self.options = options
         self.host_pattern = host_pattern
         self.deadline = deadline
-        self.progress = progress or CrawlProgress()
+        self.progress = progress or CrawlProgress(format=options.format)
         self.robots = Robots() if options.respect_robots else None
         self.visited: set[str] = set()
         self.pending: deque[Candidate] = deque()
@@ -267,7 +277,7 @@ class _Crawler:
             except PlaywrightError:
                 pass
 
-    async def run(self, start_url: str) -> list[str]:
+    async def run(self, start_url: str, directory: PageDirectory | None) -> None:
         self.queued.add(start_url)
         self.pending.append(Candidate(start_url, Depth(), None))
         count = 0
@@ -283,7 +293,7 @@ class _Crawler:
                     await self.page.close()
                     self.started_frames.clear()
                     self.page = await self.page.context.new_page()
-                await self.visit(candidate)
+                page = await self.visit(candidate)
             except DeadlineExceededError:
                 raise
             except Exception as exc:
@@ -292,9 +302,16 @@ class _Crawler:
                 if count == 1:
                     raise CrawlError(f"Crawl failed: {candidate.url}: {message}") from exc
                 print(f"Warning: {candidate.url}: {message}", file=sys.stderr)
-        return list(self.progress.urls)
+                continue
+            if page is not None:
+                check_deadline(self.deadline)
+                url, body = page
+                if directory is None:
+                    self.progress.pages.append({"url": url, "body": body})
+                else:
+                    await asyncio.to_thread(directory.save, self.progress, url, body)
 
-    async def visit(self, candidate: Candidate) -> None:
+    async def visit(self, candidate: Candidate) -> tuple[str, str] | None:
         try:
             document = await self.open_page(candidate)
         except TimeoutError as exc:
@@ -327,6 +344,18 @@ class _Crawler:
             last_height = height
             if stable_at_bottom >= 2:
                 break
+
+        if self.options.format == "links":
+            return None
+        check_deadline(self.deadline)
+        html = await self.page.content()
+        url = self.page.url
+        if is_fetch_challenge(html):
+            raise CrawlError(f"{url}: captcha")
+        if self.options.format == "html":
+            return url, html
+        title, body = await asyncio.to_thread(_extract_markdown, html, url)
+        return url, format_camoufox_markdown(url, body or "", title)
 
     async def wait_for_networkidle(self, timeout_sec: float) -> None:
         try:

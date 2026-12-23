@@ -108,6 +108,7 @@ def _stub_execute_fetch(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[s
         *,
         session: Any = None,
         no_adapters: bool = False,
+        html: bool = False,
         cookies: list[StorageStateCookie] | None = None,
     ) -> Any:
         calls.append(url)
@@ -390,6 +391,28 @@ def test_fetch_prints_markdown_with_single_trailing_newline(
     assert [session.is_closed for session in fake_sessions] == [True]
 
 
+@pytest.mark.parametrize("args", [[], ["--json"]])
+def test_fetch_html_preserves_rendered_body(
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession], args: list[str]
+) -> None:
+    from stealthweb.fetch.types import BackendOutcome
+
+    url = "https://example.com/"
+    html = "<html>\n# Not a title\n</html>"
+    browser = AsyncMock(return_value=BackendOutcome(body=html, url=url))
+    monkeypatch.setattr("stealthweb.fetch.camoufox_backend.fetch_via_camoufox", browser)
+    with _captured_output() as (stdout, stderr):
+        assert cli.main(["fetch", url, "--format", "html", *args]) == 0
+    browser.assert_awaited_once_with(fake_sessions[0], url, cookies=[], html=True)
+    assert stderr.getvalue() == ""
+    if args:
+        payload = json.loads(stdout.getvalue())
+        assert payload["body"] == html
+        assert "title" not in payload
+    else:
+        assert stdout.getvalue() == html + "\n"
+
+
 def test_fetch_prints_json(
     monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
@@ -510,6 +533,7 @@ def test_fetch_signal_closes_connection_and_exits_with_signal_code(
         *,
         session: Any = None,
         no_adapters: bool = False,
+        html: bool = False,
         cookies: list[StorageStateCookie] | None = None,
     ) -> Any:
         loop = asyncio.get_running_loop()

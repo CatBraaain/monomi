@@ -25,7 +25,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 
-from stealthweb.args import CrawlCommand
+from stealthweb.args import CRAWL_FORMATS, FETCH_FORMATS, CrawlCommand
 from stealthweb.browse_skill import SKILL_NAME, render_skill
 from stealthweb.browser.session import (
     BrowserLaunchError,
@@ -42,6 +42,7 @@ from stealthweb.crawl import (
     execute_crawl,
     validate_options,
 )
+from stealthweb.crawl_output import valid_output_name
 from stealthweb.engines.registry import ENGINE_ORDER
 from stealthweb.fetch.cookies import load_cookies_from_directory
 from stealthweb.fetch.format import BACKEND_DISPLAY_NAMES, format_fetch_json
@@ -130,6 +131,7 @@ FETCH_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "url": {"type": "string"},
+        "format": {"type": "string", "enum": list(FETCH_FORMATS), "default": "markdown"},
         "noAdapters": {"type": "boolean", "default": False},
         "cookies": {"type": "string"},
     },
@@ -163,6 +165,8 @@ CRAWL_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "url": {"type": "string"},
+        "format": {"type": "string", "enum": list(CRAWL_FORMATS), "default": "markdown"},
+        "outputDir": {"type": "string"},
         "depth": {"type": "integer", "minimum": 0},
         "externalDepth": {"type": "integer", "minimum": 0},
         "internalHostRegex": {"type": "string"},
@@ -188,6 +192,20 @@ CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
                     "found_on": {"type": "string"},
                 },
                 "required": ["url", "text", "found_on"],
+                "additionalProperties": False,
+            },
+        },
+        "pages": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "body": {"type": "string"},
+                    "path": {"type": "string"},
+                },
+                "required": ["url"],
+                "oneOf": [{"required": ["body"]}, {"required": ["path"]}],
                 "additionalProperties": False,
             },
         },
@@ -383,7 +401,11 @@ class McpToolRuntime:
         timeout_sec = self._call_timeout_sec(name, supplied_arguments)
         deadline = now_monotonic() + timeout_sec
         hard_deadline = time.monotonic() + timeout_sec
-        crawl_progress = CrawlProgress() if name == CRAWL_TOOL_NAME else None
+        crawl_progress = (
+            CrawlProgress(format=supplied_arguments.get("format", "markdown"))
+            if name == CRAWL_TOOL_NAME
+            else None
+        )
         work_task = asyncio.create_task(
             self._run_tool_call(name, supplied_arguments, deadline, crawl_progress)
         )
@@ -419,9 +441,7 @@ class McpToolRuntime:
     ) -> types.CallToolResult:
         if crawl_progress is None:
             return _tool_error(_timeout_message(timeout_sec))
-        return _crawl_result(
-            list(crawl_progress.urls), crawl_progress.link_records(), timed_out=True
-        )
+        return _crawl_result(crawl_progress.snapshot(), timed_out=True)
 
     async def _run_tool_call(
         self,
@@ -465,12 +485,13 @@ class McpToolRuntime:
                         format_search_markdown(response), format_search_json(response)
                     )
                 if crawl_progress is not None:
-                    urls = await _execute_crawl(arguments, session, deadline, crawl_progress)
-                    return _crawl_result(urls, crawl_progress.link_records())
+                    progress = await _execute_crawl(arguments, session, deadline, crawl_progress)
+                    return _crawl_result(progress)
                 response = await execute_fetch(
                     arguments["url"].strip(),
                     session=session,
                     no_adapters=arguments.get("noAdapters", False),
+                    html=arguments.get("format", "markdown") == "html",
                     cookies=cookies,
                     deadline=deadline,
                 )
@@ -495,9 +516,11 @@ async def _execute_crawl(
     session: SharedBrowserSession,
     deadline: float,
     progress: CrawlProgress,
-) -> list[str]:
+) -> CrawlProgress:
     command = CrawlCommand(
         url=arguments["url"].strip(),
+        format=arguments.get("format", "markdown"),
+        output_dir=arguments.get("outputDir"),
         depth=_decimal_string(arguments.get("depth")),
         external_depth=_decimal_string(arguments.get("externalDepth")),
         internal_host_regex=arguments.get("internalHostRegex"),
@@ -505,7 +528,13 @@ async def _execute_crawl(
         respect_robots=arguments.get("respectRobots", False),
     )
     options = await asyncio.to_thread(validate_options, command)
-    return await execute_crawl(session, options, deadline=deadline, progress=progress)
+    return await execute_crawl(
+        session,
+        options,
+        deadline=deadline,
+        progress=progress,
+        output_root=get_state_dir() / "crawl",
+    )
 
 
 def _decimal_string(value: int | None) -> str | None:
@@ -589,13 +618,11 @@ def _text_result(text: str, structured_content: dict[str, Any]) -> types.CallToo
     )
 
 
-def _crawl_result(
-    urls: list[str], links: list[dict[str, str]], *, timed_out: bool = False
-) -> types.CallToolResult:
-    structured_content: dict[str, Any] = {"urls": urls, "links": links}
+def _crawl_result(progress: CrawlProgress, *, timed_out: bool = False) -> types.CallToolResult:
+    structured_content = progress.as_json()
     if timed_out:
         structured_content["timedOut"] = True
-    return _text_result("\n".join(urls), structured_content)
+    return _text_result(progress.as_text(), structured_content)
 
 
 def _timeout_message(timeout_sec: float) -> str:
@@ -627,6 +654,8 @@ def _validate_fetch_arguments(arguments: dict[str, Any]) -> str | None:
         validate_fetch_url(url.strip())
     except InvalidFetchUrlError:
         return "url must be an absolute http or https URL"
+    if "format" in arguments and arguments["format"] not in FETCH_FORMATS:
+        return f"format must be one of {', '.join(FETCH_FORMATS)}"
     if "noAdapters" in arguments and not isinstance(arguments["noAdapters"], bool):
         return "noAdapters must be a boolean"
     if "cookies" in arguments and not isinstance(arguments["cookies"], str):
@@ -657,6 +686,13 @@ def _validate_crawl_arguments(arguments: dict[str, Any]) -> str | None:
         validate_fetch_url(url.strip())
     except InvalidFetchUrlError:
         return "url must be an absolute http or https URL"
+    if "format" in arguments and arguments["format"] not in CRAWL_FORMATS:
+        return f"format must be one of {', '.join(CRAWL_FORMATS)}"
+    if "outputDir" in arguments:
+        if not valid_output_name(arguments["outputDir"]):
+            return "outputDir must be a single directory name"
+        if arguments.get("format", "markdown") == "links":
+            return "outputDir cannot be used with format links"
     for name, minimum in _INTEGER_MINIMUMS.items():
         if name in arguments:
             reason = _describe_invalid_integer(arguments[name], name, minimum)

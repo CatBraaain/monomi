@@ -5,6 +5,8 @@ from typing import Literal
 from stealthweb import usage
 
 DEFAULT_SERVE_PORT = 9379
+FETCH_FORMATS = ("markdown", "md", "html")
+CRAWL_FORMATS = (*FETCH_FORMATS, "links")
 
 _MIN_PORT = 1
 _MAX_PORT = 65535
@@ -31,6 +33,7 @@ class FetchCommand:
     json_output: bool = False
     no_adapters: bool = False
     cookie_file: str | None = None
+    format: str = "markdown"
     kind: Literal["fetch"] = "fetch"
 
 
@@ -43,6 +46,8 @@ class CrawlCommand:
     limit: str | None = None
     json_output: bool = False
     respect_robots: bool = False
+    format: str = "markdown"
+    output_dir: str | None = None
     kind: Literal["crawl"] = "crawl"
 
 
@@ -155,7 +160,9 @@ def _parse_search(rest: Sequence[str]) -> SearchCommand:
 
 
 def _parse_fetch(rest: Sequence[str]) -> FetchCommand:
-    tokens = _tokenize(rest, value_flags=("--cookies",), boolean_flags=("--no-adapters", "--json"))
+    tokens = _tokenize(
+        rest, value_flags=("--cookies", "--format"), boolean_flags=("--no-adapters", "--json")
+    )
     if tokens is None or len(tokens.positionals) != 1:
         raise UsageError(usage.FETCH_USAGE)
     return FetchCommand(
@@ -163,13 +170,21 @@ def _parse_fetch(rest: Sequence[str]) -> FetchCommand:
         json_output="--json" in tokens.booleans,
         no_adapters="--no-adapters" in tokens.booleans,
         cookie_file=tokens.values.get("--cookies"),
+        format=_parse_format(tokens, FETCH_FORMATS),
     )
 
 
 def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
     tokens = _tokenize(
         rest,
-        value_flags=("--depth", "--external-depth", "--internal-host-regex", "--limit"),
+        value_flags=(
+            "--depth",
+            "--external-depth",
+            "--internal-host-regex",
+            "--limit",
+            "--format",
+            "--output-dir",
+        ),
         boolean_flags=("--respect-robots", "--json"),
     )
     if tokens is None or len(tokens.positionals) != 1:
@@ -182,6 +197,8 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
         internal_host_regex=tokens.values.get("--internal-host-regex"),
         limit=tokens.values.get("--limit"),
         respect_robots="--respect-robots" in tokens.booleans,
+        format=_parse_format(tokens, CRAWL_FORMATS),
+        output_dir=tokens.values.get("--output-dir"),
         json_output="--json" in tokens.booleans,
     )
 
@@ -220,6 +237,13 @@ class _Tokens:
     positionals: tuple[str, ...]
     values: dict[str, str]
     booleans: set[str]
+
+
+def _parse_format(tokens: _Tokens, choices: tuple[str, ...]) -> str:
+    value = tokens.values.get("--format", "markdown")
+    if value not in choices:
+        raise UsageError(f"Invalid --format: expected one of {', '.join(choices)}")
+    return value
 
 
 def _tokenize(

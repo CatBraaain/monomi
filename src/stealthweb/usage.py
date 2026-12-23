@@ -2,9 +2,11 @@ _USAGE_PREFIX = "usage: "
 _CONTINUATION_INDENT = "       "
 
 _SEARCH_LINES = ('stealthweb search "<query>" [--lang <code>] [--json]',)
-_FETCH_LINES = ("stealthweb fetch <url> [--no-adapters] [--cookies <file>] [--json]",)
+_FETCH_LINES = (
+    "stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>] [--json]",
+)
 _CRAWL_LINES = (
-    "stealthweb crawl <url> [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--json]",
+    "stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--json]",
 )
 _DISPLAY_LINES = (
     "stealthweb display show",

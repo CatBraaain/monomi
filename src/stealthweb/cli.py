@@ -142,27 +142,23 @@ async def _run_crawl(command: CrawlCommand) -> int:
 
     session = SharedBrowserSession()
 
-    progress = CrawlProgress()
-
-    async def crawl_then_close() -> list[str]:
+    async def crawl_then_close() -> CrawlProgress:
         try:
-            return await execute_crawl(session, options, progress=progress)
+            return await execute_crawl(session, options)
         finally:
             await _close_session(session)
 
     try:
-        urls = await run_with_signal_handling(crawl_then_close())
+        result = await run_with_signal_handling(crawl_then_close())
     except SignalInterrupted as interrupted:
         return interrupted.exit_code
     except (CrawlError, BrowserLaunchError) as exc:
         _write_error(sys.stderr, str(exc))
         return _EXIT_FAILURE
     if command.json_output:
-        _write_output(
-            json.dumps({"urls": urls, "links": progress.link_records()}, ensure_ascii=False)
-        )
-    elif urls:
-        _write_output("\n".join(urls))
+        _write_output(json.dumps(result.as_json(), ensure_ascii=False))
+    elif text := result.as_text():
+        _write_output(text)
     return _EXIT_OK
 
 
@@ -249,6 +245,7 @@ async def _fetch_then_close(
             command.url,
             session=session,
             no_adapters=command.no_adapters,
+            html=command.format == "html",
             cookies=cookies,
         )
     finally:

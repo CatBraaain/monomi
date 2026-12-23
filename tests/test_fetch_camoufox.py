@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 from playwright._impl._errors import TargetClosedError
+from playwright.async_api import StorageStateCookie
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb import signals as signals_module
@@ -242,13 +243,85 @@ async def test_passes_rendered_html_and_final_url_to_trafilatura(
     )
 
 
+async def test_fetch_via_camoufox_html_returns_rendered_snapshot_without_extraction() -> None:
+    rendered_html = "<!DOCTYPE html>\n<html><body>\n# Rendered &amp; unchanged\n</body></html>\n"
+
+    async def render_on_idle(page: FakePage, state: str, _timeout: float | None) -> None:
+        if state == "networkidle":
+            page.set_html(rendered_html)
+            page.set_url("https://example.com/rendered")
+
+    extractor = Mock(side_effect=AssertionError("HTML must not be extracted"))
+    page = FakePage(html="<html>initial</html>", wait_for_load_state_impl=render_on_idle)
+    context = FakeContext(page)
+    session = FakeSession(context)
+
+    outcome = await fetch_via_camoufox(
+        session, "https://example.com/start", html=True, extractor=extractor
+    )
+
+    assert outcome.url == "https://example.com/rendered"
+    assert outcome.body == rendered_html
+    assert [call["state"] for call in page.wait_calls] == ["load", "networkidle"]
+    assert context.close_calls == 1
+    extractor.assert_not_called()
+
+
+async def test_fetch_via_camoufox_html_accepts_empty_document() -> None:
+    session = FakeSession(FakeContext(FakePage(html=EMPTY_HTML)))
+
+    outcome = await fetch_via_camoufox(session, "https://example.com/empty", html=True)
+
+    assert outcome.body == EMPTY_HTML
+
+
+async def test_fetch_via_camoufox_html_reapplies_cookies_after_challenge() -> None:
+    events: list[tuple[str, int]] = []
+    cookies: list[StorageStateCookie] = [
+        {"name": "session", "value": "private", "domain": "example.com", "path": "/"}
+    ]
+
+    class CookiePage(FakePage):
+        def __init__(self, index: int, html: str) -> None:
+            super().__init__(html=html)
+            self.index = index
+
+        async def goto(self, url: str, **kwargs: Any) -> FakeResponse | None:
+            events.append(("goto", self.index))
+            return await super().goto(url, **kwargs)
+
+    class CookieContext(FakeContext):
+        def __init__(self, index: int, html: str) -> None:
+            super().__init__(CookiePage(index, html))
+            self.index = index
+
+        async def add_cookies(self, applied: list[StorageStateCookie]) -> None:
+            assert applied == [{**cookies[0], "expires": -1}]
+            events.append(("cookies", self.index))
+
+    contexts = [CookieContext(0, CHALLENGE_HTML), CookieContext(1, EMPTY_HTML)]
+    session = FakeSession(*contexts)
+
+    outcome = await fetch_via_camoufox(
+        session, "https://example.com/empty", html=True, cookies=cookies
+    )
+
+    assert outcome.body == EMPTY_HTML
+    assert outcome.stage_failures == ("captcha",)
+    assert events == [("cookies", 0), ("goto", 0), ("cookies", 1), ("goto", 1)]
+    assert all(context.close_calls == 1 for context in contexts)
+
+
+@pytest.mark.parametrize("html", [False, True])
 @pytest.mark.parametrize("status_code", [404, 503])
-async def test_fetch_via_camoufox_does_not_retry_http_error_status(status_code: int) -> None:
+async def test_fetch_via_camoufox_does_not_retry_http_error_status(
+    status_code: int, html: bool
+) -> None:
     context = FakeContext(FakePage(status=status_code))
     session = FakeSession(context)
 
     with pytest.raises(BackendFailedError) as exc_info:
-        await fetch_via_camoufox(session, "https://example.com/missing")
+        await fetch_via_camoufox(session, "https://example.com/missing", html=html)
 
     assert exc_info.value.error == f"http {status_code}"
     assert exc_info.value.stage_failures == (f"http {status_code}",)

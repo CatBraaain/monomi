@@ -60,7 +60,7 @@ class CamoufoxOutcome(BackendOutcome):
 class _CamoufoxSuccess:
     kind: Literal["success"]
     url: str
-    markdown: str
+    body: str
 
 
 @dataclass(frozen=True)
@@ -102,6 +102,7 @@ async def fetch_via_camoufox(
     url: str,
     *,
     cookies: list[StorageStateCookie] | None = None,
+    html: bool = False,
     challenge_checker: Callable[[str], bool] | None = None,
     extractor: Callable[[str, str], tuple[str | None, str | None]] | None = None,
 ) -> BackendOutcome:
@@ -119,7 +120,7 @@ async def fetch_via_camoufox(
                 await session.ensure_started()
 
             attempt_started_at = time.monotonic()
-            outcome = await _run_camoufox_attempt(session, url, cookies, checker, extract_fn)
+            outcome = await _run_camoufox_attempt(session, url, cookies, checker, extract_fn, html)
         except BrowserConnectionError as exc:
             reason = redact_browser_secrets(str(exc))
             raise BackendFailedError(reason, stage_failures=(*stage_failures, reason)) from exc
@@ -127,7 +128,7 @@ async def fetch_via_camoufox(
         if outcome.kind == "success":
             return CamoufoxOutcome(
                 attempt_started_at=attempt_started_at,
-                body=outcome.markdown,
+                body=outcome.body,
                 url=outcome.url,
                 stage_failures=tuple(stage_failures),
             )
@@ -153,6 +154,7 @@ async def _run_camoufox_attempt(
     cookies: list[StorageStateCookie] | None,
     challenge_checker: Callable[[str], bool],
     extractor: Callable[[str, str], tuple[str | None, str | None]],
+    html: bool,
 ) -> _AttemptOutcome:
     context: Any = None
     try:
@@ -179,7 +181,7 @@ async def _run_camoufox_attempt(
         if status_code is not None and _HTTP_ERROR_MIN <= status_code <= _HTTP_ERROR_MAX:
             return _CamoufoxFailure(kind="failure", reason=f"http {status_code}", retryable=False)
 
-        return await _wait_and_extract(page, challenge_checker, extractor)
+        return await _wait_and_extract(page, challenge_checker, extractor, html)
     finally:
         if context is not None:
             await close_context_safely(context)
@@ -206,6 +208,7 @@ async def _wait_and_extract(
     page: Any,
     challenge_checker: Callable[[str], bool],
     extractor: Callable[[str, str], tuple[str | None, str | None]],
+    html: bool,
 ) -> _AttemptOutcome:
     loaded = await _wait_for_stage(page, "load", PAGE_LOAD_WAIT_SEC, challenge_checker)
     if loaded.failure is not None:
@@ -217,6 +220,9 @@ async def _wait_and_extract(
         return _open_failure(idle.last_read_error or TimeoutError())
 
     final_url, final_html = idle.snapshot
+    if html:
+        return _CamoufoxSuccess(kind="success", url=final_url, body=final_html)
+
     try:
         title, body = extractor(final_html, final_url)
     except _EXTRACT_ERRORS as exc:
@@ -230,7 +236,7 @@ async def _wait_and_extract(
         return _CamoufoxFailure(kind="failure", reason="no content", retryable=False)
 
     markdown = format_camoufox_markdown(final_url, body, title)
-    return _CamoufoxSuccess(kind="success", url=final_url, markdown=markdown)
+    return _CamoufoxSuccess(kind="success", url=final_url, body=markdown)
 
 
 async def _wait_for_stage(

@@ -163,6 +163,93 @@ async def test_site_failure_opens_original_url_and_preserves_failed_stages(
     assert result.fallbacks == [FetchFallback(backend, error) for error in errors]
 
 
+async def test_execute_fetch_html_bypasses_adapters_and_omits_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "https://github.com/owner/repo?view=readme#section"
+    final_url = "https://github.com/owner/repo/final"
+    rendered_html = "<html>\n# Not a Markdown title\n</html>\n"
+    cookies: list[StorageStateCookie] = [
+        {"name": "session", "value": "private", "domain": "github.com", "path": "/"}
+    ]
+    session = SpyBrowserSession()
+
+    async def browser(
+        browser_session: Any,
+        input_url: str,
+        *,
+        cookies: list[StorageStateCookie] | None = None,
+        html: bool = False,
+    ) -> BackendOutcome:
+        assert browser_session is session
+        assert input_url == url
+        assert cookies == [
+            {"name": "session", "value": "private", "domain": "github.com", "path": "/"}
+        ]
+        assert html is True
+        return BackendOutcome(body=rendered_html, url=final_url, stage_failures=("captcha",))
+
+    async def unexpected_adapter(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        pytest.fail("HTML must bypass site-specific adapters")
+
+    monkeypatch.setattr(camoufox_backend, "fetch_via_camoufox", browser)
+    result = await execute_fetch(
+        url,
+        session=session,
+        cookies=cookies,
+        html=True,
+        backend_overrides={"github": unexpected_adapter},
+    )
+
+    assert result.backend == "camoufox"
+    assert result.url == final_url
+    assert result.body == rendered_html
+    assert result.title is None
+    assert result.fallbacks == [FetchFallback("camoufox", "captcha")]
+
+
+async def test_execute_fetch_html_bypasses_adapters_without_cookies() -> None:
+    seen_routes: list[RouteMatch] = []
+
+    async def browser(route: RouteMatch, _session: Any) -> BackendOutcome:
+        seen_routes.append(route)
+        return BackendOutcome(body="<html>page</html>")
+
+    async def unexpected_adapter(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        pytest.fail("HTML must bypass site-specific adapters")
+
+    url = "https://github.com/owner/repo?view=readme#section"
+    response = await execute_fetch(
+        url,
+        html=True,
+        session=SpyBrowserSession(),
+        backend_overrides={"github": unexpected_adapter, "camoufox": browser},
+    )
+
+    assert response.backend == "camoufox"
+    assert seen_routes == [
+        RouteMatch(backends=("camoufox",), normalized_url=url, params={}, input_url=url)
+    ]
+
+
+async def test_execute_fetch_html_does_not_fall_back_to_adapters_after_failure() -> None:
+    async def browser(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        raise BackendFailedError("captcha", stage_failures=("captcha", "captcha"))
+
+    async def unexpected_adapter(_route: RouteMatch, _session: Any) -> BackendOutcome:
+        pytest.fail("HTML must bypass site-specific adapters")
+
+    with pytest.raises(FetchFailedError) as failure:
+        await execute_fetch(
+            "https://github.com/owner/repo",
+            html=True,
+            session=SpyBrowserSession(),
+            backend_overrides={"github": unexpected_adapter, "camoufox": browser},
+        )
+
+    assert failure.value.failures == [FetchFallback("camoufox", "captcha")]
+
+
 async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -385,9 +472,10 @@ async def test_execute_fetch_propagates_browser_launch_error_and_closes_owned_se
     assert created_sessions[0].close_calls == 1
 
 
-async def test_execute_fetch_raises_invalid_fetch_url_error_for_bad_url() -> None:
+@pytest.mark.parametrize("html", [False, True])
+async def test_execute_fetch_raises_invalid_fetch_url_error_for_bad_url(html: bool) -> None:
     with pytest.raises(InvalidFetchUrlError):
-        await execute_fetch("not-a-url")
+        await execute_fetch("not-a-url", html=html)
 
 
 async def test_fetch_http_returns_response_with_default_user_agent_and_follows_redirects() -> None:
@@ -498,8 +586,9 @@ def test_format_error_reason_normalizes_timeouts_and_multiline_messages() -> Non
 
 
 @pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("html", [False, True])
 async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
-    monkeypatch: pytest.MonkeyPatch, retry: bool
+    monkeypatch: pytest.MonkeyPatch, retry: bool, html: bool
 ) -> None:
     now = 0.0
     clock = SimpleNamespace(monotonic=lambda: now)
@@ -556,15 +645,22 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
     response = await execute_fetch(
         "https://example.com/start",
         session=session,
+        html=html,
         backend_overrides={"rss": fake_rss},
     )
 
     assert response.backend == "camoufox"
     assert response.url == "https://example.com/redirected-guide"
-    assert response.title == "Example Field Guide"
-    expected_failures = [
-        FetchFallback(backend="rss", error="response is not a feed (no RSS/Atom entries)")
-    ]
+    if html:
+        assert response.title is None
+        assert response.body == ARTICLE_HTML
+        expected_failures = []
+    else:
+        assert response.title == "Example Field Guide"
+        assert "northern visitors arrive in early spring" in response.body
+        expected_failures = [
+            FetchFallback(backend="rss", error="response is not a feed (no RSS/Atom entries)")
+        ]
     if retry:
         expected_failures.append(FetchFallback(backend="camoufox", error="timeout"))
     assert response.fallbacks == expected_failures
