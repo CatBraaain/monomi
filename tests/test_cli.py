@@ -376,24 +376,8 @@ def test_search_signal_during_final_close_still_closes_connection(
     assert [session.is_closed for session in fake_sessions] == [True]
 
 
-def test_fetch_prints_markdown_with_single_trailing_newline(
-    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
-) -> None:
-    calls = _stub_execute_fetch(monkeypatch, _fetch_response(body="# Title\n\nBody"))
-
-    with _captured_output() as (stdout, stderr):
-        exit_code = cli.main(["fetch", "https://example.com/"])
-
-    assert exit_code == 0
-    assert stdout.getvalue() == "# Title\n\nBody\n"
-    assert calls == ["https://example.com/"]
-    assert stderr.getvalue() == ""
-    assert [session.is_closed for session in fake_sessions] == [True]
-
-
-@pytest.mark.parametrize("args", [[], ["--json"]])
 def test_fetch_html_preserves_rendered_body(
-    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession], args: list[str]
+    monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
     from stealthweb.fetch.types import BackendOutcome
 
@@ -402,24 +386,21 @@ def test_fetch_html_preserves_rendered_body(
     browser = AsyncMock(return_value=BackendOutcome(body=html, url=url))
     monkeypatch.setattr("stealthweb.fetch.camoufox_backend.fetch_via_camoufox", browser)
     with _captured_output() as (stdout, stderr):
-        assert cli.main(["fetch", url, "--format", "html", *args]) == 0
+        assert cli.main(["fetch", url, "--format", "html"]) == 0
     browser.assert_awaited_once_with(fake_sessions[0], url, cookies=[], html=True)
     assert stderr.getvalue() == ""
-    if args:
-        payload = json.loads(stdout.getvalue())
-        assert payload["body"] == html
-        assert "title" not in payload
-    else:
-        assert stdout.getvalue() == html + "\n"
+    payload = json.loads(stdout.getvalue())
+    assert payload["body"] == html
+    assert "title" not in payload
 
 
 def test_fetch_prints_json(
     monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
-    _stub_execute_fetch(monkeypatch, _fetch_response())
+    calls = _stub_execute_fetch(monkeypatch, _fetch_response())
 
     with _captured_output() as (stdout, stderr):
-        exit_code = cli.main(["fetch", "https://example.com/", "--json"])
+        exit_code = cli.main(["fetch", "https://example.com/"])
 
     assert exit_code == 0
     assert json.loads(stdout.getvalue()) == {
@@ -431,19 +412,21 @@ def test_fetch_prints_json(
         "fallbacks": [{"backend": "RSS", "error": "http 403"}],
     }
     assert stdout.getvalue().count("\n") == 1
+    assert stdout.getvalue().endswith("\n")
     assert stderr.getvalue() == ""
+    assert calls == ["https://example.com/"]
+    assert [session.is_closed for session in fake_sessions] == [True]
 
 
 @pytest.mark.parametrize(
-    "site, status, args",
-    [("GitHub", 403, []), ("GitHub", 429, ["--json"]), ("GitLab", 429, ["--json"])],
+    "site, status",
+    [("GitHub", 403), ("GitHub", 429), ("GitLab", 429)],
 )
 def test_rate_limit_hint_preserves_browser_result(
     monkeypatch: pytest.MonkeyPatch,
     fake_sessions: list[_FakeSession],
     site: str,
     status: int,
-    args: list[str],
 ) -> None:
     from stealthweb.fetch.types import BackendOutcome
 
@@ -465,7 +448,7 @@ def test_rate_limit_hint_preserves_browser_result(
     monkeypatch.setattr("stealthweb.fetch.camoufox_backend.fetch_via_camoufox", browser)
 
     with _captured_output() as (stdout, stderr):
-        exit_code = cli.main(["fetch", url, *args])
+        exit_code = cli.main(["fetch", url])
 
     assert exit_code == 0
     api.assert_awaited_once()
@@ -474,15 +457,12 @@ def test_rate_limit_hint_preserves_browser_result(
     assert warning.startswith(f"Warning: http {status}: {site} API rate limit")
     assert warning.count(login) == 1
     assert "higher limit" in warning
-    if args:
-        payload = json.loads(stdout.getvalue())
-        assert payload["body"] == body
-        assert payload["backend"] == "camoufox+trafilatura"
-        assert payload["fallbacks"] == [
-            {"backend": site, "error": warning.removeprefix("Warning: ").strip()}
-        ]
-    else:
-        assert stdout.getvalue() == body + "\n"
+    payload = json.loads(stdout.getvalue())
+    assert payload["body"] == body
+    assert payload["backend"] == "camoufox+trafilatura"
+    assert payload["fallbacks"] == [
+        {"backend": site, "error": warning.removeprefix("Warning: ").strip()}
+    ]
 
 
 def test_fetch_invalid_url_prints_one_line_to_stderr(
@@ -731,7 +711,9 @@ def test_fetch_reconfigures_cp932_stdout_to_utf8(
         exit_code = cli.main(["fetch", "https://example.com/"])
 
     assert exit_code == 0
-    assert stdout_buffer.getvalue().decode("utf-8") == "# Café\n\nWeather · 🚀\n"
+    stdout = stdout_buffer.getvalue().decode("utf-8")
+    assert "Café" in stdout and "🚀" in stdout
+    assert json.loads(stdout)["body"] == "# Café\n\nWeather · 🚀"
     assert stderr_buffer.getvalue() == b""
 
 

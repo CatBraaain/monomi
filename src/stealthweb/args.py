@@ -30,7 +30,6 @@ class SearchCommand:
 @dataclass(frozen=True)
 class FetchCommand:
     url: str
-    json_output: bool = False
     no_adapters: bool = False
     cookie_file: str | None = None
     format: str = "markdown"
@@ -44,7 +43,6 @@ class CrawlCommand:
     external_depth: str | None = None
     internal_host_regex: str | None = None
     limit: str | None = None
-    json_output: bool = False
     respect_robots: bool = False
     format: str = "markdown"
     output_dir: str | None = None
@@ -161,13 +159,12 @@ def _parse_search(rest: Sequence[str]) -> SearchCommand:
 
 def _parse_fetch(rest: Sequence[str]) -> FetchCommand:
     tokens = _tokenize(
-        rest, value_flags=("--cookies", "--format"), boolean_flags=("--no-adapters", "--json")
+        rest, value_flags=("--cookies", "--format"), boolean_flags=("--no-adapters",)
     )
     if tokens is None or len(tokens.positionals) != 1:
         raise UsageError(usage.FETCH_USAGE)
     return FetchCommand(
         url=tokens.positionals[0],
-        json_output="--json" in tokens.booleans,
         no_adapters="--no-adapters" in tokens.booleans,
         cookie_file=tokens.values.get("--cookies"),
         format=_parse_format(tokens, FETCH_FORMATS),
@@ -185,7 +182,7 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
             "--format",
             "--output-dir",
         ),
-        boolean_flags=("--respect-robots", "--json"),
+        boolean_flags=("--respect-robots",),
     )
     if tokens is None or len(tokens.positionals) != 1:
         raise UsageError(usage.CRAWL_USAGE)
@@ -199,7 +196,6 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
         respect_robots="--respect-robots" in tokens.booleans,
         format=_parse_format(tokens, CRAWL_FORMATS),
         output_dir=tokens.values.get("--output-dir"),
-        json_output="--json" in tokens.booleans,
     )
 
 

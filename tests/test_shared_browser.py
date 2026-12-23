@@ -155,7 +155,7 @@ def test_feed_fetch_skips_the_slot_and_server(server: FakeServer, capsys) -> Non
     server.rss.side_effect = None
     server.rss.return_value = BackendOutcome(body="Feed")
     assert cli.main(["fetch", ARTICLE_URL]) == 0
-    assert capsys.readouterr().out == "Feed\n"
+    assert json.loads(capsys.readouterr().out)["body"] == "Feed"
     assert server.events == []
     server.connect.assert_not_awaited()
 
@@ -195,7 +195,7 @@ def test_disconnect_rechecks_the_server_in_the_same_slot(
     initial_contexts = [first]
     page = first.new_page.return_value
     if command == "search":
-        args = ["search", "query"]
+        args = ["search", "query", "--json"]
         initial_contexts.extend(server.context() for _ in ENGINES[1:])
         page.content.side_effect = PlaywrightError("Browser disconnected")
         second = server.context()
@@ -204,7 +204,7 @@ def test_disconnect_rechecks_the_server_in_the_same_slot(
         page.goto.side_effect = PlaywrightError("Browser disconnected")
         second = server.context(ARTICLE_HTML)
     server.connect.side_effect = [server.browser(*initial_contexts), server.browser(second)]
-    assert cli.main([*args, "--json"]) == 0
+    assert cli.main(args) == 0
     stdout, stderr = capsys.readouterr()
     response = json.loads(stdout)
     if command == "search":

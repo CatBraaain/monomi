@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import math
 import os
 import signal
@@ -181,7 +182,6 @@ CRAWL_INPUT_SCHEMA: dict[str, Any] = {
 CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "urls": {"type": "array", "items": {"type": "string"}},
         "links": {
             "type": "array",
             "items": {
@@ -209,9 +209,9 @@ CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
-        "timedOut": {"type": "boolean"},
+        "timedOut": {"type": "boolean", "const": True},
     },
-    "required": ["urls", "links"],
+    "required": ["links"],
     "additionalProperties": False,
 }
 
@@ -495,7 +495,7 @@ class McpToolRuntime:
                     cookies=cookies,
                     deadline=deadline,
                 )
-                return _text_result(response.body, format_fetch_json(response))
+                return _json_result(format_fetch_json(response))
             except (SearchFailedError, FetchFailedError, CrawlError) as exc:
                 return _tool_error(str(exc))
             except BrowserLaunchError as exc:
@@ -618,11 +618,15 @@ def _text_result(text: str, structured_content: dict[str, Any]) -> types.CallToo
     )
 
 
+def _json_result(structured_content: dict[str, Any]) -> types.CallToolResult:
+    return _text_result(json.dumps(structured_content, ensure_ascii=False), structured_content)
+
+
 def _crawl_result(progress: CrawlProgress, *, timed_out: bool = False) -> types.CallToolResult:
     structured_content = progress.as_json()
     if timed_out:
         structured_content["timedOut"] = True
-    return _text_result(progress.as_text(), structured_content)
+    return _json_result(structured_content)
 
 
 def _timeout_message(timeout_sec: float) -> str:

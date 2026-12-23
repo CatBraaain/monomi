@@ -8,8 +8,8 @@ usage:
 
 ```
 usage: stealthweb search "<query>" [--lang <code>] [--json]
-       stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>] [--json]
-       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--json]
+       stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]
+       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots]
        stealthweb display show
        stealthweb display hide
        stealthweb server start [--port <port>]
@@ -160,7 +160,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 
 | 条件 | 結果 |
 | --- | --- |
-| 成功 | 結果（Markdown、HTML、URL 一覧、保存先一覧、JSON、ws エンドポイント、VNC の接続先）だけを stdout へ出力し、終了コード 0 で終わる。各サブコマンドの表に stdout への出力が無いときは、stdout には何も出さない |
+| 成功 | 結果（Markdown、JSON、ws エンドポイント、VNC の接続先）だけを stdout へ出力し、終了コード 0 で終わる。各サブコマンドの表に stdout への出力が無いときは、stdout には何も出さない |
 | 失敗 | エラーの内容を 1行の stderr へ出力し、stdout には何も出さず、終了コード 1 で終わる |
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログなど） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
@@ -298,19 +298,19 @@ Google は `hl` に常に `<code>` を設定する。Google の `gl`、Startpage
 
 ## `fetch` と `crawl` の出力形式
 
-CLI の `--format` と MCP の `format` は次の文字列を受け付ける。CLI の `--json` は形式を変えず、結果を単一の JSON オブジェクトにする。
+成功時は CLI の stdout に単一の JSON オブジェクトを出力する。CLI の `--format` と MCP の `format` は、結果に含める内容を次の値で指定する。
 
 | 値 | 結果 |
 | --- | --- |
 | `markdown`（既定） | Markdown。`md` も同じ意味とする |
 | `html` | JavaScript 実行後の DOM を HTML にしたもの。HTTP 応答の原文ではない |
-| `links`（`crawl` のみ） | 発見した URL の一覧 |
+| `links`（`crawl` のみ） | 発見したリンクの情報のみ |
 
 CLI で形式が不正な場合はブラウザを起動せず、理由を stderr に 1行出力して終了コード 1 で終わる。
 
 ## `stealthweb crawl <url>`
 
-起点 URL と、訪問したページのリンク先 URL を収集する。各ページは JavaScript が有効な常駐ブラウザで開き、描画後のリンクを抽出する。
+起点 URL から巡回し、訪問したページのリンクを収集する。各ページは JavaScript が有効な常駐ブラウザで開き、描画後のリンクを抽出する。
 
 ### 入力と範囲
 
@@ -324,7 +324,6 @@ CLI で形式が不正な場合はブラウザを起動せず、理由を stderr
 | `--respect-robots` | `robots.txt` に従って収集と訪問を制限する。省略時は規則を取得せず、制限を加えない |
 | `--format <format>` | 「`fetch` と `crawl` の出力形式」に従う |
 | `--output-dir <dir>` | 各ページを指定ディレクトリに保存する。空文字列と `links` との併用は入力エラー |
-| `--json` | 巡回結果を JSON で出力する |
 
 正規表現は小文字に正規化された URL のホスト名だけに検索として照合する。ポート、パス、クエリ、フラグメントは照合しない。一致したホストを内部、不一致を外部とする。任意の正規表現は既定値を置き換える。起点は正規表現に一致しない場合も訪問対象とする。
 
@@ -353,13 +352,13 @@ URL、正規表現、数値または保存指定が不正な場合は、ブラ�
 3. リンク先が内部なら収集する。外部なら `--external-depth` が指定されたときに収集する。収集した URL のうち、対応する深さが上限以内のものを訪問候補にする。訪問深さが上限のページでもリンクは抽出し、上限を超えるリンク先も収集する。
 4. 候補を訪問する直前に訪問済みか確認する。各 URL の訪問は失敗した場合も含めて高々 1回とし、最初に訪問可能になった経路の深さを使う。訪問数が `--limit` に達したら新たなページを開かず、最後に訪問したページからの抽出を完了して、巡回結果を出力する。
 
-リンクの収集対象はページの DOM にある `href` を持つ `a` 要素のリンク先で、ブラウザのベース URL に対して解決した `http:`・`https:` の絶対 URL とする。起点もブラウザの URL 解決により絶対 URL とする。ブラウザが解決した URL をそのまま使い、フラグメントを保持する。リンク先として発見した異なるフラグメントの URL は別の URL として扱い、SPA のハッシュルートも訪問できる。URL の文字列が同じものは重複を除き、起点を先頭に、以降は最初の発見順で記録する。
+リンクの収集対象はページの DOM にある `href` を持つ `a` 要素のリンク先で、ブラウザのベース URL に対して解決した `http:`・`https:` の絶対 URL とする。起点もブラウザの URL 解決により絶対 URL とする。ブラウザが解決した URL をそのまま使い、フラグメントを保持する。リンク先として発見した異なるフラグメントの URL は別の URL として扱い、SPA のハッシュルートも訪問できる。訪問済みかどうかは URL の文字列が一致するかで判定する。
 
 各ページは `DOMContentLoaded` まで開き、`load` と `networkidle` をそれぞれ最大 5秒待つ。その後、ページを 1画面分ずつスクロールし、各回 500ms と `networkidle`（最大 2秒）を同時に待つ。スクロール前と各回の待機後にリンクを収集する。文書の高さも各回の待機後に確認する。ページ末尾に到達し、2回連続で文書の高さが変わらなければ終了する。無限に伸びるページでも最大 20回のスクロールで終了する。
 
 ### リダイレクト・自動遷移と失敗
 
-HTTP リダイレクトの各移動先は、移動前に内部・外部の範囲と深さを判定する。起点以外の訪問では、その訪問候補を発見したページの深さを基準に、移動先の種類に対応する深さを 1 増やす。起点のリダイレクトでは内部深さ 0、外部深さ 0 を基準とし、内部への移動は内部深さ 0、外部への移動は外部深さ 1 とする。移動先はリンクと同じ条件で収集する。内部・外部の指定や深さによって訪問範囲外になる移動先にはアクセスせず、その訪問を失敗とする。リダイレクト先が訪問済みなら再訪問せず、その訪問を終える。アクセスしたリダイレクト元と移動先の URL はいずれも訪問済みとして記録する。HTTP リダイレクトを含む移動は、最終文書までを訪問数の 1件として数える。
+HTTP リダイレクトの各移動先は、移動前に内部・外部の範囲と深さを判定する。起点以外の訪問では、その訪問候補を発見したページの深さを基準に、移動先の種類に対応する深さを 1 増やす。起点のリダイレクトでは内部深さ 0、外部深さ 0 を基準とし、内部への移動は内部深さ 0、外部への移動は外部深さ 1 とする。内部・外部の指定や深さによって訪問範囲外になる移動先にはアクセスせず、その訪問を失敗とする。リダイレクト先が訪問済みなら再訪問せず、その訪問を終える。アクセスしたリダイレクト元と移動先の URL はいずれも訪問済みとして記録する。HTTP リダイレクトを含む移動は、最終文書までを訪問数の 1件として数える。
 
 JavaScript や meta refresh などによる別文書への自動遷移は止める。別のウィンドウを開く自動遷移も同様とする。自動遷移を理由に移動先 URL を収集したり、訪問候補にしたりしない。移動先を DOM のリンクとして発見した場合は「収集と訪問」に従う。自動遷移を止めただけでは元ページを失敗としない。
 
@@ -371,22 +370,20 @@ JavaScript や meta refresh などによる別文書への自動遷移は止め�
 
 ページの内容は訪問順に、スクロール終了時の URL と HTML から取得する。再訪問やサイト別 backend の呼び出しは行わない。訪問に失敗したページと、リンクを発見しただけのページはページの結果に含めない。`markdown` は `fetch` の Camoucat 経路と同じ抽出・整形を使う。本文が空のときはタイトル（取得できた場合）と URL を残す。抽出例外は訪問の失敗として扱う。
 
-| 指定 | 通常出力 | `--json` |
-| --- | --- | --- |
-| `markdown` | 各ページの Markdown を空行で区切る | `pages` に各ページの `url` と `body`（Markdown）を持つオブジェクトを並べる |
-| `html` | 各ページの URL 行と HTML を組にし、組を空行で区切る | `pages` の `body` を HTML とする |
-| `--output-dir` 指定時 | URL と保存先をタブで区切り、1ページ1行で出力する | `pages` の `body` の代わりに `path`（保存先）を返す |
-| `links` | 起点と発見した URL を記録順に 1行1件で出力する | `pages` は含めない |
+どの形式でも、収集した DOM のリンクを配列 `links` で返す。`links` 形式以外では、訪問順のページの配列 `pages` も返す。各配列は該当する項目がなければ空配列とする。`pages` の各項目は次の文字列フィールドを持つオブジェクトとする。
 
-JSON にはどの形式でも、記録順の URL 一覧 `urls` と、収集した DOM のリンクの一覧 `links` を含める。各配列は該当する項目がなければ空配列とする。`pages` はオブジェクトの配列で、各オブジェクトのフィールド値はすべて文字列とする。
+| 指定 | `pages` の各項目 |
+| --- | --- |
+| `markdown` | `url` と `body`（Markdown） |
+| `html` | `url` と `body`（HTML） |
+| `--output-dir` 指定時 | `url` と `path`（保存先） |
 
 保存先ディレクトリがなければ作成する。各ページの `body` だけを UTF-8 で別々のファイルに保存する。拡張子は Markdown なら `.md`、HTML なら `.html` とする。既存ファイルは上書きしない。保存に失敗したら巡回を中止し、保存先と理由を stderr に 1行出力して終了コード 1 で終わる。保存済みのファイルは残す。
 
-`--format links --json` の出力例:
+`--format links` の出力例:
 
 ```json
 {
-  "urls": ["https://example.com/", "https://example.com/001.pdf"],
   "links": [
     {
       "url": "https://example.com/001.pdf",
@@ -401,11 +398,11 @@ JSON にはどの形式でも、記録順の URL 一覧 `urls` と、収集し�
 
 | 項目 | 値 |
 | --- | --- |
-| `url` | `urls` に含まれるリンク先の絶対 URL。HTTP リダイレクトがあってもリンクが指す URL を使う |
+| `url` | リンク先の絶対 URL。HTTP リダイレクトがあってもリンクが指す URL を使う |
 | `text` | `a` 要素の表示テキスト。前後の空白を除き、連続する空白や改行は半角空白 1文字にまとめる。表示テキストがなければ空文字列 |
 | `found_on` | リンクを掲載する訪問ページの絶対 URL。HTTP リダイレクト後は最終文書の URL を使い、同一文書内の自動的な変化では訪問時の URL を保つ |
 
-`links` は 3項目の組ごとに最初の発見順で 1件ずつ返す。同じリンク先でも表示名か掲載元が異なれば別の項目とする。起点や HTTP リダイレクト先など、DOM のリンクとして発見していない URL は `urls` に含め、`links` には含めない。
+`links` は 3項目の組ごとに最初の発見順で 1件ずつ返す。同じリンク先でも表示名か掲載元が異なれば別の項目とする。起点や HTTP リダイレクト先など、DOM のリンクとして発見していない URL は `links` に含めない。
 
 ## `stealthweb fetch <url>`
 
@@ -417,8 +414,6 @@ URL と CLI のオプションまたは MCP の引数に応じて、サイト別
 | --- | --- | --- |
 | `<url>` が `http:` または `https:` の絶対 URL である | 取得 | 「経路の選択」に従って backend を順に試行し、最初に成功した試行の結果を出力する |
 | `<url>` が `http:`・`https:` の絶対 URL でない | 実行 | エラー 1行を stderr へ出力し、終了コード 1 で終了する |
-| `--json` がある | 出力 | 単一の JSON を stdout へ出力する |
-| `--json` が無い | 出力 | 「`fetch` と `crawl` の出力形式」で選んだ Markdown または HTML を stdout へ出力する |
 | 試行が失敗し、経路に次の backend がある | 取得 | 失敗した試行を `fallbacks` に記録し、次の backend を試行する |
 | 経路の最後の backend の試行が失敗した | 実行 | `Fetch failed: <backend>: <失敗理由>; <backend>: <失敗理由>` の形の 1行を stderr へ出力し、終了コード 1 で終わる。失敗理由は backend ごとに最後に失敗した段のものを、試行順に並べる |
 
@@ -496,7 +491,7 @@ API を匿名で呼び、次の条件を満たしたときだけ、`http <ステ
 
 ### `url` の正規化
 
-Markdown の `- URL:`・`- Permalink:` と `--json` の `url` には、経路ごとに次の値を使う。
+Markdown の `- URL:`・`- Permalink:` と JSON の `url` には、経路ごとに次の値を使う。
 
 | 経路 | 値 |
 | --- | --- |
@@ -578,7 +573,7 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 <body>
 ```
 
-### `--json` の出力
+### JSON の出力
 
 ```json
 {
@@ -795,8 +790,8 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 | ツール | `structuredContent` と `outputSchema` | `content` |
 | --- | --- | --- |
 | `search` | CLI の `--json` と同じオブジェクト。`query`・`engines`・`tookMs`・`results` は必須、`errors` は任意とする。`outputSchema` は各結果の必須フィールドを含めてこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
-| `fetch` | CLI の `fetch --json` と同じオブジェクト。`url`・`backend`・`body`・`tookMs` は必須とし、`title` と `fallbacks` は任意とする。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ Markdown または HTML の `type: "text"` のブロック 1個 |
-| `crawl` | CLI の `crawl --json` と同じオブジェクトに `timedOut`（任意、真偽値。時間切れで終わったときにだけ `true` で含める）を加えた形。`urls`・`links` と各リンクの 3項目は必須とし、`format` が `links` 以外では `pages` も必須とする。`outputSchema` はこの形を定義する | CLI の `--json` が無いときと同じ巡回結果の `type: "text"` のブロック 1個 |
+| `fetch` | CLI の `fetch` と同じオブジェクト。`url`・`backend`・`body`・`tookMs` は必須とし、`title` と `fallbacks` は任意とする。`outputSchema` はこの形を定義する | `structuredContent` と同じオブジェクトを JSON で表した `type: "text"` のブロック 1個 |
+| `crawl` | CLI の `crawl` と同じオブジェクトに、時間切れで終わったときだけ `timedOut: true` を加える。`links` と各リンクの 3項目は必須とし、`format` が `links` 以外では `pages` も必須とする。`outputSchema` はこの形を定義する | `structuredContent` と同じオブジェクトを JSON で表した `type: "text"` のブロック 1個 |
 | `browse` | CLI の `stdout`・`stderr`（文字列）と `exitCode`（整数）を必須とする | stdout をテキストブロック 1個で返す。stderr が空でなければ続けて別のテキストブロックで返す |
 
 `browse` は CLI の終了コード 0 を成功とする。CLI が出力内で操作の失敗を報告した場合も、その内容をそのまま返す。スナップショットや画像の出力先は CLI に従う。
@@ -815,7 +810,7 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 | `crawl` 以外のツールで、サーバー側の呼び出し全体の上限（300 秒）に達した | ツールエラーで、呼び出し全体の `timeout` を返す。新しい試行は開始せず、処理を中止する。`search`・`fetch` は呼び出しが使っているブラウザコンテキストを閉じる |
 | `crawl` の保存に失敗した | ツールエラーで保存先と理由を返す。保存済みのファイルは残す |
 | `crawl` の起点の訪問が失敗した | ツールエラーで、CLI が起点の失敗で stderr に出すエラーと同じ内容を返す。結果は返さない |
-| `crawl` の `timeout` の上限に達した | `robots.txt` の取得中や `Crawl-delay` の待機中も、ツールエラーにせず、その時点までに収集した URL を `urls` に、リンク情報を `links` に、取得または保存を終えたページを `format` が `links` 以外では `pages` に含め、`timedOut: true` を付ける。`content` は同じ途中結果を通常出力の形式で返す。起点 URL はブラウザで絶対 URL に解決した時点で収集済みとし、訪問の完了を待たない。ただし `respectRobots` が `true` なら起点を含め許可の確認が済んだ URL だけを収集済みとする。呼び出しが使っているブラウザコンテキストを閉じる |
+| `crawl` の `timeout` の上限に達した | `robots.txt` の取得中や `Crawl-delay` の待機中も、ツールエラーにせず `timedOut: true` を付けて途中結果を返す。`links` にはその時点までに収集したリンクを含める。`respectRobots` が `true` なら許可の確認が済んだリンクに限る。`format` が `links` 以外では、取得または保存を終えたページを `pages` に含める。呼び出しが使っているブラウザコンテキストを閉じる |
 | 枠の空き待ち、または処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止する。`search`・`fetch`・`crawl` はその呼び出しが使っているブラウザコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
 
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。

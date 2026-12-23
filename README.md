@@ -3,7 +3,8 @@
 stealthweb is a CLI that searches the web and fetches page content with [Camoucat](https://github.com/daijro/camoucat), a browser that is hard to detect as a robot. No API keys are required. Developers and coding agents can run these commands from the terminal:
 
 - `search`: Combine results from Google, Startpage, DuckDuckGo, Bing, and Brave and output them as Markdown or JSON.
-- `fetch`: Output the main content of a page as Markdown. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
+- `fetch`: Return page content and metadata as JSON. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
+- `crawl`: Follow links from a starting URL and return links and pages as JSON.
 - `display`: Start or stop screen sharing for the shared browser (Linux only).
 - `server`: Manage the local Playwright server that runs the shared browser.
 - `browse`: Control the shared browser with the built-in Playwright CLI.
@@ -83,7 +84,7 @@ stealthweb fetch https://hnrss.org/newest
 stealthweb fetch https://github.com/daijro/camoufox --no-adapters
 stealthweb fetch https://example.com/ --cookies cookies.json
 stealthweb fetch https://example.com/ --cookies cookies.txt
-stealthweb fetch <url> --json
+stealthweb fetch https://example.com/ --format html
 ```
 
 Pass an absolute `http:` or `https:` URL. By default, `fetch` uses a site-specific adapter when one matches the URL. For example, it uses the FxTwitter API v2 to retrieve public X posts and replies without signing in. It opens X search results and user pages directly in Camoucat. For GitHub, it uses Camoucat if the API fails.
@@ -93,17 +94,43 @@ For URLs that do not match a site-specific adapter, `fetch` first checks for an 
 - `--no-adapters` opens the URL directly in Camoucat. It skips both site-specific adapters and the feed check.
 - `--cookies <file>` also enables `--no-adapters`. It detects the file format automatically: Playwright storage state JSON or Netscape `cookies.txt`. It uses only cookies that apply to the URL's host, and only for this request.
 
-Example output when using Camoucat (`- URL:` is the first line when no title is found):
+`fetch` returns one JSON object. The `body` field contains Markdown by default (`--format markdown` or `--format md`). Use `--format html` to get the HTML after JavaScript runs in Camoucat. Example output for `stealthweb fetch https://example.com/ --no-adapters`:
 
-```markdown
-# An overview of HTTP
-
-- URL: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Overview
-
-HTTP is a protocol for fetching resources such as HTML documents.
+```json
+{
+  "url": "https://example.com/",
+  "backend": "camoufox+trafilatura",
+  "title": "Example Domain",
+  "body": "# Example Domain\n\n- URL: https://example.com/\n\nThis domain is for use in documentation examples.",
+  "tookMs": 320
+}
 ```
 
-`--json` outputs a single JSON object with `url`, `backend`, `body`, `tookMs`, and `title` when available. `backend` uses a display name such as `GitHub`, `arXiv`, `camoufox+trafilatura`, or `Twitter`. When `fetch` uses Camoucat, `url` is the final URL after redirects. `fallbacks` appears only if an attempt failed. It also lists the RSS attempt if stealthweb could not parse the response as a feed.
+`url` is the final URL after redirects when Camoucat opens the page. `backend` names the successful backend, and `tookMs` is the time that attempt took in milliseconds. `title` appears only when `fetch` can extract it from Markdown. `fallbacks` lists earlier failures, including a failed feed check, and is absent if none occurred.
+
+### Collect links and pages: `crawl`
+
+```sh
+stealthweb crawl https://example.com/ --depth 0
+stealthweb crawl https://example.com/ --format html --output-dir pages
+stealthweb crawl https://example.com/ --depth 0 --external-depth 0 --format links
+```
+
+`crawl` returns one JSON object. Each entry in `links` gives the destination URL, the link text, and the page where the link appeared. The starting URL and redirect targets appear in `links` only if a page links to them. The last command visits only the starting page and includes external links. Example output:
+
+```json
+{
+  "links": [
+    {
+      "url": "https://iana.org/domains/example",
+      "text": "Learn more",
+      "found_on": "https://example.com/"
+    }
+  ]
+}
+```
+
+Unless you use `--format links`, the result also includes `pages` in visit order. Each page has a `url` and a `body` in Markdown or rendered HTML, as in `fetch`. With `--output-dir`, `crawl` saves each body in a separate `.md` or `.html` file and returns `path` instead of `body`.
 
 ### Control the shared browser: `browse`
 
@@ -193,16 +220,18 @@ Register `stealthweb mcp` as the stdio server command in the configuration of yo
 
 The `browse` tool accepts arguments for the built-in Playwright CLI as an array of strings in `args`. To keep the page state across calls, use the same session name. For example, call `browse` with `{"args":["-s=demo","open","https://example.com"]}`, then with `{"args":["-s=demo","snapshot"]}`.
 
-The `search` and `fetch` tools return `structuredContent` in the same format as the `--json` option of the CLI and Markdown `content`.
+The `search` tool returns `structuredContent` in the same format as `stealthweb search --json` and Markdown `content`.
 
-The `fetch` tool requires `url` and accepts two optional arguments:
+The `fetch` and `crawl` tools return the same JSON object as the CLI in `structuredContent` and as JSON text in `content`. Both require `url` and accept `format` with the same values as `--format` on the CLI.
+
+The `fetch` tool accepts two more optional arguments:
 
 - Set `noAdapters` to `true` to open the URL directly in Camoucat, skipping site-specific adapters and the feed check.
 - Set `cookies` to a file name such as `twitter.json`, not a path. This also skips adapters and the feed check. If you omit `cookies`, the tool does not load a cookie file.
 
 Place cookie files directly in the `cookies` folder under the state directory (by default, `~/.local/state/stealthweb/cookies/`). To use a different folder, set `STEALTHWEB_COOKIES_DIR` in the MCP server's environment.
 
-The `crawl` tool collects URLs starting from `url`. The optional arguments `depth`, `externalDepth`, `internalHostRegex`, and `limit` work like the corresponding CLI options. Set `timeout` to a positive integer to limit the entire call in seconds. The default is 3,600 seconds. If the call times out, `structuredContent` includes the URLs collected so far in `urls` and sets `timedOut` to `true`.
+For `crawl`, the optional arguments `depth`, `externalDepth`, `internalHostRegex`, `limit`, and `respectRobots` work like the corresponding CLI options. To save page bodies, set `outputDir` to a directory name under the state directory's `crawl` folder. Set `timeout` to a positive integer to limit the entire call in seconds. The default is 3,600 seconds. If the call times out, the result includes `timedOut: true`, the links collected so far, and any completed pages unless `format` is `links`.
 
 The CLI and MCP tools share four browser slots for `search`, `fetch`, and `crawl`. Each call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
 

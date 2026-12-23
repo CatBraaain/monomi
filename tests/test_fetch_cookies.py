@@ -150,7 +150,7 @@ def test_direct_fetch_uses_input_url_and_applies_cookies_before_open_on_every_at
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    args = ["fetch", url, "--json"]
+    args = ["fetch", url]
     if no_adapters:
         args.append("--no-adapters")
     session_cookie = {**_COOKIE, "expires": int(time.time()) + 3600}

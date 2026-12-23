@@ -51,22 +51,12 @@ def test_default_serve_port_matches_spec() -> None:
         (["fetch", "https://example.com/"], FetchCommand(url="https://example.com/")),
         (["fetch", ""], FetchCommand(url="")),
         (
-            ["fetch", "https://example.com/", "--json"],
-            FetchCommand(url="https://example.com/", json_output=True),
-        ),
-        (
-            ["fetch", "--json", "https://example.com/"],
-            FetchCommand(url="https://example.com/", json_output=True),
-        ),
-        (
             ["fetch", "--cookies", "--json", "https://example.com/"],
             FetchCommand(url="https://example.com/", cookie_file="--json"),
         ),
         (
-            ["fetch", "--no-adapters", "https://example.com/", "--json", "--cookies", "state"],
-            FetchCommand(
-                url="https://example.com/", no_adapters=True, json_output=True, cookie_file="state"
-            ),
+            ["fetch", "--no-adapters", "https://example.com/", "--cookies", "state"],
+            FetchCommand(url="https://example.com/", no_adapters=True, cookie_file="state"),
         ),
         (["crawl", "https://example.com/"], CrawlCommand(url="https://example.com/")),
         (
@@ -82,7 +72,6 @@ def test_default_serve_port_matches_spec() -> None:
                 "--limit",
                 "25",
                 "--respect-robots",
-                "--json",
             ],
             CrawlCommand(
                 url="https://example.com/",
@@ -91,7 +80,6 @@ def test_default_serve_port_matches_spec() -> None:
                 internal_host_regex="^(www\\.)?example\\.com$",
                 limit="25",
                 respect_robots=True,
-                json_output=True,
             ),
         ),
         (
@@ -159,6 +147,8 @@ def test_parse_args_accepts_valid_commands(argv: list[str], expected: ParsedComm
         (["search", "q", "--engine", "bad", "--engine", "bing"], usage.SEARCH_USAGE),
         (["fetch"], usage.FETCH_USAGE),
         (["fetch", "--json"], usage.FETCH_USAGE),
+        (["fetch", "--json", "https://example.com"], usage.FETCH_USAGE),
+        (["fetch", "https://example.com", "--json"], usage.FETCH_USAGE),
         (["fetch", "https://example.com", "--cookies"], usage.FETCH_USAGE),
         (["fetch", "https://example.com", "--cookies", "a", "--cookies", "b"], usage.FETCH_USAGE),
         (["fetch", "https://example.com", "--no-adapters", "--no-adapters"], usage.FETCH_USAGE),
@@ -170,6 +160,8 @@ def test_parse_args_accepts_valid_commands(argv: list[str], expected: ParsedComm
         (["fetch", "https://example.com", "--help"], usage.FETCH_USAGE),
         (["crawl"], usage.CRAWL_USAGE),
         (["crawl", "--json"], usage.CRAWL_USAGE),
+        (["crawl", "--json", "https://example.com"], usage.CRAWL_USAGE),
+        (["crawl", "https://example.com", "--json"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "extra"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--unknown"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--depth"], usage.CRAWL_USAGE),

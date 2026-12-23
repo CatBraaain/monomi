@@ -166,7 +166,7 @@ async def execute_crawl(
             r"^(www\.)?" + re.escape(host.removeprefix("www.")) + r"$"
         )
         crawler = _Crawler(page, options, host_pattern, deadline=deadline, progress=progress)
-        if not await crawler.collect(start_url, start=True):
+        if not await crawler.is_allowed(start_url, start=True):
             return crawler.progress
         await context.route("**/*", crawler.route)
         await crawler.run(start_url, directory)
@@ -197,6 +197,7 @@ class _Crawler:
         self.deadline = deadline
         self.progress = progress or CrawlProgress(format=options.format)
         self.robots = Robots() if options.respect_robots else None
+        self.robots_allowed: set[str] = set()
         self.visited: set[str] = set()
         self.pending: deque[Candidate] = deque()
         self.queued: set[str] = set()
@@ -214,18 +215,16 @@ class _Crawler:
             return Depth(parent.internal + (0 if root_redirect else 1), parent.external)
         return Depth(parent.internal, parent.external + 1)
 
-    async def collect(self, url: str, *, start: bool = False) -> bool:
+    async def is_allowed(self, url: str, *, start: bool = False) -> bool:
         check_deadline(self.deadline)
         if not start and self.options.external_depth is None and not self.is_internal(url):
             return False
-        if url in self.progress.urls:
-            return True
-        if self.robots is not None:
+        if self.robots is not None and url not in self.robots_allowed:
             allowed = await self.robots.allows(url)
             check_deadline(self.deadline)
             if not allowed:
                 return False
-        self.progress.urls[url] = None
+            self.robots_allowed.add(url)
         return True
 
     def may_visit(self, url: str, depth: Depth) -> bool:
@@ -387,10 +386,10 @@ class _Crawler:
                 candidate.parent_depth or Depth(),
                 root_redirect=candidate.parent_depth is None,
             )
-            collected = await self.collect(target)
+            allowed = await self.is_allowed(target)
             if not self.may_visit(target, depth):
                 raise CrawlError(f"redirect outside crawl range: {target}")
-            if not collected or target in self.visited:
+            if not allowed or target in self.visited:
                 return None
             url = target
 
@@ -438,7 +437,7 @@ class _Crawler:
             }"""
         )
         for url, text in links:
-            if not await self.collect(url):
+            if not await self.is_allowed(url):
                 continue
             self.progress.links[url, " ".join(text.split()), found_on] = None
             depth = self.classify(url, parent)

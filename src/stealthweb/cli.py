@@ -155,10 +155,7 @@ async def _run_crawl(command: CrawlCommand) -> int:
     except (CrawlError, BrowserLaunchError) as exc:
         _write_error(sys.stderr, str(exc))
         return _EXIT_FAILURE
-    if command.json_output:
-        _write_output(json.dumps(result.as_json(), ensure_ascii=False))
-    elif text := result.as_text():
-        _write_output(text)
+    _write_output(json.dumps(result.as_json(), ensure_ascii=False))
     return _EXIT_OK
 
 
@@ -180,10 +177,7 @@ async def _run_fetch(command: FetchCommand) -> int:
     for fallback in response.fallbacks:
         if fallback.warn_on_success:
             _write_error(sys.stderr, f"Warning: {fallback.error}")
-    if command.json_output:
-        _write_output(json.dumps(format_fetch_json(response), ensure_ascii=False))
-    else:
-        _write_output(response.body)
+    _write_output(json.dumps(format_fetch_json(response), ensure_ascii=False))
     return _EXIT_OK
 
 
