@@ -145,7 +145,6 @@ async def test_robots_filters_link_only_origins_and_blocked_redirects_before_req
     command = CrawlCommand(
         url=site.internal,
         respect_robots=True,
-        external_depth="0",
         depth="1",
         limit="3",
         format="links",
@@ -283,7 +282,7 @@ async def test_external_redirect_target_is_neither_a_dom_link_nor_requested(
 ) -> None:
     site.html("/", "<a href='/redirect'>redirect</a>")
     site.redirect("/redirect", site.external + "/forbidden")
-    urls = await crawl(browser, site.internal, external_depth="0")
+    urls = await crawl(browser, site.internal)
     assert urls == [site.internal + "/redirect"]
     assert [path for _, path in site.requests if path != "/favicon.ico"] == ["/", "/redirect"]
 
@@ -457,6 +456,18 @@ async def test_meta_refresh_is_blocked_without_failing_page(browser: Any, site: 
     assert all(path != "/forbidden" for _, path in site.requests)
 
 
+async def test_external_links_are_collected_without_visiting(browser: Any, site: Site) -> None:
+    site.html("/", f"<a href='{site.external}/page'>external</a><a href='/internal'>internal</a>")
+    site.html("/internal", "<a href='/found'>found</a>")
+    urls = await crawl(browser, site.internal, depth="1")
+    assert urls == [
+        site.external + "/page",
+        site.internal + "/internal",
+        site.internal + "/found",
+    ]
+    assert all(host != urlsplit(site.external).netloc for host, _ in site.requests)
+
+
 async def test_external_and_internal_depths_are_independent(browser: Any, site: Site) -> None:
     site.html("/", f"<a href='{site.external}/external'>external</a>")
     site.html("/external", f"<a href='{site.internal}/return'>return</a>")
@@ -530,7 +541,7 @@ async def test_custom_host_regex_replaces_default_but_always_visits_start(
     site.html("/", f"<a href='{site.external}/inside'>inside</a><a href='/outside'>outside</a>")
     site.html("/inside", "<a href='/found'>found</a>")
     urls = await crawl(browser, site.internal, depth="1", internal_host_regex="local")
-    assert urls == [site.external + "/inside", site.external + "/found"]
+    assert urls == [site.external + "/inside", site.internal + "/outside", site.external + "/found"]
     assert all(path != "/outside" for _, path in site.requests)
 
 
@@ -597,6 +608,7 @@ async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: S
         ["crawl", "http://127.0.0.999/"],
         ["crawl", "http://example.com", "--depth", "-1"],
         ["crawl", "http://example.com", "--limit", "0"],
+        ["crawl", "http://example.com", "--external-depth", "0"],
         ["crawl", "http://example.com", "--internal-host-regex", "["],
         ["crawl", "http://example.com", "--internal-host-regex", "a{4294967296}"],
         ["crawl", "http://example.com", "--internal-host-regex", "(" * 500],

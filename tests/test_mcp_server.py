@@ -253,7 +253,7 @@ EXPECTED_CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         },
         "outputDir": {"type": "string"},
         "depth": {"type": "integer", "minimum": 0},
-        "externalDepth": {"type": "integer", "minimum": 0},
+        "externalDepth": {"type": "integer", "minimum": 1},
         "internalHostRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
         "respectRobots": {"type": "boolean", "default": False},
@@ -1716,7 +1716,7 @@ async def test_crawl_returns_only_dom_links_in_both_content_fields(
         pytest.param(
             {
                 "depth": 1,
-                "externalDepth": 0,
+                "externalDepth": 1,
                 "limit": 5,
                 "internalHostRegex": "local",
                 "respectRobots": True,
@@ -1724,7 +1724,7 @@ async def test_crawl_returns_only_dom_links_in_both_content_fields(
             CrawlOptions(
                 url=CRAWL_URL,
                 depth=1,
-                external_depth=0,
+                external_depth=1,
                 host_pattern=re.compile("local"),
                 limit=5,
                 respect_robots=True,
@@ -1803,6 +1803,9 @@ async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
         pytest.param({"url": CRAWL_URL, "depth": None}, "depth", id="depth-null"),
         pytest.param(
             {"url": CRAWL_URL, "externalDepth": -1}, "externalDepth", id="external-depth-negative"
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "externalDepth": 0}, "externalDepth", id="external-depth-zero"
         ),
         pytest.param(
             {"url": CRAWL_URL, "externalDepth": True}, "externalDepth", id="external-depth-bool"

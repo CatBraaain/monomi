@@ -169,7 +169,7 @@ CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         "format": {"type": "string", "enum": list(CRAWL_FORMATS), "default": "markdown"},
         "outputDir": {"type": "string"},
         "depth": {"type": "integer", "minimum": 0},
-        "externalDepth": {"type": "integer", "minimum": 0},
+        "externalDepth": {"type": "integer", "minimum": 1},
         "internalHostRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
         "respectRobots": {"type": "boolean", "default": False},
@@ -215,7 +215,7 @@ CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_INTEGER_MINIMUMS = {"depth": 0, "externalDepth": 0, "limit": 1, "timeout": 1}
+_INTEGER_MINIMUMS = {"depth": 0, "externalDepth": 1, "limit": 1, "timeout": 1}
 
 BROWSE_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",

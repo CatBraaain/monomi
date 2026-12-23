@@ -77,7 +77,7 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
         url=url,
         depth=_parse_number(command.depth, "--depth", 0, 2),
         external_depth=(
-            _parse_number(command.external_depth, "--external-depth", 0, 0)
+            _parse_number(command.external_depth, "--external-depth", 1, 0)
             if command.external_depth is not None
             else None
         ),
@@ -166,7 +166,7 @@ async def execute_crawl(
             r"^(www\.)?" + re.escape(host.removeprefix("www.")) + r"$"
         )
         crawler = _Crawler(page, options, host_pattern, deadline=deadline, progress=progress)
-        if not await crawler.is_allowed(start_url, start=True):
+        if not await crawler.is_allowed(start_url):
             return crawler.progress
         await context.route("**/*", crawler.route)
         await crawler.run(start_url, directory)
@@ -215,10 +215,8 @@ class _Crawler:
             return Depth(parent.internal + (0 if root_redirect else 1), parent.external)
         return Depth(parent.internal, parent.external + 1)
 
-    async def is_allowed(self, url: str, *, start: bool = False) -> bool:
+    async def is_allowed(self, url: str) -> bool:
         check_deadline(self.deadline)
-        if not start and self.options.external_depth is None and not self.is_internal(url):
-            return False
         if self.robots is not None and url not in self.robots_allowed:
             allowed = await self.robots.allows(url)
             check_deadline(self.deadline)

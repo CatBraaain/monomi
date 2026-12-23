@@ -113,10 +113,10 @@ For URLs that do not match a site-specific adapter, `fetch` first checks for an 
 ```sh
 stealthweb crawl https://example.com/ --depth 0
 stealthweb crawl https://example.com/ --format html --output-dir pages
-stealthweb crawl https://example.com/ --depth 0 --external-depth 0 --format links
+stealthweb crawl https://example.com/ --depth 0 --format links
 ```
 
-`crawl` returns one JSON object. Each entry in `links` gives the destination URL, the link text, and the page where the link appeared. The starting URL and redirect targets appear in `links` only if a page links to them. The last command visits only the starting page and includes external links. Example output:
+`crawl` returns one JSON object. Each entry in `links` gives the destination URL, the link text, and the page where the link appeared. The starting URL and redirect targets appear in `links` only if a page links to them. The last command visits only the starting page. `links` always includes external links. Example output:
 
 ```json
 {
