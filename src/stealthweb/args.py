@@ -42,6 +42,8 @@ class CrawlCommand:
     depth: str | None = None
     external_depth: str | None = None
     internal_host_regex: str | None = None
+    include_url_regex: str | None = None
+    exclude_url_regex: str | None = None
     limit: str | None = None
     respect_robots: bool = False
     concurrency: str | None = None
@@ -180,6 +182,8 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
             "--depth",
             "--external-depth",
             "--internal-host-regex",
+            "--include-url-regex",
+            "--exclude-url-regex",
             "--limit",
             "--concurrency",
             "--interval",
@@ -196,6 +200,8 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
         depth=tokens.values.get("--depth"),
         external_depth=tokens.values.get("--external-depth"),
         internal_host_regex=tokens.values.get("--internal-host-regex"),
+        include_url_regex=tokens.values.get("--include-url-regex"),
+        exclude_url_regex=tokens.values.get("--exclude-url-regex"),
         limit=tokens.values.get("--limit"),
         respect_robots="--respect-robots" in tokens.booleans,
         concurrency=tokens.values.get("--concurrency"),

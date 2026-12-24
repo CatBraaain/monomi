@@ -9,7 +9,7 @@ usage:
 ```
 usage: stealthweb search "<query>" [--lang <code>] [--json]
        stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]
-       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]
+       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]
        stealthweb display show
        stealthweb display hide
        stealthweb server start [--port <port>]
@@ -321,6 +321,8 @@ CLI で形式が不正な場合はブラウザを起動せず、理由を stderr
 | `--depth <n>` | 内部ページの訪問深さの上限。1 以上の整数で、既定は 2 |
 | `--external-depth <n>` | 外部ページの訪問深さの上限。1 以上の整数。省略時は外部ページを訪問しない |
 | `--internal-host-regex <pattern>` | 内部ホストを判定する Python の正規表現。省略時は起点のホストから先頭の `www.` を除いて正規表現の特殊文字をエスケープし、`^(www\.)?<ホスト>$` を生成する。例えば `www.example.com` と `example.com` の既定値は `^(www\.)?example\.com$` |
+| `--include-url-regex <pattern>` | 訪問先を一致する URL に限る Python の正規表現。省略時は限定しない |
+| `--exclude-url-regex <pattern>` | 一致する URL を訪問先から除く Python の正規表現。省略時は除外しない |
 | `--limit <n>` | 起点を含む最大訪問ページ数。1 以上の整数で、既定は 100 |
 | `--respect-robots` | `robots.txt` に従って収集と訪問を制限する。省略時は規則を取得せず、制限を加えない |
 | `--concurrency <n>` | 同時に訪問するページ数の上限。1〜4 の整数で、既定は 1 |
@@ -328,13 +330,15 @@ CLI で形式が不正な場合はブラウザを起動せず、理由を stderr
 | `--format <format>` | 「`fetch` と `crawl` の出力形式」に従う |
 | `--output-dir <dir>` | 各ページを指定ディレクトリに保存する。空文字列と `links` との併用は入力エラー |
 
-正規表現は小文字に正規化された URL のホスト名だけに検索として照合する。ポート、パス、クエリ、フラグメントは照合しない。一致したホストを内部、不一致を外部とする。任意の正規表現は既定値を置き換える。起点は正規表現に一致しない場合も訪問対象とする。
+`--internal-host-regex` は小文字に正規化された URL のホスト名だけに検索として照合する。ポート、パス、クエリ、フラグメントは照合しない。一致したホストを内部、不一致を外部とする。指定した正規表現は既定値を置き換える。起点は正規表現に一致しない場合も訪問対象とする。
+
+`--include-url-regex` と `--exclude-url-regex` は訪問先の URL フィルターで、内部・外部を問わず、ブラウザが解決した絶対 URL 全体（クエリとフラグメントを含む）に検索として照合する。両方に一致した場合は指定順にかかわらず除外する。起点そのものには URL フィルターを適用しない。
 
 URL、正規表現、数値または保存指定が不正な場合は、ブラウザを起動せず、理由を stderr に 1行出力し、終了コード 1 で終わる。
 
 ### `robots.txt` による制限
 
-`--respect-robots` があるときは、以下の収集・訪問の範囲に入る起点、リンク先、HTTP リダイレクトの各移動先について、収集やページへの要求を行う前に許可を確認する。深さや `--limit` により収集だけを行う URL も確認する。外部のリンク先は `--external-depth` の指定にかかわらず収集するため、外部のオリジンの `robots.txt` も確認し、許可された URL だけを収集する。
+`--respect-robots` があるときは、以下の収集・訪問の範囲に入る起点、リンク先、HTTP リダイレクトの各移動先について、収集やページへの要求を行う前に許可を確認する。深さ、`--limit`、URL フィルターにより収集だけを行う URL も確認する。外部のリンク先は `--external-depth` の指定にかかわらず収集するため、外部のオリジンの `robots.txt` も確認し、許可された URL だけを収集する。
 
 1回の巡回では、各オリジン（スキーム・ホスト・ポートの組）の `/robots.txt` を最初の確認時に取得する。規則の取得では HTTP リダイレクトを 5回までたどり、取得結果を元のオリジンに適用する。
 
@@ -352,7 +356,7 @@ URL、正規表現、数値または保存指定が不正な場合は、ブラ�
 
 1. 起点を内部深さ 0、外部深さ 0 として訪問する。以降の訪問候補は、リンクの段数が少ないものから幅優先で処理する。同じ段数では発見順に処理する。
 2. 訪問ページから見つけた各リンクについて、そのページの深さを引き継ぎ、リンク先が内部なら内部深さを、外部なら外部深さを 1 増やす。内部と外部の上限はそれぞれ対応する深さだけに適用する。外部から内部へ戻った場合も、それまでの両方の深さを引き継ぐ。例えば起点から内部、外部、外部とたどった先の深さは内部 1・外部 2 となる。
-3. リンク先が内部・外部のいずれでも収集する。収集した URL のうち、対応する深さが上限以内のものを訪問候補にする。訪問深さが上限のページでもリンクは抽出し、上限を超えるリンク先も収集する。
+3. 内部・外部のリンク先を URL フィルターの判定にかかわらず収集し、`links` に残す。収集した URL のうち、対応する深さが上限以内で URL フィルターを通るものだけを訪問候補にする。訪問深さが上限のページでもリンクは抽出し、上限を超えるリンク先も収集する。
 4. 候補を訪問する直前に訪問済みか確認する。各 URL の訪問は失敗した場合も含めて高々 1回とし、最初に訪問可能になった経路の深さを使う。訪問数が `--limit` に達したら新たなページを開かず、最後に訪問したページからの抽出を完了して、巡回結果を出力する。
 
 リンクの収集対象はページの DOM にある `href` を持つ `a` 要素のリンク先で、ブラウザのベース URL に対して解決した `http:`・`https:` の絶対 URL とする。起点もブラウザの URL 解決により絶対 URL とする。ブラウザが解決した URL をそのまま使い、フラグメントを保持する。リンク先として発見した異なるフラグメントの URL は別の URL として扱い、SPA のハッシュルートも訪問できる。訪問済みかどうかは URL の文字列が一致するかで判定する。
@@ -372,7 +376,7 @@ URL、正規表現、数値または保存指定が不正な場合は、ブラ�
 `--concurrency <n>` が 1 のときは、訪問候補を「収集と訪問」の順序で 1件ずつ訪問する。2 以上のときは、起点の訪問が終わったあと、次の規定で訪問を並列に行う。
 
 1. 訪問中のページがなくなったら、未訪問の候補を「収集と訪問」の順序に並べ、先頭から最大 `<n>` 件を同時に訪問する。並べた候補が `--limit` までの残り数より多ければ、残り数だけ訪問する
-2. 同時に訪問したページがすべて終わるまで、次の訪問を始めない。訪問中に発見したリンクは、すべて終わった時点で訪問候補に加える
+2. 同時に訪問したページがすべて終わるまで、次の訪問を始めない。訪問中に発見したリンクのうち「収集と訪問」の条件を満たすものを、すべての訪問が終わった時点で訪問候補に加える
 3. `pages` の訪問順と、`--output-dir` 指定時の各ページの保存先は、訪問を始める時点で確定する
 4. 同じオリジンへのページ要求も、`--interval` の待機だけを挟んで同時に行う
 
@@ -382,7 +386,7 @@ URL、正規表現、数値または保存指定が不正な場合は、ブラ�
 
 ### リダイレクト・自動遷移と失敗
 
-HTTP リダイレクトの各移動先は、移動前に内部・外部の範囲と深さを判定する。起点以外の訪問では、その訪問候補を発見したページの深さを基準に、移動先の種類に対応する深さを 1 増やす。起点のリダイレクトでは内部深さ 0、外部深さ 0 を基準とし、内部への移動は内部深さ 0、外部への移動は外部深さ 1 とする。深さ、または `--external-depth` の省略によって訪問範囲外になる移動先にはアクセスせず、その訪問を失敗とする。リダイレクト先が訪問済みなら再訪問せず、その訪問を終える。アクセスしたリダイレクト元と移動先の URL はいずれも訪問済みとして記録する。HTTP リダイレクトを含む移動は、最終文書までを訪問数の 1件として数える。
+起点からの移動も含め、HTTP リダイレクトの各移動先について、移動前に内部・外部の判定、深さの確認、URL フィルターの照合を行う。起点以外の訪問では、その訪問候補を発見したページの深さを基準に、移動先の種類に対応する深さを 1 増やす。起点のリダイレクトでは内部深さ 0、外部深さ 0 を基準とし、内部への移動は内部深さ 0、外部への移動は外部深さ 1 とする。深さ、`--external-depth` の省略、または URL フィルターによって訪問範囲外になる移動先にはアクセスせず、その訪問を失敗とする。リダイレクト先が訪問済みなら再訪問せず、その訪問を終える。アクセスしたリダイレクト元と移動先の URL はいずれも訪問済みとして記録する。HTTP リダイレクトを含む移動は、最終文書までを訪問数の 1件として数える。
 
 JavaScript や meta refresh などによる別文書への自動遷移は止める。別のウィンドウを開く自動遷移も同様とする。自動遷移を理由に移動先 URL を収集したり、訪問候補にしたりしない。移動先を DOM のリンクとして発見した場合は「収集と訪問」に従う。自動遷移を止めただけでは元ページを失敗としない。
 
@@ -796,10 +800,10 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 | --- | --- | --- |
 | `search` | `query`（必須、文字列）、`lang`（任意、文字列） | `query` が空白だけではない |
 | `fetch` | `url`（必須、文字列）、`format`（任意、文字列）、`noAdapters`（任意、真偽値、既定は `false`）、`cookies`（任意、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`cookies` を指定した場合は、下記のファイル名・読み取り範囲と「Cookie ファイル」の形式を満たす |
-| `crawl` | `url`（必須、文字列）、`format`（任意、文字列）、`outputDir`（任意、文字列）、`depth`（任意、整数）、`externalDepth`（任意、整数）、`internalHostRegex`（任意、文字列）、`limit`（任意、整数）、`respectRobots`（任意、真偽値）、`concurrency`（任意、整数）、`interval`（任意、数値）、`timeout`（任意、整数） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`depth`・`externalDepth`・`limit`・`timeout` は 1 以上の整数。`concurrency` は 1〜4 の整数。`interval` は 0 以上の数値。`internalHostRegex` は Python の正規表現として解釈できる |
+| `crawl` | `url`（必須、文字列）、`format`（任意、文字列）、`outputDir`（任意、文字列）、`depth`（任意、整数）、`externalDepth`（任意、整数）、`internalHostRegex`（任意、文字列）、`includeUrlRegex`（任意、文字列）、`excludeUrlRegex`（任意、文字列）、`limit`（任意、整数）、`respectRobots`（任意、真偽値）、`concurrency`（任意、整数）、`interval`（任意、数値）、`timeout`（任意、整数） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`depth`・`externalDepth`・`limit`・`timeout` は 1 以上の整数。`concurrency` は 1〜4 の整数。`interval` は 0 以上の数値。`internalHostRegex`・`includeUrlRegex`・`excludeUrlRegex` は Python の正規表現として解釈できる |
 | `browse` | `args`（必須、文字列の配列。空配列も可） | 各要素に NUL 文字を含まない。コマンドとオプションの検証は CLI が行う |
 
-`inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。`format` は同じコマンドの `--format` と同じ値と既定値を使う。`crawl` の `depth`・`externalDepth`・`internalHostRegex`・`limit`・`concurrency`・`interval` は、CLI の `--depth`・`--external-depth`・`--internal-host-regex`・`--limit`・`--concurrency`・`--interval` と同じ意味と既定値とする。`respectRobots` は `true` のときだけ CLI の `--respect-robots` に相当し、既定は `false` とする。`timeout` は「タイムアウト」の `mcp` の `crawl` の行の上限を秒数で指定する。
+`inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。`format` は同じコマンドの `--format` と同じ値と既定値を使う。`crawl` の `depth`・`externalDepth`・`internalHostRegex`・`includeUrlRegex`・`excludeUrlRegex`・`limit`・`concurrency`・`interval` は、CLI の `--depth`・`--external-depth`・`--internal-host-regex`・`--include-url-regex`・`--exclude-url-regex`・`--limit`・`--concurrency`・`--interval` と同じ意味と既定値とする。`respectRobots` は `true` のときだけ CLI の `--respect-robots` に相当し、既定は `false` とする。`timeout` は「タイムアウト」の `mcp` の `crawl` の行の上限を秒数で指定する。
 
 `cookies` には、MCP サーバーの環境変数 `STEALTHWEB_COOKIES_DIR` が指すディレクトリ直下のファイル名だけを指定できる。環境変数が未設定または空文字列なら、state directory 直下の `cookies` ディレクトリを使う。指定したディレクトリやファイルが存在しない場合、別の場所は探さない。`cookies` を省略した呼び出しでは、Cookie ファイルを読み込まない。
 

@@ -2,13 +2,15 @@ import asyncio
 import json
 import re
 import signal
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from urllib.parse import urlsplit
 
 import pytest
@@ -598,6 +600,29 @@ async def test_repeated_links_queue_once_and_keep_the_first_visitable_route() ->
     ]
 
 
+async def test_repeated_filtered_links_are_checked_once_per_visit() -> None:
+    url = "https://example.com/article"
+    options = validate_options(CrawlCommand(url="https://example.com", include_url_regex=r"\.pdf$"))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    sources = [options.url, options.url + "other"]
+    with patch.object(crawler, "passes_url_filter", wraps=crawler.passes_url_filter) as matches:
+        for source in sources:
+            page = MagicMock()
+            page.evaluate = AsyncMock(return_value=[(url, "first"), (url, "second")])
+            visit = _PageVisit(crawler, page, Candidate(source, Depth(), None))
+            await visit.collect_links(Depth(), source)
+            await visit.collect_links(Depth(), source)
+            visit.publish()
+
+    assert matches.call_args_list == [call(url), call(url)]
+    assert not crawler.pending
+    assert crawler.progress.link_records() == [
+        {"url": url, "text": text, "found_on": source}
+        for source in sources
+        for text in ("first", "second")
+    ]
+
+
 async def test_custom_host_regex_replaces_default_but_always_visits_start(
     browser: Any, site: Site
 ) -> None:
@@ -606,6 +631,178 @@ async def test_custom_host_regex_replaces_default_but_always_visits_start(
     urls = await crawl(browser, site.internal, depth="1", internal_host_regex="local")
     assert urls == [site.external + "/inside", site.internal + "/outside", site.external + "/found"]
     assert all(path != "/outside" for _, path in site.requests)
+
+
+@pytest.mark.parametrize("concurrency", ["1", "2"])
+async def test_include_url_regex_visits_only_matching_links_and_collects_all(
+    browser: Any, site: Site, concurrency: str
+) -> None:
+    site.html(
+        "/",
+        f"""<a href='/docs/a'>a</a><a href='/blog'>blog</a>
+        <a href='{site.external}/docs/c'>external</a>""",
+    )
+    site.html("/docs/a", "<a href='/docs/deep'>deep</a>")
+    site.html("/blog", "<a href='/blog/found'>found</a>")
+    site.html("/docs/c", "external")
+
+    result = await crawl_result(
+        browser,
+        site.internal,
+        depth="1",
+        external_depth="1",
+        concurrency=concurrency,
+        include_url_regex=r"/docs/",
+    )
+
+    assert sorted(page["url"] for page in result.pages) == [
+        site.internal + "/",
+        site.internal + "/docs/a",
+        site.external + "/docs/c",
+    ]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + "/docs/a",
+        site.internal + "/blog",
+        site.external + "/docs/c",
+        site.internal + "/docs/deep",
+    ]
+    assert all(path not in ("/blog", "/blog/found", "/docs/deep") for _, path in site.requests)
+
+
+async def test_exclude_url_regex_skips_matching_links_but_collects_them(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", "<a href='/keep'>keep</a><a href='/skip'>skip</a>")
+    site.html("/keep", "<a href='/skip'>skip again</a>")
+
+    result = await crawl_result(browser, site.internal, depth="1", exclude_url_regex=r"/skip")
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/",
+        site.internal + "/keep",
+    ]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + "/keep",
+        site.internal + "/skip",
+        site.internal + "/skip",
+    ]
+    assert all(path != "/skip" for _, path in site.requests)
+
+
+async def test_exclude_url_regex_wins_when_both_filters_match(browser: Any, site: Site) -> None:
+    site.html("/", "<a href='/both'>both</a><a href='/included'>included</a>")
+    site.html("/included", "<a href='/found'>found</a>")
+
+    result = await crawl_result(
+        browser,
+        site.internal,
+        depth="2",
+        include_url_regex=r"/",
+        exclude_url_regex=r"/both",
+    )
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/",
+        site.internal + "/included",
+        site.internal + "/found",
+    ]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + "/both",
+        site.internal + "/included",
+        site.internal + "/found",
+    ]
+
+
+async def test_url_filters_match_the_whole_resolved_url_with_query_and_fragment(
+    browser: Any, site: Site
+) -> None:
+    site.html(
+        "/",
+        "<a href='?print=1'>print</a><a href='#section'>section</a><a href='/plain'>plain</a>",
+    )
+
+    result = await crawl_result(browser, site.internal, include_url_regex=r"\?print=1|#section$")
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/",
+        site.internal + "/?print=1",
+        site.internal + "/#section",
+    ]
+
+
+async def test_url_filters_do_not_apply_to_the_start_url(browser: Any, site: Site) -> None:
+    site.html("/", "<a href='/found'>found</a>")
+
+    result = await crawl_result(
+        browser,
+        site.internal,
+        include_url_regex=r"/found",
+        exclude_url_regex=re.escape(site.internal) + r"/$",
+    )
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/",
+        site.internal + "/found",
+    ]
+
+
+async def test_redirect_target_failing_the_url_filter_fails_only_that_visit(
+    browser: Any, site: Site, capsys: Any
+) -> None:
+    site.html("/", "<a href='/alias'>alias</a><a href='/good'>good</a>")
+    site.redirect("/alias", "/filtered")
+    site.html("/filtered", "<a href='/never'>never</a>")
+    site.html("/good", "<a href='/found'>found</a>")
+
+    result = await crawl_result(browser, site.internal, depth="1", exclude_url_regex=r"/filtered")
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/",
+        site.internal + "/good",
+    ]
+    assert (
+        f"Warning: {site.internal}/alias: redirect excluded by URL filter: {site.internal}/filtered"
+    ) in capsys.readouterr().err
+    assert all(path not in ("/filtered", "/never") for _, path in site.requests)
+
+
+async def test_start_redirect_target_failing_the_url_filter_is_fatal(
+    browser: Any, site: Site
+) -> None:
+    site.redirect("/", "/filtered")
+    site.html("/filtered", "<a href='/never'>never</a>")
+
+    with pytest.raises(CrawlError, match="redirect excluded by URL filter"):
+        await crawl(browser, site.internal, exclude_url_regex=r"/filtered")
+    assert all(path != "/filtered" for _, path in site.requests)
+
+
+async def test_robots_still_checks_links_kept_collect_only_by_the_url_filter(
+    browser: Any, site: Site
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nDisallow: /private")
+    site.html(
+        "/",
+        f"<a href='{site.external}/private'>private</a><a href='{site.external}/public'>public</a>",
+    )
+
+    result = await crawl_result(
+        browser,
+        site.internal,
+        respect_robots=True,
+        external_depth="1",
+        include_url_regex=re.escape(site.internal),
+    )
+
+    assert [page["url"] for page in result.pages] == [site.internal + "/"]
+    assert result.link_records() == [
+        {"url": site.external + "/public", "text": "public", "found_on": site.internal + "/"}
+    ]
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/robots.txt",
+        "/",
+        "/robots.txt",
+    ]
 
 
 async def test_http_failure_warns_and_other_pages_continue(
@@ -683,6 +880,10 @@ async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: S
         ["crawl", "http://example.com", "--internal-host-regex", "["],
         ["crawl", "http://example.com", "--internal-host-regex", "a{4294967296}"],
         ["crawl", "http://example.com", "--internal-host-regex", "(" * 500],
+        ["crawl", "http://example.com", "--include-url-regex", "["],
+        ["crawl", "http://example.com", "--include-url-regex", "a{4294967296}"],
+        ["crawl", "http://example.com", "--exclude-url-regex", "["],
+        ["crawl", "http://example.com", "--exclude-url-regex", "(" * 500],
     ],
 )
 def test_invalid_input_fails_before_session_start(
@@ -696,8 +897,34 @@ def test_invalid_input_fails_before_session_start(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert len(captured.err.splitlines()) == 1
-    if "--internal-host-regex" in args:
-        assert "Invalid internal host regex" in captured.err
+    for flag, reason in (
+        ("--internal-host-regex", "Invalid internal host regex"),
+        ("--include-url-regex", "Invalid include URL regex"),
+        ("--exclude-url-regex", "Invalid exclude URL regex"),
+    ):
+        if flag in args:
+            assert reason in captured.err
+
+
+@pytest.mark.parametrize(
+    ("flag", "reason"),
+    [
+        ("--internal-host-regex", "Invalid internal host regex"),
+        ("--include-url-regex", "Invalid include URL regex"),
+        ("--exclude-url-regex", "Invalid exclude URL regex"),
+    ],
+)
+def test_cli_reports_invalid_nested_set_on_one_line(flag: str, reason: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "stealthweb", "crawl", "https://example.com/", flag, "[["],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert reason in result.stderr
 
 
 def test_cli_outputs_json_and_closes_session(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:

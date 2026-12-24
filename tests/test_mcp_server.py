@@ -255,6 +255,8 @@ EXPECTED_CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         "depth": {"type": "integer", "minimum": 1},
         "externalDepth": {"type": "integer", "minimum": 1},
         "internalHostRegex": {"type": "string"},
+        "includeUrlRegex": {"type": "string"},
+        "excludeUrlRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
         "respectRobots": {"type": "boolean", "default": False},
         "concurrency": {"type": "integer", "minimum": 1, "maximum": 4},
@@ -1721,6 +1723,8 @@ async def test_crawl_returns_only_dom_links_in_both_content_fields(
                 "externalDepth": 1,
                 "limit": 5,
                 "internalHostRegex": "local",
+                "includeUrlRegex": "/docs/",
+                "excludeUrlRegex": "\\?print=",
                 "respectRobots": True,
                 "concurrency": 4,
                 "interval": 0.5,
@@ -1734,6 +1738,8 @@ async def test_crawl_returns_only_dom_links_in_both_content_fields(
                 respect_robots=True,
                 concurrency=4,
                 interval_sec=0.5,
+                include_url_pattern=re.compile("/docs/"),
+                exclude_url_pattern=re.compile("\\?print="),
             ),
             id="all-arguments",
         ),
@@ -1935,6 +1941,25 @@ async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
         ),
         pytest.param(
             {"url": CRAWL_URL, "internalHostRegex": 3}, "internalHostRegex", id="regex-not-string"
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "includeUrlRegex": "["}, "includeUrlRegex", id="include-invalid"
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "includeUrlRegex": "(" * 500},
+            "includeUrlRegex",
+            id="include-recursion-overflow",
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "includeUrlRegex": 3}, "includeUrlRegex", id="include-not-string"
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "excludeUrlRegex": "a{4294967296}"},
+            "excludeUrlRegex",
+            id="exclude-repeat-overflow",
+        ),
+        pytest.param(
+            {"url": CRAWL_URL, "excludeUrlRegex": None}, "excludeUrlRegex", id="exclude-null"
         ),
         pytest.param({"url": CRAWL_URL, "json": True}, "json", id="unknown-property"),
     ],

@@ -40,7 +40,7 @@ from stealthweb.crawl import (
     MAX_CONCURRENCY,
     CrawlError,
     CrawlProgress,
-    compile_host_pattern,
+    compile_pattern,
     execute_crawl,
     validate_options,
 )
@@ -172,6 +172,8 @@ CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         "depth": {"type": "integer", "minimum": 1},
         "externalDepth": {"type": "integer", "minimum": 1},
         "internalHostRegex": {"type": "string"},
+        "includeUrlRegex": {"type": "string"},
+        "excludeUrlRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
         "respectRobots": {"type": "boolean", "default": False},
         "concurrency": {"type": "integer", "minimum": 1, "maximum": MAX_CONCURRENCY},
@@ -533,6 +535,8 @@ async def _execute_crawl(
         depth=_decimal_string(arguments.get("depth")),
         external_depth=_decimal_string(arguments.get("externalDepth")),
         internal_host_regex=arguments.get("internalHostRegex"),
+        include_url_regex=arguments.get("includeUrlRegex"),
+        exclude_url_regex=arguments.get("excludeUrlRegex"),
         limit=_decimal_string(arguments.get("limit")),
         respect_robots=arguments.get("respectRobots", False),
         concurrency=_decimal_string(arguments.get("concurrency")),
@@ -719,14 +723,16 @@ def _validate_crawl_arguments(arguments: dict[str, Any]) -> str | None:
             return reason
     if "respectRobots" in arguments and not isinstance(arguments["respectRobots"], bool):
         return "respectRobots must be a boolean"
-    if "internalHostRegex" in arguments:
-        pattern = arguments["internalHostRegex"]
+    for name in ("internalHostRegex", "includeUrlRegex", "excludeUrlRegex"):
+        if name not in arguments:
+            continue
+        pattern = arguments[name]
         if not isinstance(pattern, str):
-            return "internalHostRegex must be a string"
+            return f"{name} must be a string"
         try:
-            compile_host_pattern(pattern)
+            compile_pattern(pattern)
         except ValueError as exc:
-            return f"internalHostRegex must be a Python regular expression: {exc}"
+            return f"{name} must be a Python regular expression: {exc}"
     return None
 
 

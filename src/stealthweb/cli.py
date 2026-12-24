@@ -130,12 +130,15 @@ async def _run_search(query: str, lang: str | None, json_output: bool) -> int:
 
 
 async def _run_crawl(command: CrawlCommand) -> int:
+    import warnings
+
     from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
     from stealthweb.crawl import CrawlError, CrawlProgress, execute_crawl, validate_options
     from stealthweb.signals import SignalInterrupted, run_with_signal_handling
 
     try:
-        options = validate_options(command)
+        with warnings.catch_warnings(action="ignore", category=FutureWarning):
+            options = validate_options(command)
     except CrawlError as exc:
         _write_error(sys.stderr, str(exc))
         return _EXIT_FAILURE

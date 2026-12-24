@@ -9,7 +9,7 @@ SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
 EXPECTED_FULL_USAGE = (
     'usage: stealthweb search "<query>" [--lang <code>] [--json]\n'
     "       stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]\n"
-    "       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]\n"
+    "       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]\n"
     "       stealthweb display show\n"
     "       stealthweb display hide\n"
     "       stealthweb server start [--port <port>]\n"
@@ -50,7 +50,8 @@ def test_fetch_usage_matches_spec() -> None:
 def test_crawl_usage_matches_spec() -> None:
     assert usage.CRAWL_USAGE == (
         "usage: stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] "
-        "[--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]"
+        "[--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] "
+        "[--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]"
     )
 
 

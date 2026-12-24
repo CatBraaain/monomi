@@ -51,6 +51,8 @@ class CrawlOptions:
     interval_sec: float = 0.0
     format: str = "markdown"
     output_dir: str | None = None
+    include_url_pattern: re.Pattern[str] | None = None
+    exclude_url_pattern: re.Pattern[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -73,15 +75,6 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
         raise CrawlError("Cannot use --output-dir with --format links")
     url = _validate_url(command.url)
 
-    try:
-        pattern = (
-            compile_host_pattern(command.internal_host_regex)
-            if command.internal_host_regex is not None
-            else None
-        )
-    except ValueError as exc:
-        raise CrawlError(f"Invalid internal host regex: {exc}") from exc
-
     return CrawlOptions(
         url=url,
         depth=_parse_number(command.depth, "--depth", 1, 2),
@@ -90,7 +83,7 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
             if command.external_depth is not None
             else None
         ),
-        host_pattern=pattern,
+        host_pattern=_compile_option_pattern(command.internal_host_regex, "internal host regex"),
         limit=_parse_number(command.limit, "--limit", 1, 100),
         respect_robots=command.respect_robots,
         concurrency=_parse_number(
@@ -99,6 +92,8 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
         interval_sec=_parse_seconds(command.interval, "--interval"),
         format=command.format,
         output_dir=command.output_dir,
+        include_url_pattern=_compile_option_pattern(command.include_url_regex, "include URL regex"),
+        exclude_url_pattern=_compile_option_pattern(command.exclude_url_regex, "exclude URL regex"),
     )
 
 
@@ -157,11 +152,20 @@ def _parse_seconds(raw: str | None, name: str) -> float:
     return seconds
 
 
-def compile_host_pattern(pattern: str) -> re.Pattern[str]:
+def compile_pattern(pattern: str) -> re.Pattern[str]:
     try:
         return re.compile(pattern)
     except (re.error, OverflowError, RecursionError) as exc:
         raise ValueError(str(exc)) from exc
+
+
+def _compile_option_pattern(raw: str | None, label: str) -> re.Pattern[str] | None:
+    if raw is None:
+        return None
+    try:
+        return compile_pattern(raw)
+    except ValueError as exc:
+        raise CrawlError(f"Invalid {label}: {exc}") from exc
 
 
 async def execute_crawl(
@@ -253,13 +257,23 @@ class _Crawler:
             self.robots_allowed.add(url)
         return True
 
-    def may_visit(self, url: str, depth: Depth) -> bool:
+    def is_within_depth(self, url: str, depth: Depth) -> bool:
         if self.is_internal(url):
             return depth.internal <= self.options.depth
         return (
             self.options.external_depth is not None
             and depth.external <= self.options.external_depth
         )
+
+    def passes_url_filter(self, url: str) -> bool:
+        include = self.options.include_url_pattern
+        exclude = self.options.exclude_url_pattern
+        if include is not None and include.search(url) is None:
+            return False
+        return exclude is None or exclude.search(url) is None
+
+    def may_visit(self, url: str, depth: Depth) -> bool:
+        return self.is_within_depth(url, depth) and self.passes_url_filter(url)
 
     async def route(self, route: Route) -> None:
         request = route.request
@@ -489,8 +503,10 @@ class _PageVisit:
                 root_redirect=self.is_start,
             )
             allowed = await crawler.is_allowed(target)
-            if not crawler.may_visit(target, depth):
+            if not crawler.is_within_depth(target, depth):
                 raise CrawlError(f"redirect outside crawl range: {target}")
+            if not crawler.passes_url_filter(target):
+                raise CrawlError(f"redirect excluded by URL filter: {target}")
             if not allowed or target in crawler.visited:
                 return None
             crawler.visited.add(target)
@@ -549,15 +565,17 @@ class _PageVisit:
 
     def publish(self) -> None:
         crawler = self.crawler
+        rejected: set[Candidate] = set()
         for text, found_on, candidate in self.discovered:
-            crawler.progress.links[candidate.url, text, found_on] = None
-            if (
-                candidate.url not in crawler.queued
-                and candidate.url not in crawler.visited
-                and crawler.may_visit(candidate.url, candidate.depth)
-            ):
-                crawler.queued.add(candidate.url)
-                crawler.pending.append(candidate)
+            url = candidate.url
+            crawler.progress.links[url, text, found_on] = None
+            if url in crawler.queued or url in crawler.visited or candidate in rejected:
+                continue
+            if not crawler.may_visit(url, candidate.depth):
+                rejected.add(candidate)
+                continue
+            crawler.queued.add(url)
+            crawler.pending.append(candidate)
 
     async def continue_iframe_navigation(self, route: Route, frame: Frame) -> None:
         if frame in self.started_frames:
