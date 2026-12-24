@@ -252,7 +252,7 @@ EXPECTED_CRAWL_INPUT_SCHEMA: dict[str, Any] = {
             "default": "markdown",
         },
         "outputDir": {"type": "string"},
-        "depth": {"type": "integer", "minimum": 0},
+        "depth": {"type": "integer", "minimum": 1},
         "externalDepth": {"type": "integer", "minimum": 1},
         "internalHostRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
@@ -1421,7 +1421,7 @@ async def test_crawl_returns_selected_page_format_and_discovered_links(
     html = "<html><body>Rendered content</body></html>"
     session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS, html=html))
     async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
-        response = await client.call_tool("crawl", {"url": CRAWL_URL, "depth": 0, **arguments})
+        response = await client.call_tool("crawl", {"url": CRAWL_URL, "limit": 1, **arguments})
     result = _assert_json_success(response)
     content = result["structuredContent"]
     assert "urls" not in content
@@ -1695,7 +1695,7 @@ async def test_crawl_returns_only_dom_links_in_both_content_fields(
 
     async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool(
-            "crawl", {"format": "links", "url": f"  {CRAWL_URL}  ", "depth": 0}
+            "crawl", {"format": "links", "url": f"  {CRAWL_URL}  ", "limit": 1}
         )
 
     result = _assert_json_success(response)
@@ -1797,6 +1797,7 @@ async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
             id="links-with-output",
         ),
         pytest.param({"url": CRAWL_URL, "depth": -1}, "depth", id="depth-negative"),
+        pytest.param({"url": CRAWL_URL, "depth": 0}, "depth", id="depth-zero"),
         pytest.param({"url": CRAWL_URL, "depth": 1.5}, "depth", id="depth-float"),
         pytest.param({"url": CRAWL_URL, "depth": "1"}, "depth", id="depth-string"),
         pytest.param({"url": CRAWL_URL, "depth": True}, "depth", id="depth-bool"),

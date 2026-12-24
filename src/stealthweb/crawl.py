@@ -75,7 +75,7 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
 
     return CrawlOptions(
         url=url,
-        depth=_parse_number(command.depth, "--depth", 0, 2),
+        depth=_parse_number(command.depth, "--depth", 1, 2),
         external_depth=(
             _parse_number(command.external_depth, "--external-depth", 1, 0)
             if command.external_depth is not None

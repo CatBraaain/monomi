@@ -229,7 +229,7 @@ async def test_html_and_svg_links_use_element_base_url_in_dom_order(
         '<svg><a href="other"><text>other</text></a></svg>',
     )
     progress = CrawlProgress(format="links")
-    urls = await crawl(browser, site.internal, depth="0", progress=progress)
+    urls = await crawl(browser, site.internal, limit="1", progress=progress)
     assert urls == [
         site.internal + "/assets/valid",
         site.internal + "/assets/other",
@@ -244,7 +244,7 @@ async def test_invalid_and_non_http_links_do_not_hide_valid_links(browser: Any, 
         '<a href="/ok">ok</a><svg><a href="https://["><text>invalid</text></a></svg>'
         '<a href="/last">last</a>',
     )
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, limit="1")
     assert urls == [site.internal + "/ok", site.internal + "/last"]
 
 
@@ -255,7 +255,7 @@ async def test_external_script_resource_can_render_a_link(browser: Any, site: Si
         {"Content-Type": "application/javascript"},
         "document.write('<a href=\"/rendered\">rendered</a>')",
     )
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, limit="1")
     assert urls == [site.internal + "/rendered"]
     assert any(path == "/app.js" for _, path in site.requests)
 
@@ -271,7 +271,7 @@ async def test_frame_resource_renders_parent_link_and_cannot_auto_navigate(
         "/frame",
         f"<script>parent.postMessage('ready','*');location.href='{site.external}/forbidden'</script>",
     )
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, limit="1")
     assert urls == [site.internal + "/ready"]
     assert any(path == "/frame" for _, path in site.requests)
     assert all(path != "/forbidden" for _, path in site.requests)
@@ -332,7 +332,7 @@ async def test_redirect_chain_visits_in_range_without_automatic_redirect(
     site.redirect("/", "/second")
     site.redirect("/second", "/final")
     site.html("/final", "<a href='/child'>child</a>")
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, depth="1", limit="1")
     assert urls == [site.internal + "/child"]
     assert [path for _, path in site.requests if path != "/favicon.ico"] == [
         "/",
@@ -360,7 +360,7 @@ async def test_redirect_preserves_fragment_when_location_has_none(browser: Any, 
         "/final",
         "<script>document.write('<a href=\"/route-' + location.hash.slice(1) + '\">route</a>')</script>",
     )
-    result = await crawl_result(browser, site.internal + "/#spa", depth="0", format="links")
+    result = await crawl_result(browser, site.internal + "/#spa", limit="1", format="links")
     assert result.link_records() == [
         {
             "url": site.internal + "/route-spa",
@@ -424,7 +424,7 @@ async def test_script_document_navigation_is_blocked(
     target = site.external + "/forbidden"
     script = transition.format(target=json.dumps(target))
     site.html("/", f"<a href='/link'>link</a><script>{script}</script>")
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, limit="1")
     assert site.internal + "/link" in urls
     assert target not in urls
     assert all(path != "/forbidden" for _, path in site.requests)
@@ -434,7 +434,7 @@ async def test_about_blank_navigation_is_blocked_without_losing_original_links(
     browser: Any, site: Site
 ) -> None:
     site.html("/", "<a href='/link'>link</a><script>location.href='about:blank'</script>")
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, limit="1")
     assert urls == [site.internal + "/link"]
 
 
@@ -443,14 +443,14 @@ async def test_window_open_does_not_create_blank_popup(browser: Any, site: Site)
         "/",
         "<script>if (window.open('about:blank')) document.write('<a href=\"/opened\">opened</a>')</script><a href='/link'>link</a>",
     )
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, limit="1")
     assert urls == [site.internal + "/link"]
 
 
 async def test_meta_refresh_is_blocked_without_failing_page(browser: Any, site: Site) -> None:
     target = site.external + "/forbidden"
     site.html("/", f"<meta http-equiv='refresh' content='0;url={target}'><a href='/link'>link</a>")
-    urls = await crawl(browser, site.internal, depth="0")
+    urls = await crawl(browser, site.internal, limit="1")
     assert site.internal + "/link" in urls
     assert target not in urls
     assert all(path != "/forbidden" for _, path in site.requests)
@@ -572,7 +572,7 @@ async def test_push_state_is_part_of_the_same_document(browser: Any, site: Site)
         "/",
         "<script>history.pushState({}, '', '/spa/');document.write('<a href=\"child\">child</a>')</script>",
     )
-    result = await crawl_result(browser, site.internal, depth="0", format="md")
+    result = await crawl_result(browser, site.internal, limit="1", format="md")
     assert result.link_records() == [
         {"url": site.internal + "/spa/child", "text": "child", "found_on": site.internal + "/"}
     ]
@@ -607,6 +607,7 @@ async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: S
         ["crawl", "http://%zz/"],
         ["crawl", "http://127.0.0.999/"],
         ["crawl", "http://example.com", "--depth", "-1"],
+        ["crawl", "http://example.com", "--depth", "0"],
         ["crawl", "http://example.com", "--limit", "0"],
         ["crawl", "http://example.com", "--external-depth", "0"],
         ["crawl", "http://example.com", "--internal-host-regex", "["],

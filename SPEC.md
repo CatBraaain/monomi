@@ -317,7 +317,7 @@ CLI で形式が不正な場合はブラウザを起動せず、理由を stderr
 | 引数 | 規定 |
 | --- | --- |
 | `<url>` | 起点の `http:` または `https:` の絶対 URL |
-| `--depth <n>` | 内部ページの訪問深さの上限。0 以上の整数で、既定は 2。0 では起点だけを内部ページとして訪問する |
+| `--depth <n>` | 内部ページの訪問深さの上限。1 以上の整数で、既定は 2 |
 | `--external-depth <n>` | 外部ページの訪問深さの上限。1 以上の整数。省略時は外部ページを訪問しない |
 | `--internal-host-regex <pattern>` | 内部ホストを判定する Python の正規表現。省略時は起点のホストから先頭の `www.` を除いて正規表現の特殊文字をエスケープし、`^(www\.)?<ホスト>$` を生成する。例えば `www.example.com` と `example.com` の既定値は `^(www\.)?example\.com$` |
 | `--limit <n>` | 起点を含む最大訪問ページ数。1 以上の整数で、既定は 100 |
@@ -772,7 +772,7 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 | --- | --- | --- |
 | `search` | `query`（必須、文字列）、`lang`（任意、文字列） | `query` が空白だけではない |
 | `fetch` | `url`（必須、文字列）、`format`（任意、文字列）、`noAdapters`（任意、真偽値、既定は `false`）、`cookies`（任意、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`cookies` を指定した場合は、下記のファイル名・読み取り範囲と「Cookie ファイル」の形式を満たす |
-| `crawl` | `url`（必須、文字列）、`format`（任意、文字列）、`outputDir`（任意、文字列）、`depth`（任意、整数）、`externalDepth`（任意、整数）、`internalHostRegex`（任意、文字列）、`limit`（任意、整数）、`respectRobots`（任意、真偽値）、`timeout`（任意、整数） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`depth` は 0 以上の整数、`externalDepth`・`limit`・`timeout` は 1 以上の整数。`internalHostRegex` は Python の正規表現として解釈できる |
+| `crawl` | `url`（必須、文字列）、`format`（任意、文字列）、`outputDir`（任意、文字列）、`depth`（任意、整数）、`externalDepth`（任意、整数）、`internalHostRegex`（任意、文字列）、`limit`（任意、整数）、`respectRobots`（任意、真偽値）、`timeout`（任意、整数） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`depth`・`externalDepth`・`limit`・`timeout` は 1 以上の整数。`internalHostRegex` は Python の正規表現として解釈できる |
 | `browse` | `args`（必須、文字列の配列。空配列も可） | 各要素に NUL 文字を含まない。コマンドとオプションの検証は CLI が行う |
 
 `inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。`format` は同じコマンドの `--format` と同じ値と既定値を使う。`crawl` の `depth`・`externalDepth`・`internalHostRegex`・`limit` は、CLI の `--depth`・`--external-depth`・`--internal-host-regex`・`--limit` と同じ意味と既定値とする。`respectRobots` は `true` のときだけ CLI の `--respect-robots` に相当し、既定は `false` とする。`timeout` は「タイムアウト」の `mcp` の `crawl` の行の上限を秒数で指定する。
