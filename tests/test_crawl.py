@@ -15,6 +15,7 @@ import pytest
 import pytest_asyncio
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb import cli
 from stealthweb.args import CrawlCommand
@@ -369,6 +370,59 @@ async def test_redirect_preserves_fragment_when_location_has_none(browser: Any, 
         }
     ]
     assert [path for _, path in site.requests if path != "/favicon.ico"] == ["/", "/final"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "idle_at", "expected_sec"),
+    [
+        pytest.param([], [0], 0.5, id="already-idle"),
+        pytest.param([], [], 2, id="busy"),
+        pytest.param([(0.3, 3000), (0.7, 2500)], [0, 0, 0], 1.2, id="grow-then-shrink"),
+        pytest.param([(0.3, 3000)], [0, 1.4], 1.4, id="recheck-idle-after-change"),
+        pytest.param([(1.8, 3000)], [2.6], 2.6, id="idle-after-original-timeout"),
+        pytest.param([(1.8, 3000), (2.5, 4000)], [], 4.5, id="busy-after-two-changes"),
+        pytest.param([(1.8, 3000), (3.5, 4000)], [], 5, id="busy-at-hard-limit"),
+        pytest.param([(1.8, 3000), (3.5, 4000), (4.8, 5000)], [4.9], 5, id="hard-limit"),
+    ],
+)
+async def test_scroll_wait_uses_last_height_change(
+    monkeypatch: pytest.MonkeyPatch,
+    changes: list[tuple[float, int]],
+    idle_at: list[float],
+    expected_sec: float,
+) -> None:
+    now = 0.0
+    idle_events = iter(idle_at)
+    next_idle = next(idle_events, None)
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    async def wait_for_load_state(state: str, timeout: float) -> None:
+        nonlocal next_idle
+        assert state == "networkidle"
+        if next_idle is not None and next_idle <= now + timeout / 1000:
+            await sleep(max(0, next_idle - now))
+            next_idle = next(idle_events, None)
+            return
+        await sleep(timeout / 1000)
+        raise PlaywrightTimeoutError("still busy")
+
+    def height(expression: str) -> int:
+        assert expression == "document.documentElement.scrollHeight"
+        return next((h for at, h in reversed(changes) if at <= now), 2000)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    page = MagicMock()
+    page.evaluate = AsyncMock(side_effect=height)
+    page.wait_for_load_state = wait_for_load_state
+    options = validate_options(CrawlCommand(url="https://example.com"))
+    crawler = _Crawler(cast(Page, page), options, re.compile(r"^example\.com$"))
+
+    await crawler.wait_for_scroll(2000)
+    assert expected_sec <= now <= min(expected_sec + 0.051, 5)
 
 
 async def test_scroll_collects_new_links_and_limit_stops_new_visits(

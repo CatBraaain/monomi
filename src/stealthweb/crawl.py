@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import anyio
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
 
 SCROLL_STEP_WAIT_SEC = 0.5
 SCROLL_NETWORKIDLE_WAIT_SEC = 2.0
+SCROLL_MAX_WAIT_SEC = 5.0
+SCROLL_HEIGHT_POLL_SEC = 0.05
 
 
 @dataclass(frozen=True)
@@ -329,10 +332,7 @@ class _Crawler:
         for _ in range(20):
             check_deadline(self.deadline)
             await self.page.evaluate("window.scrollBy(0, window.innerHeight)")
-            await asyncio.gather(
-                asyncio.sleep(SCROLL_STEP_WAIT_SEC),
-                self.wait_for_networkidle(SCROLL_NETWORKIDLE_WAIT_SEC),
-            )
+            await self.wait_for_scroll(last_height)
             await self.collect_links(depth, found_on)
             height, bottom = await self.page.evaluate(
                 "() => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight >= document.documentElement.scrollHeight]"
@@ -354,11 +354,32 @@ class _Crawler:
         title, body = await asyncio.to_thread(_extract_markdown, html, url)
         return url, format_camoufox_markdown(url, body or "", title)
 
-    async def wait_for_networkidle(self, timeout_sec: float) -> None:
-        try:
-            await self.page.wait_for_load_state("networkidle", timeout=timeout_sec * 1000)
-        except PlaywrightTimeoutError:
-            pass
+    async def wait_for_scroll(self, last_height: int) -> None:
+        with anyio.move_on_after(SCROLL_MAX_WAIT_SEC) as wait:
+            stable_since = anyio.current_time()
+            is_idle = False
+            while True:
+                check_deadline(self.deadline)
+                now = anyio.current_time()
+                wait_sec = SCROLL_STEP_WAIT_SEC if is_idle else SCROLL_NETWORKIDLE_WAIT_SEC
+                remaining = min(stable_since + wait_sec, wait.deadline) - now
+                if remaining <= 0:
+                    return
+                interval = min(SCROLL_HEIGHT_POLL_SEC, remaining)
+                if is_idle:
+                    await asyncio.sleep(interval)
+                else:
+                    try:
+                        await self.page.wait_for_load_state("networkidle", timeout=interval * 1000)
+                        is_idle = True
+                    except PlaywrightTimeoutError:
+                        pass
+
+                height = await self.page.evaluate("document.documentElement.scrollHeight")
+                if height != last_height:
+                    last_height = height
+                    stable_since = anyio.current_time()
+                    is_idle = False
 
     async def open_page(self, candidate: Candidate) -> tuple[str, Depth] | None:
         url = candidate.url
