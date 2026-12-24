@@ -71,8 +71,80 @@ async def test_crawl_delay_between_agents_applies_to_the_whole_group(
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
     robots.record_page_start(ORIGIN + "/public")
-    await robots.wait_for_page(ORIGIN + "/next")
+    await robots.reserve_page_start(ORIGIN + "/next")
     sleep.assert_awaited_once_with(1)
+
+
+async def test_interval_spaces_page_requests_without_crawl_delay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    robots = Robots(interval_sec=0.5)
+    monkeypatch.setattr("stealthweb.robots.now_monotonic", lambda: 100.0)
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    robots.record_page_start(ORIGIN + "/first")
+    await robots.reserve_page_start(ORIGIN + "/second")
+    sleep.assert_awaited_once_with(0.5)
+
+
+async def test_page_waits_for_the_previous_page_request_of_the_origin_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rules = "User-agent: *\nCrawl-delay: 1"
+    monkeypatch.setattr(
+        httpx.AsyncClient, "get", AsyncMock(return_value=httpx.Response(200, text=rules))
+    )
+    robots = Robots()
+    await robots.allows(ORIGIN + "/start")
+    monkeypatch.setattr("stealthweb.robots.now_monotonic", lambda: 100.0)
+    first_started = await robots.reserve_page_start(ORIGIN + "/first")
+    second = asyncio.create_task(robots.reserve_page_start(ORIGIN + "/second"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not second.done()
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    robots.record_page_start(ORIGIN + "/first")
+    first_started.set()
+
+    await second
+    sleep.assert_awaited_once_with(1)
+
+
+async def test_cancelled_page_waiter_releases_the_next_page_of_the_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rules = "User-agent: *\nCrawl-delay: 0.01"
+    monkeypatch.setattr(
+        httpx.AsyncClient, "get", AsyncMock(return_value=httpx.Response(200, text=rules))
+    )
+    robots = Robots()
+    await robots.allows(ORIGIN + "/start")
+    robots.record_page_start(ORIGIN + "/start")
+    waiting = asyncio.create_task(robots.reserve_page_start(ORIGIN + "/waiting"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    following = asyncio.create_task(robots.reserve_page_start(ORIGIN + "/following"))
+
+    assert (await asyncio.wait_for(following, timeout=5)).is_set() is False
+
+
+async def test_concurrent_checks_of_one_origin_fetch_rules_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get = AsyncMock(return_value=httpx.Response(200, text="User-agent: *\nDisallow: /private"))
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    robots = Robots()
+    assert await asyncio.gather(robots.allows(ORIGIN + "/a"), robots.allows(ORIGIN + "/b")) == [
+        True,
+        True,
+    ]
+    get.assert_awaited_once_with(ORIGIN + "/robots.txt")
 
 
 @pytest.mark.parametrize(

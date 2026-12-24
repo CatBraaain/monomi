@@ -16,14 +16,19 @@ _AGENT = "stealthweb"
 
 
 class Robots:
-    def __init__(self) -> None:
+    def __init__(self, interval_sec: float = 0.0) -> None:
         self._rules: dict[str, _Rules | None] = {}
+        self._rules_lock = asyncio.Lock()
         self._next_start: dict[str, float] = {}
+        self._interval_sec = interval_sec
+        self._pending_starts: dict[str, asyncio.Event] = {}
 
     async def allows(self, url: str) -> bool:
         origin = _origin(url)
         if origin not in self._rules:
-            self._rules[origin] = await _fetch_rules(origin)
+            async with self._rules_lock:
+                if origin not in self._rules:
+                    self._rules[origin] = await _fetch_rules(origin)
         rules = self._rules[origin]
         if rules is None:
             return False
@@ -33,18 +38,36 @@ class Robots:
             path += "?" + parsed.query
         return rules.allows(_normalize(path.replace("*", "%2A").replace("$", "%24")))
 
-    async def wait_for_page(self, url: str) -> None:
-        next_start = self._next_start.get(_origin(url))
-        if next_start is not None:
-            remaining = next_start - now_monotonic()
-            if remaining > 0:
-                await asyncio.sleep(remaining)
+    async def reserve_page_start(self, url: str) -> asyncio.Event:
+        origin = _origin(url)
+        started = asyncio.Event()
+        if not self._delay_sec(origin):
+            return started
+        previous = self._pending_starts.get(origin)
+        self._pending_starts[origin] = started
+        try:
+            if previous is not None:
+                await previous.wait()
+            next_start = self._next_start.get(origin)
+            if next_start is not None:
+                remaining = next_start - now_monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+        except BaseException:
+            started.set()
+            raise
+        return started
 
     def record_page_start(self, url: str) -> None:
         origin = _origin(url)
-        rules = self._rules[origin]
-        if rules is not None and rules.delay_sec:
-            self._next_start[origin] = now_monotonic() + rules.delay_sec
+        delay_sec = self._delay_sec(origin)
+        if delay_sec:
+            self._next_start[origin] = now_monotonic() + delay_sec
+
+    def _delay_sec(self, origin: str) -> float:
+        rules = self._rules.get(origin)
+        crawl_delay_sec = rules.delay_sec if rules is not None else 0.0
+        return max(self._interval_sec, crawl_delay_sec)
 
 
 def _origin(url: str) -> str:

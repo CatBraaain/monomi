@@ -36,7 +36,7 @@ from stealthweb.args import CrawlCommand
 from stealthweb.browser import session as session_module
 from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
 from stealthweb.browser.xvfb import is_pid_alive
-from stealthweb.crawl import CrawlOptions, CrawlProgress
+from stealthweb.crawl import MAX_CONCURRENCY, CrawlOptions, CrawlProgress
 from stealthweb.engines import SearchResult
 from stealthweb.fetch import BackendHandler, BackendName
 from stealthweb.fetch import runner as runner_module
@@ -257,6 +257,8 @@ EXPECTED_CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         "internalHostRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
         "respectRobots": {"type": "boolean", "default": False},
+        "concurrency": {"type": "integer", "minimum": 1, "maximum": 4},
+        "interval": {"type": "number", "minimum": 0},
         "timeout": {"type": "integer", "minimum": 1},
     },
     "required": ["url"],
@@ -1720,6 +1722,8 @@ async def test_crawl_returns_only_dom_links_in_both_content_fields(
                 "limit": 5,
                 "internalHostRegex": "local",
                 "respectRobots": True,
+                "concurrency": 4,
+                "interval": 0.5,
             },
             CrawlOptions(
                 url=CRAWL_URL,
@@ -1728,6 +1732,8 @@ async def test_crawl_returns_only_dom_links_in_both_content_fields(
                 host_pattern=re.compile("local"),
                 limit=5,
                 respect_robots=True,
+                concurrency=4,
+                interval_sec=0.5,
             ),
             id="all-arguments",
         ),
@@ -1746,6 +1752,84 @@ async def test_crawl_maps_arguments_to_the_cli_options(
         "pages": [],
     }
     assert captured == [expected_options]
+
+
+async def test_crawl_visits_up_to_concurrency_pages_at_once_without_reordering_them(
+    no_scroll_wait: None,
+) -> None:
+    second_started = asyncio.Event()
+    first = _FakeCrawlPage(html="first", resume=second_started)
+    second = _FakeCrawlPage(html="second", on_goto=second_started.set)
+    session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS, html="start"), first, second)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool(
+            "crawl", {"url": CRAWL_URL, "format": "html", "concurrency": 2, "timeout": 10}
+        )
+
+    content = _assert_json_success(response)["structuredContent"]
+    assert content == {
+        "links": CRAWL_RECORDS,
+        "pages": [
+            {"url": CRAWL_URL, "body": "start"},
+            {"url": CRAWL_LINKS[0], "body": "first"},
+            {"url": CRAWL_LINKS[1], "body": "second"},
+        ],
+    }
+    assert first.goto_entered.is_set() and second.goto_entered.is_set()
+    assert session.browser.context.closed.is_set()
+
+
+async def test_crawl_timeout_keeps_pages_retrieved_by_parallel_visits(
+    monkeypatch: pytest.MonkeyPatch, no_scroll_wait: None
+) -> None:
+    monkeypatch.setattr(mcp_server_module, "MCP_CRAWL_TIMEOUT_SEC", HARD_TIMEOUT_SEC)
+    first = _FakeCrawlPage(html="first", resume=asyncio.Event())
+    second = _FakeCrawlPage(html="second")
+    session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS, html="start"), first, second)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool(
+            "crawl", {"url": CRAWL_URL, "format": "html", "concurrency": 2}
+        )
+
+    content = _assert_json_success(response)["structuredContent"]
+    assert content == {
+        "links": CRAWL_RECORDS,
+        "pages": [
+            {"url": CRAWL_URL, "body": "start"},
+            {"url": CRAWL_LINKS[1], "body": "second"},
+        ],
+        "timedOut": True,
+    }
+    assert session.browser.context.closed.is_set()
+
+
+async def test_crawl_interval_does_not_wait_for_a_visit_whose_request_never_started(
+    no_scroll_wait: None,
+) -> None:
+    def fail_before_request() -> None:
+        raise RuntimeError("navigation failed before the request")
+
+    first = _FakeCrawlPage(on_goto=fail_before_request)
+    second = _FakeCrawlPage(html="second")
+    session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS, html="start"), first, second)
+
+    async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
+        response = await client.call_tool(
+            "crawl",
+            {"url": CRAWL_URL, "format": "html", "concurrency": 2, "interval": 60, "timeout": 5},
+        )
+
+    content = _assert_json_success(response)["structuredContent"]
+    assert content == {
+        "links": CRAWL_RECORDS,
+        "pages": [
+            {"url": CRAWL_URL, "body": "start"},
+            {"url": CRAWL_LINKS[1], "body": "second"},
+        ],
+    }
+    assert second.goto_entered.is_set()
 
 
 async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
@@ -1813,6 +1897,21 @@ async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(
         ),
         pytest.param({"url": CRAWL_URL, "limit": 0}, "limit", id="limit-zero"),
         pytest.param({"url": CRAWL_URL, "limit": False}, "limit", id="limit-bool"),
+        pytest.param({"url": CRAWL_URL, "concurrency": 0}, "concurrency", id="concurrency-zero"),
+        pytest.param(
+            {"url": CRAWL_URL, "concurrency": MAX_CONCURRENCY + 1},
+            "concurrency",
+            id="concurrency-above-maximum",
+        ),
+        pytest.param({"url": CRAWL_URL, "concurrency": 1.5}, "concurrency", id="concurrency-float"),
+        pytest.param({"url": CRAWL_URL, "concurrency": True}, "concurrency", id="concurrency-bool"),
+        pytest.param({"url": CRAWL_URL, "concurrency": None}, "concurrency", id="concurrency-null"),
+        pytest.param({"url": CRAWL_URL, "interval": -1}, "interval", id="interval-negative"),
+        pytest.param({"url": CRAWL_URL, "interval": -0.0}, "interval", id="interval-negative-zero"),
+        pytest.param({"url": CRAWL_URL, "interval": "1"}, "interval", id="interval-string"),
+        pytest.param({"url": CRAWL_URL, "interval": True}, "interval", id="interval-bool"),
+        pytest.param({"url": CRAWL_URL, "interval": None}, "interval", id="interval-null"),
+        pytest.param({"url": CRAWL_URL, "interval": 10**400}, "interval", id="interval-huge"),
         pytest.param({"url": CRAWL_URL, "respectRobots": 1}, "respectRobots", id="robots-integer"),
         pytest.param({"url": CRAWL_URL, "respectRobots": None}, "respectRobots", id="robots-null"),
         pytest.param({"url": CRAWL_URL, "timeout": 0}, "timeout", id="timeout-zero"),
@@ -1938,7 +2037,7 @@ async def test_crawl_timeout_during_crawl_delay_keeps_only_allowed_links(
     rules = httpx.Response(200, text="User-agent: *\nDisallow: /b\nCrawl-delay: 60")
     monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=rules))
     robots = crawl_module.Robots()
-    monkeypatch.setattr(crawl_module, "Robots", lambda: robots)
+    monkeypatch.setattr(crawl_module, "Robots", lambda **kwargs: robots)
     page = _FakeCrawlPage(links=CRAWL_LINKS, on_goto=lambda: robots.record_page_start(CRAWL_URL))
     second = _FakeCrawlPage()
     session = _FakeCrawlSession(page, second)

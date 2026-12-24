@@ -13,8 +13,8 @@ from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
+from playwright.async_api import BrowserContext, Page, Route, async_playwright
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, Route, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from stealthweb import cli
@@ -27,6 +27,7 @@ from stealthweb.crawl import (
     CrawlProgress,
     Depth,
     _Crawler,
+    _PageVisit,
     execute_crawl,
     validate_options,
 )
@@ -299,6 +300,7 @@ async def test_route_disposes_each_fetched_response(outcome: str) -> None:
     response.headers = {"location": "/next"} if outcome == "redirect" else {}
     response.dispose = AsyncMock()
     route = MagicMock()
+    route.request.url = "https://example.com/"
     route.request.is_navigation_request.return_value = True
     route.request.frame = frame
     route.fetch = AsyncMock(return_value=response)
@@ -309,8 +311,11 @@ async def test_route_disposes_each_fetched_response(outcome: str) -> None:
     if outcome == "cancelled":
         route.fulfill.side_effect = asyncio.CancelledError()
     options = validate_options(CrawlCommand(url="https://example.com"))
-    crawler = _Crawler(cast(Page, page), options, re.compile(r"^example\.com$"))
-    crawler.allow_navigation = True
+    crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
+    visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
+    crawler.visits[page] = visit
+    visit.request_started = asyncio.Event()
+    visit.allow_navigation = True
 
     if outcome == "cancelled":
         with pytest.raises(asyncio.CancelledError):
@@ -320,10 +325,10 @@ async def test_route_disposes_each_fetched_response(outcome: str) -> None:
 
     response.dispose.assert_awaited_once()
     if outcome == "redirect":
-        assert crawler.redirect == "/next"
+        assert visit.redirect == "/next"
         route.abort.assert_awaited_once()
     if outcome == "error":
-        assert str(crawler.route_error) == "fulfill failed"
+        assert str(visit.route_error) == "fulfill failed"
         route.abort.assert_awaited_once()
 
 
@@ -419,9 +424,10 @@ async def test_scroll_wait_uses_last_height_change(
     page.evaluate = AsyncMock(side_effect=height)
     page.wait_for_load_state = wait_for_load_state
     options = validate_options(CrawlCommand(url="https://example.com"))
-    crawler = _Crawler(cast(Page, page), options, re.compile(r"^example\.com$"))
+    crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
+    visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
 
-    await crawler.wait_for_scroll(2000)
+    await visit.wait_for_scroll(2000)
     assert expected_sec <= now <= min(expected_sec + 0.051, 5)
 
 
@@ -571,9 +577,11 @@ async def test_repeated_links_queue_once_and_keep_the_first_visitable_route() ->
     options = validate_options(
         CrawlCommand(url="https://example.com", depth="1", external_depth="1")
     )
-    crawler = _Crawler(cast(Page, page), options, re.compile(r"^example\.com$"))
+    crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
+    visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
 
-    await crawler.collect_links(Depth(internal=1), options.url)
+    await visit.collect_links(Depth(internal=1), options.url)
+    visit.publish()
     assert crawler.progress.link_records() == [
         {"url": url, "text": "first", "found_on": options.url},
         {"url": url, "text": "second", "found_on": options.url},
@@ -581,8 +589,9 @@ async def test_repeated_links_queue_once_and_keep_the_first_visitable_route() ->
     assert not crawler.pending
 
     for _ in range(21):
-        await crawler.collect_links(Depth(external=1), options.url)
-    await crawler.collect_links(Depth(), options.url)
+        await visit.collect_links(Depth(external=1), options.url)
+    await visit.collect_links(Depth(), options.url)
+    visit.publish()
 
     assert list(crawler.pending) == [
         Candidate(url, Depth(internal=1, external=1), Depth(external=1))
@@ -664,6 +673,13 @@ async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: S
         ["crawl", "http://example.com", "--depth", "0"],
         ["crawl", "http://example.com", "--limit", "0"],
         ["crawl", "http://example.com", "--external-depth", "0"],
+        ["crawl", "http://example.com", "--concurrency", "0"],
+        ["crawl", "http://example.com", "--concurrency", "5"],
+        ["crawl", "http://example.com", "--concurrency", "1.5"],
+        ["crawl", "http://example.com", "--interval", "-1"],
+        ["crawl", "http://example.com", "--interval", "abc"],
+        ["crawl", "http://example.com", "--interval", "nan"],
+        ["crawl", "http://example.com", "--interval", "1e400"],
         ["crawl", "http://example.com", "--internal-host-regex", "["],
         ["crawl", "http://example.com", "--internal-host-regex", "a{4294967296}"],
         ["crawl", "http://example.com", "--internal-host-regex", "(" * 500],
@@ -819,3 +835,136 @@ async def test_start_redirect_outside_scope_is_fatal(browser: Any, site: Site) -
     with pytest.raises(CrawlError, match="outside crawl range"):
         await crawl(browser, site.internal)
     assert all(path != "/forbidden" for _, path in site.requests)
+
+
+def requested_paths(site: Site) -> list[str]:
+    return [path for _, path in site.requests if path != "/favicon.ico"]
+
+
+async def test_concurrency_visits_a_wave_at_once_and_waits_for_it_to_finish(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", """<a href='/a'>a</a><a href='/b'>b</a><a href='/c'>c</a><a href='/d'>d</a>""")
+    for path in ("/a", "/b", "/c", "/d"):
+        site.html(path, f"<title>{path}</title>")
+        site.delays[path] = 0.3
+
+    result = await crawl_result(browser, site.internal, concurrency="2", depth="1")
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + path for path in ("/", "/a", "/b", "/c", "/d")
+    ]
+    paths = requested_paths(site)
+    assert paths[0] == "/" and set(paths[1:3]) == {"/a", "/b"} and set(paths[3:5]) == {"/c", "/d"}
+    assert site.started["/b"] - site.started["/a"] < 0.3
+    assert site.started["/c"] - site.started["/a"] >= 0.3
+
+
+async def test_concurrency_never_exceeds_the_remaining_limit(browser: Any, site: Site) -> None:
+    site.html("/", "<a href='/a'>a</a><a href='/b'>b</a><a href='/c'>c</a>")
+
+    result = await crawl_result(browser, site.internal, concurrency="4", limit="3", depth="1")
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + path for path in ("/", "/a", "/b")
+    ]
+    assert set(requested_paths(site)) == {"/", "/a", "/b"}
+
+
+async def test_parallel_visit_failure_warns_and_the_others_continue(
+    browser: Any, site: Site, capsys: Any
+) -> None:
+    site.html("/", "<a href='/bad'>bad</a><a href='/good'>good</a>")
+    site.pages["/bad"] = (404, {}, "not found")
+    site.html("/good", "<title>Good</title>")
+
+    result = await crawl_result(browser, site.internal, concurrency="2", depth="1")
+
+    assert [page["url"] for page in result.pages] == [site.internal + "/", site.internal + "/good"]
+    assert "http 404" in capsys.readouterr().err
+
+
+async def test_parallel_redirect_to_a_wave_sibling_does_not_request_it_twice(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", "<a href='/alias'>alias</a><a href='/final'>final</a>")
+    site.redirect("/alias", "/final")
+    site.html("/final", "<title>Final</title>")
+
+    result = await crawl_result(browser, site.internal, concurrency="2", depth="1")
+
+    assert [page["url"] for page in result.pages] == [site.internal + "/", site.internal + "/final"]
+    assert sorted(requested_paths(site)) == ["/", "/alias", "/final"]
+
+
+async def test_parallel_visits_publish_links_in_completion_order_and_use_that_depth(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", f"""<a href='/slow'>slow</a><a href='{site.external}/fast'>fast</a>""")
+    site.html("/slow", "<a href='/shared'>shared</a>")
+    site.delays["/slow"] = 1.0
+    site.html("/fast", f"<a href='{site.internal}/shared'>shared</a>")
+    start = site.internal + "/"
+    slow = site.internal + "/slow"
+    fast = site.external + "/fast"
+    shared = site.internal + "/shared"
+
+    result = await crawl_result(
+        browser, site.internal, concurrency="2", depth="1", external_depth="1", format="links"
+    )
+
+    assert result.link_records() == [
+        {"url": slow, "text": "slow", "found_on": start},
+        {"url": fast, "text": "fast", "found_on": start},
+        {"url": shared, "text": "shared", "found_on": fast},
+        {"url": shared, "text": "shared", "found_on": slow},
+    ]
+    assert "/shared" in requested_paths(site)
+
+
+async def test_parallel_visits_save_pages_in_visit_order(
+    browser: Any, site: Site, tmp_path: Path
+) -> None:
+    site.html("/", "<a href='/slow'>slow</a><a href='/fast'>fast</a>")
+    site.html("/slow", "<title>Slow</title>")
+    site.delays["/slow"] = 0.4
+    site.html("/fast", "<title>Fast</title>")
+    directory = tmp_path / "pages"
+
+    result = await crawl_result(
+        browser, site.internal, concurrency="2", depth="1", output_dir=str(directory)
+    )
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + path for path in ("/", "/slow", "/fast")
+    ]
+    assert [Path(page["path"]).name for page in result.pages] == ["0001.md", "0002.md", "0003.md"]
+    assert "# Fast" in (directory / "0003.md").read_text(encoding="utf-8")
+
+
+async def test_interval_spaces_page_requests_of_one_origin(browser: Any, site: Site) -> None:
+    site.html("/", "<a href='/a'>a</a><a href='/b'>b</a>")
+    site.html("/a", "a")
+    site.html("/b", "b")
+
+    await crawl(browser, site.internal, concurrency="2", depth="1", interval="0.2")
+
+    assert set(requested_paths(site)) == {"/", "/a", "/b"}
+    starts = sorted(site.started[path] for path in ("/", "/a", "/b"))
+    assert starts[1] - starts[0] >= 0.2
+    assert starts[2] - starts[1] >= 0.2
+
+
+@pytest.mark.parametrize(("crawl_delay", "interval"), [("0.3", "0.1"), ("0.1", "0.3")])
+async def test_interval_and_crawl_delay_use_the_larger_gap(
+    browser: Any, site: Site, crawl_delay: str, interval: str
+) -> None:
+    site.html("/robots.txt", f"User-agent: *\nCrawl-delay: {crawl_delay}")
+    site.html("/", "<a href='/a'>a</a>")
+    site.html("/a", "a")
+
+    await crawl(
+        browser, site.internal, respect_robots=True, interval=interval, depth="1", limit="2"
+    )
+
+    assert site.started["/a"] - site.started["/"] >= 0.3

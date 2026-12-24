@@ -9,7 +9,7 @@ usage:
 ```
 usage: stealthweb search "<query>" [--lang <code>] [--json]
        stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]
-       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots]
+       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]
        stealthweb display show
        stealthweb display hide
        stealthweb server start [--port <port>]
@@ -77,6 +77,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 - 枠: 常駐ブラウザを同時に使える `search`・`fetch`・`crawl` の件数。全エージェント合わせて4つ
 - VNC の接続先: Linux で server の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
 - state directory: 全 OS 共通で、`XDG_STATE_HOME` が絶対パスならその直下の `stealthweb`、それ以外は `~/.local/state/stealthweb`。`~` はユーザーのホームディレクトリを表す
+- ページ要求: `crawl` で、起点と訪問候補の文書への要求と、その HTTP リダイレクトの各移動先。`robots.txt` の取得と、ページの描画に伴う画像・スクリプトなどのリソース要求は含まない
 
 ## 共通の振る舞い
 
@@ -117,7 +118,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | --- | --- |
 | ブラウザ（仮想ディスプレイを含む）の起動（Camoucat 本体の導入を除く） | 60秒 |
 | `search`・`fetch`・`crawl` の常駐ブラウザへの接続 | 60秒 |
-| 検索ページ・取得対象ページ・`crawl` の訪問ページの open（`DOMContentLoaded` まで） | 30秒。`crawl` の `robots.txt` の取得と `Crawl-delay` の待機を除く |
+| 検索ページ・取得対象ページ・`crawl` の訪問ページの open（`DOMContentLoaded` まで） | 30秒。`crawl` の `robots.txt` の取得と `Crawl-delay`・`--interval` の待機を除く |
 | `crawl` の `robots.txt` の取得 | リダイレクトを含めて 30秒 |
 | 検索結果または challenge / captcha の出現待ち | 各試行で 10秒（250ms 間隔で検査） |
 | `search` の Google の opaque なリンクの解決 | リンクごとに 15秒 |
@@ -322,6 +323,8 @@ CLI で形式が不正な場合はブラウザを起動せず、理由を stderr
 | `--internal-host-regex <pattern>` | 内部ホストを判定する Python の正規表現。省略時は起点のホストから先頭の `www.` を除いて正規表現の特殊文字をエスケープし、`^(www\.)?<ホスト>$` を生成する。例えば `www.example.com` と `example.com` の既定値は `^(www\.)?example\.com$` |
 | `--limit <n>` | 起点を含む最大訪問ページ数。1 以上の整数で、既定は 100 |
 | `--respect-robots` | `robots.txt` に従って収集と訪問を制限する。省略時は規則を取得せず、制限を加えない |
+| `--concurrency <n>` | 同時に訪問するページ数の上限。1〜4 の整数で、既定は 1 |
+| `--interval <sec>` | 同じ巡回・同じオリジンでのページ要求の間に空ける最小秒数。0 以上の数値（小数可）で、既定は 0 |
 | `--format <format>` | 「`fetch` と `crawl` の出力形式」に従う |
 | `--output-dir <dir>` | 各ページを指定ディレクトリに保存する。空文字列と `links` との併用は入力エラー |
 
@@ -343,7 +346,7 @@ URL、正規表現、数値または保存指定が不正な場合は、ブラ�
 
 禁止された URL と巡回を見送るオリジンの URL は、訪問せず、訪問数にも結果にも含めない。この制限による除外だけでは訪問の失敗としない。起点を除外した場合は空の結果で正常終了する。訪問範囲内のリダイレクト先を除外した場合は移動を止め、収集済みの移動元を残して次の候補に進む。
 
-適用するグループに `Crawl-delay` があれば、同じ巡回・同じオリジンでのページ要求の開始から次の開始まで、指定秒数以上空ける。HTTP リダイレクトの各移動先も含む。有効な値は 0 以上の秒数（小数可）で、複数あれば最大値を使う。規則の取得と画像・スクリプトなどのリソース要求はページ要求に数えない。
+適用するグループに `Crawl-delay` があれば、同じ巡回・同じオリジンでのページ要求の開始から次の開始まで、指定秒数以上空ける。有効な値は 0 以上の秒数（小数可）で、複数あれば最大値を使う。
 
 ### 収集と訪問
 
@@ -363,6 +366,19 @@ URL、正規表現、数値または保存指定が不正な場合は、ブラ�
 - 高さが変わり続けても巡回が進むように、各回のスクロールから通算 5秒で待機を打ち切る。この上限は最後の変化から 500ms 未満でも適用する。
 
 ページ末尾に到達し、各回の待機後に確認した文書の高さが 2回連続で前回と同じなら終了する。初回はスクロール前の高さと比較する。無限に伸びるページでも最大 20回のスクロールで終了する。
+
+### 並列訪問と要求間隔
+
+`--concurrency <n>` が 1 のときは、訪問候補を「収集と訪問」の順序で 1件ずつ訪問する。2 以上のときは、起点の訪問が終わったあと、次の規定で訪問を並列に行う。
+
+1. 訪問中のページがなくなったら、未訪問の候補を「収集と訪問」の順序に並べ、先頭から最大 `<n>` 件を同時に訪問する。並べた候補が `--limit` までの残り数より多ければ、残り数だけ訪問する
+2. 同時に訪問したページがすべて終わるまで、次の訪問を始めない。訪問中に発見したリンクは、すべて終わった時点で訪問候補に加える
+3. `pages` の訪問順と、`--output-dir` 指定時の各ページの保存先は、訪問を始める時点で確定する
+4. 同じオリジンへのページ要求も、`--interval` の待機だけを挟んで同時に行う
+
+`links` には「出力」の規定どおり各ページの組を掲載する。同時に訪問したページでは、リンクの発見順と、同じ段数の訪問候補の順序は訪問の完了順に従い、実行ごとに変わり得る。同じリンク先を複数のページが見つけたときは、先に終わった訪問で発見した組を先に並べ、その訪問の深さを訪問候補の深さに使う。
+
+`--interval <sec>` では、同じ巡回・同じオリジンでのページ要求の開始から次の開始まで、`<sec>` 秒以上空ける。`--concurrency` が 1 のときも適用する。`--respect-robots` で `Crawl-delay` が適用されるオリジンでは、`Crawl-delay` と `--interval` の大きい方を使う。
 
 ### リダイレクト・自動遷移と失敗
 
@@ -780,10 +796,10 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 | --- | --- | --- |
 | `search` | `query`（必須、文字列）、`lang`（任意、文字列） | `query` が空白だけではない |
 | `fetch` | `url`（必須、文字列）、`format`（任意、文字列）、`noAdapters`（任意、真偽値、既定は `false`）、`cookies`（任意、文字列） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`cookies` を指定した場合は、下記のファイル名・読み取り範囲と「Cookie ファイル」の形式を満たす |
-| `crawl` | `url`（必須、文字列）、`format`（任意、文字列）、`outputDir`（任意、文字列）、`depth`（任意、整数）、`externalDepth`（任意、整数）、`internalHostRegex`（任意、文字列）、`limit`（任意、整数）、`respectRobots`（任意、真偽値）、`timeout`（任意、整数） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`depth`・`externalDepth`・`limit`・`timeout` は 1 以上の整数。`internalHostRegex` は Python の正規表現として解釈できる |
+| `crawl` | `url`（必須、文字列）、`format`（任意、文字列）、`outputDir`（任意、文字列）、`depth`（任意、整数）、`externalDepth`（任意、整数）、`internalHostRegex`（任意、文字列）、`limit`（任意、整数）、`respectRobots`（任意、真偽値）、`concurrency`（任意、整数）、`interval`（任意、数値）、`timeout`（任意、整数） | 前後の空白を除いた `url` が `http:` または `https:` の絶対 URL。`depth`・`externalDepth`・`limit`・`timeout` は 1 以上の整数。`concurrency` は 1〜4 の整数。`interval` は 0 以上の数値。`internalHostRegex` は Python の正規表現として解釈できる |
 | `browse` | `args`（必須、文字列の配列。空配列も可） | 各要素に NUL 文字を含まない。コマンドとオプションの検証は CLI が行う |
 
-`inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。`format` は同じコマンドの `--format` と同じ値と既定値を使う。`crawl` の `depth`・`externalDepth`・`internalHostRegex`・`limit` は、CLI の `--depth`・`--external-depth`・`--internal-host-regex`・`--limit` と同じ意味と既定値とする。`respectRobots` は `true` のときだけ CLI の `--respect-robots` に相当し、既定は `false` とする。`timeout` は「タイムアウト」の `mcp` の `crawl` の行の上限を秒数で指定する。
+`inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。`format` は同じコマンドの `--format` と同じ値と既定値を使う。`crawl` の `depth`・`externalDepth`・`internalHostRegex`・`limit`・`concurrency`・`interval` は、CLI の `--depth`・`--external-depth`・`--internal-host-regex`・`--limit`・`--concurrency`・`--interval` と同じ意味と既定値とする。`respectRobots` は `true` のときだけ CLI の `--respect-robots` に相当し、既定は `false` とする。`timeout` は「タイムアウト」の `mcp` の `crawl` の行の上限を秒数で指定する。
 
 `cookies` には、MCP サーバーの環境変数 `STEALTHWEB_COOKIES_DIR` が指すディレクトリ直下のファイル名だけを指定できる。環境変数が未設定または空文字列なら、state directory 直下の `cookies` ディレクトリを使う。指定したディレクトリやファイルが存在しない場合、別の場所は探さない。`cookies` を省略した呼び出しでは、Cookie ファイルを読み込まない。
 
@@ -793,7 +809,7 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 
 ### ツールの出力
 
-`search` ツールの検索、`fetch` ツールの取得、`crawl` ツールの巡回は、CLI の `search` / `fetch` / `crawl` と同じ規定（全 engine の並列試行と統合、challenge / captcha の再試行、経路の選択、`robots.txt` による制限、収集と訪問、リダイレクト・自動遷移と失敗、タイムアウト、出力の形式）に従う。この3ツールは CLI の stdout / stderr や終了コードをツールの応答へ流用しない。
+`search` ツールの検索、`fetch` ツールの取得、`crawl` ツールの巡回は、CLI の `search` / `fetch` / `crawl` と同じ規定（全 engine の並列試行と統合、challenge / captcha の再試行、経路の選択、`robots.txt` による制限、収集と訪問、並列訪問と要求間隔、リダイレクト・自動遷移と失敗、タイムアウト、出力の形式）に従う。この3ツールは CLI の stdout / stderr や終了コードをツールの応答へ流用しない。
 
 | ツール | `structuredContent` と `outputSchema` | `content` |
 | --- | --- | --- |
@@ -818,7 +834,7 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 | `crawl` 以外のツールで、サーバー側の呼び出し全体の上限（300 秒）に達した | ツールエラーで、呼び出し全体の `timeout` を返す。新しい試行は開始せず、処理を中止する。`search`・`fetch` は呼び出しが使っているブラウザコンテキストを閉じる |
 | `crawl` の保存に失敗した | ツールエラーで保存先と理由を返す。保存済みのファイルは残す |
 | `crawl` の起点の訪問が失敗した | ツールエラーで、CLI が起点の失敗で stderr に出すエラーと同じ内容を返す。結果は返さない |
-| `crawl` の `timeout` の上限に達した | `robots.txt` の取得中や `Crawl-delay` の待機中も、ツールエラーにせず `timedOut: true` を付けて途中結果を返す。`links` にはその時点までに収集したリンクを含める。`respectRobots` が `true` なら許可の確認が済んだリンクに限る。`format` が `links` 以外では、取得または保存を終えたページを `pages` に含める。呼び出しが使っているブラウザコンテキストを閉じる |
+| `crawl` の `timeout` の上限に達した | `robots.txt` の取得中や `Crawl-delay`・`interval` の待機中も、ツールエラーにせず `timedOut: true` を付けて途中結果を返す。`links` にはその時点までに収集したリンクを含める。`respectRobots` が `true` なら許可の確認が済んだリンクに限る。`format` が `links` 以外では、取得または保存を終えたページを `pages` に含める。呼び出しが使っているブラウザコンテキストを閉じる |
 | 枠の空き待ち、または処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止する。`search`・`fetch`・`crawl` はその呼び出しが使っているブラウザコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
 
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。

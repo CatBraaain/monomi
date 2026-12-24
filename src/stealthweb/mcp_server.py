@@ -37,6 +37,7 @@ from stealthweb.browser.session import (
     without_playwright_debug,
 )
 from stealthweb.crawl import (
+    MAX_CONCURRENCY,
     CrawlError,
     CrawlProgress,
     compile_host_pattern,
@@ -173,6 +174,8 @@ CRAWL_INPUT_SCHEMA: dict[str, Any] = {
         "internalHostRegex": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1},
         "respectRobots": {"type": "boolean", "default": False},
+        "concurrency": {"type": "integer", "minimum": 1, "maximum": MAX_CONCURRENCY},
+        "interval": {"type": "number", "minimum": 0},
         "timeout": {"type": "integer", "minimum": 1},
     },
     "required": ["url"],
@@ -215,7 +218,13 @@ CRAWL_OUTPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_INTEGER_MINIMUMS = {"depth": 1, "externalDepth": 1, "limit": 1, "timeout": 1}
+_INTEGER_RANGES: dict[str, tuple[int, int | None]] = {
+    "depth": (1, None),
+    "externalDepth": (1, None),
+    "limit": (1, None),
+    "concurrency": (1, MAX_CONCURRENCY),
+    "timeout": (1, None),
+}
 
 BROWSE_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -526,6 +535,8 @@ async def _execute_crawl(
         internal_host_regex=arguments.get("internalHostRegex"),
         limit=_decimal_string(arguments.get("limit")),
         respect_robots=arguments.get("respectRobots", False),
+        concurrency=_decimal_string(arguments.get("concurrency")),
+        interval=_decimal_string(arguments.get("interval")),
     )
     options = await asyncio.to_thread(validate_options, command)
     return await execute_crawl(
@@ -537,7 +548,7 @@ async def _execute_crawl(
     )
 
 
-def _decimal_string(value: int | None) -> str | None:
+def _decimal_string(value: float | None) -> str | None:
     return None if value is None else str(value)
 
 
@@ -697,11 +708,15 @@ def _validate_crawl_arguments(arguments: dict[str, Any]) -> str | None:
             return "outputDir must be a single directory name"
         if arguments.get("format", "markdown") == "links":
             return "outputDir cannot be used with format links"
-    for name, minimum in _INTEGER_MINIMUMS.items():
+    for name, (minimum, maximum) in _INTEGER_RANGES.items():
         if name in arguments:
-            reason = _describe_invalid_integer(arguments[name], name, minimum)
+            reason = _describe_invalid_integer(arguments[name], name, minimum, maximum)
             if reason is not None:
                 return reason
+    if "interval" in arguments:
+        reason = _describe_invalid_interval(arguments["interval"])
+        if reason is not None:
+            return reason
     if "respectRobots" in arguments and not isinstance(arguments["respectRobots"], bool):
         return "respectRobots must be a boolean"
     if "internalHostRegex" in arguments:
@@ -715,11 +730,27 @@ def _validate_crawl_arguments(arguments: dict[str, Any]) -> str | None:
     return None
 
 
-def _describe_invalid_integer(value: object, name: str, minimum: int) -> str | None:
+def _describe_invalid_integer(
+    value: object, name: str, minimum: int, maximum: int | None
+) -> str | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return f"{name} must be an integer"
-    if value < minimum:
-        return f"{name} must be an integer >= {minimum}"
+    if value < minimum or (maximum is not None and value > maximum):
+        bound = f">= {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+        return f"{name} must be an integer {bound}"
+    return None
+
+
+def _describe_invalid_interval(value: object) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "interval must be a number"
+    try:
+        is_finite = math.isfinite(value)
+        is_negative = math.copysign(1.0, value) < 0
+    except OverflowError:
+        is_finite = False
+    if not is_finite or is_negative:
+        return "interval must be a finite number >= 0"
     return None
 
 

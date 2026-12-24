@@ -44,6 +44,8 @@ class CrawlCommand:
     internal_host_regex: str | None = None
     limit: str | None = None
     respect_robots: bool = False
+    concurrency: str | None = None
+    interval: str | None = None
     format: str = "markdown"
     output_dir: str | None = None
     kind: Literal["crawl"] = "crawl"
@@ -179,6 +181,8 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
             "--external-depth",
             "--internal-host-regex",
             "--limit",
+            "--concurrency",
+            "--interval",
             "--format",
             "--output-dir",
         ),
@@ -194,6 +198,8 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
         internal_host_regex=tokens.values.get("--internal-host-regex"),
         limit=tokens.values.get("--limit"),
         respect_robots="--respect-robots" in tokens.booleans,
+        concurrency=tokens.values.get("--concurrency"),
+        interval=tokens.values.get("--interval"),
         format=_parse_format(tokens, CRAWL_FORMATS),
         output_dir=tokens.values.get("--output-dir"),
     )

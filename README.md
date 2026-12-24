@@ -231,7 +231,7 @@ The `fetch` tool accepts two more optional arguments:
 
 Place cookie files directly in the `cookies` folder under the state directory (by default, `~/.local/state/stealthweb/cookies/`). To use a different folder, set `STEALTHWEB_COOKIES_DIR` in the MCP server's environment.
 
-For `crawl`, the optional arguments `depth`, `externalDepth`, `internalHostRegex`, `limit`, and `respectRobots` work like the corresponding CLI options. To save page bodies, set `outputDir` to a directory name under the state directory's `crawl` folder. Set `timeout` to a positive integer to limit the entire call in seconds. The default is 3,600 seconds. If the call times out, the result includes `timedOut: true`, the links collected so far, and any completed pages unless `format` is `links`.
+For `crawl`, the optional arguments `depth`, `externalDepth`, `internalHostRegex`, `limit`, `respectRobots`, `concurrency`, and `interval` work like the corresponding CLI options. To save page bodies, set `outputDir` to a directory name under the state directory's `crawl` folder. Set `timeout` to a positive integer to limit the entire call in seconds. The default is 3,600 seconds. If the call times out, the result includes `timedOut: true`, the links collected so far, and any completed pages unless `format` is `links`.
 
 The CLI and MCP tools share four browser slots for `search`, `fetch`, and `crawl`. Each call that needs the browser uses one slot. If all four are in use, the call waits for a free slot. A `fetch` call that uses only APIs needs no slot. When the MCP server exits, it disconnects without stopping the shared browser.
 
