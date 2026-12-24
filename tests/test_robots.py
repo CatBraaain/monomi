@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from stealthweb.robots import Robots
+from monomi.robots import Robots
 
 ORIGIN = "https://example.test"
 
@@ -14,14 +14,14 @@ async def test_matching_groups_combine_and_override_wildcard(
 ) -> None:
     rules = """User-agent: *
         Disallow: /
-        User-agent: stealth
+        User-agent: mono
         Disallow: /other
         User-agent: another
-        User-agent: StealthWeb # our group
+        User-agent: Monomi # our group
         Disallow: /a
         Allow: /a/public
         Disallow: /a/public
-        User-agent: stealthweb
+        User-agent: monomi
         Disallow: /b
         Disallow: /a/public/private
     """
@@ -49,7 +49,7 @@ async def test_end_anchor_is_not_part_of_the_matching_length(
     assert not await robots.allows(ORIGIN + "/x$")
 
 
-@pytest.mark.parametrize(("first", "second"), [("stealthweb", "other"), ("other", "stealthweb")])
+@pytest.mark.parametrize(("first", "second"), [("monomi", "other"), ("other", "monomi")])
 async def test_crawl_delay_between_agents_applies_to_the_whole_group(
     monkeypatch: pytest.MonkeyPatch, first: str, second: str
 ) -> None:
@@ -67,7 +67,7 @@ async def test_crawl_delay_between_agents_applies_to_the_whole_group(
     robots = Robots()
     assert not await robots.allows(ORIGIN + "/private")
     assert await robots.allows(ORIGIN + "/public")
-    monkeypatch.setattr("stealthweb.robots.now_monotonic", lambda: 100.0)
+    monkeypatch.setattr("monomi.robots.now_monotonic", lambda: 100.0)
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
     robots.record_page_start(ORIGIN + "/public")
@@ -79,7 +79,7 @@ async def test_interval_spaces_page_requests_without_crawl_delay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     robots = Robots(interval_sec=0.5)
-    monkeypatch.setattr("stealthweb.robots.now_monotonic", lambda: 100.0)
+    monkeypatch.setattr("monomi.robots.now_monotonic", lambda: 100.0)
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
     robots.record_page_start(ORIGIN + "/first")
@@ -96,7 +96,7 @@ async def test_page_waits_for_the_previous_page_request_of_the_origin_to_start(
     )
     robots = Robots()
     await robots.allows(ORIGIN + "/start")
-    monkeypatch.setattr("stealthweb.robots.now_monotonic", lambda: 100.0)
+    monkeypatch.setattr("monomi.robots.now_monotonic", lambda: 100.0)
     first_started = await robots.reserve_page_start(ORIGIN + "/first")
     second = asyncio.create_task(robots.reserve_page_start(ORIGIN + "/second"))
     await asyncio.sleep(0)

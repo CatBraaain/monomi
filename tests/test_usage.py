@@ -2,23 +2,23 @@ from pathlib import Path
 
 import pytest
 
-from stealthweb import usage
+from monomi import usage
 
 SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
 
 EXPECTED_FULL_USAGE = (
-    'usage: stealthweb search "<query>" [--lang <code>] [--json]\n'
-    "       stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]\n"
-    "       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]\n"
-    "       stealthweb display show\n"
-    "       stealthweb display hide\n"
-    "       stealthweb server start [--port <port>]\n"
-    "       stealthweb server stop [--port <port>]\n"
-    "       stealthweb server restart [--port <port>]\n"
-    "       stealthweb browse [<args>...]\n"
-    "       stealthweb skill <dir>\n"
-    "       stealthweb mcp\n"
-    "       stealthweb setup"
+    'usage: monomi search "<query>" [--lang <code>] [--json]\n'
+    "       monomi fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]\n"
+    "       monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]\n"
+    "       monomi display show\n"
+    "       monomi display hide\n"
+    "       monomi server start [--port <port>]\n"
+    "       monomi server stop [--port <port>]\n"
+    "       monomi server restart [--port <port>]\n"
+    "       monomi browse [<args>...]\n"
+    "       monomi skill <dir>\n"
+    "       monomi mcp\n"
+    "       monomi setup"
 )
 
 
@@ -38,46 +38,46 @@ def test_full_usage_matches_spec_markdown_block() -> None:
 
 
 def test_search_usage_matches_spec() -> None:
-    assert usage.SEARCH_USAGE == 'usage: stealthweb search "<query>" [--lang <code>] [--json]'
+    assert usage.SEARCH_USAGE == 'usage: monomi search "<query>" [--lang <code>] [--json]'
 
 
 def test_fetch_usage_matches_spec() -> None:
     assert usage.FETCH_USAGE == (
-        "usage: stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]"
+        "usage: monomi fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]"
     )
 
 
 def test_crawl_usage_matches_spec() -> None:
     assert usage.CRAWL_USAGE == (
-        "usage: stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] "
+        "usage: monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] "
         "[--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] "
         "[--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]"
     )
 
 
 def test_display_usage_matches_spec() -> None:
-    assert usage.DISPLAY_USAGE == ("usage: stealthweb display show\n       stealthweb display hide")
+    assert usage.DISPLAY_USAGE == ("usage: monomi display show\n       monomi display hide")
 
 
 def test_server_usage_matches_spec() -> None:
     expected = (
-        "usage: stealthweb server start [--port <port>]\n"
-        "       stealthweb server stop [--port <port>]\n"
-        "       stealthweb server restart [--port <port>]"
+        "usage: monomi server start [--port <port>]\n"
+        "       monomi server stop [--port <port>]\n"
+        "       monomi server restart [--port <port>]"
     )
     assert usage.SERVE_USAGE == expected
 
 
 def test_skill_usage_matches_spec() -> None:
-    assert usage.SKILL_USAGE == "usage: stealthweb skill <dir>"
+    assert usage.SKILL_USAGE == "usage: monomi skill <dir>"
 
 
 def test_mcp_usage_matches_spec() -> None:
-    assert usage.MCP_USAGE == "usage: stealthweb mcp"
+    assert usage.MCP_USAGE == "usage: monomi mcp"
 
 
 def test_setup_usage_matches_spec() -> None:
-    assert usage.SETUP_USAGE == "usage: stealthweb setup"
+    assert usage.SETUP_USAGE == "usage: monomi setup"
 
 
 @pytest.mark.parametrize(

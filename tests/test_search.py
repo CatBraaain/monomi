@@ -9,14 +9,14 @@ from bs4 import BeautifulSoup
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthweb import search as search_module
-from stealthweb import signals as signals_module
-from stealthweb.browser.session import (
+from monomi import search as search_module
+from monomi import signals as signals_module
+from monomi.browser.session import (
     BrowserConnectionError,
     BrowserDisconnectedError,
     BrowserLaunchError,
 )
-from stealthweb.engines import (
+from monomi.engines import (
     EngineName,
     EngineSpec,
     SearchResult,
@@ -27,7 +27,7 @@ from stealthweb.engines import (
     build_startpage_url,
     get_engine,
 )
-from stealthweb.search import (
+from monomi.search import (
     SearchFailedError,
     SearchFailure,
     SearchResponse,
@@ -35,7 +35,7 @@ from stealthweb.search import (
     format_search_json,
     format_search_markdown,
 )
-from stealthweb.signals import DeadlineExceededError
+from monomi.signals import DeadlineExceededError
 
 QUERY = "weather tokyo"
 GOOGLE_RESULT_HTML = (

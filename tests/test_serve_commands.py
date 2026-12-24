@@ -17,15 +17,15 @@ from typing import Any, Literal, cast
 
 import pytest
 
-from stealthweb import x11vnc as x11vnc_module
-from stealthweb.args import ServeCommand
-from stealthweb.browser.xvfb import XvfbProcess
-from stealthweb.serve import commands as commands_module
-from stealthweb.serve import playwright_node as node_module
-from stealthweb.serve import server as server_module
-from stealthweb.serve import slots as slots_module
-from stealthweb.serve import state as state_module
-from stealthweb.serve.commands import (
+from monomi import x11vnc as x11vnc_module
+from monomi.args import ServeCommand
+from monomi.browser.xvfb import XvfbProcess
+from monomi.serve import commands as commands_module
+from monomi.serve import playwright_node as node_module
+from monomi.serve import server as server_module
+from monomi.serve import slots as slots_module
+from monomi.serve import state as state_module
+from monomi.serve.commands import (
     browser_slot,
     dispatch_serve,
     ensure_server,
@@ -34,12 +34,12 @@ from stealthweb.serve.commands import (
     run_serve_start,
     run_serve_stop,
 )
-from stealthweb.serve.playwright_node import (
+from monomi.serve.playwright_node import (
     PlaywrightCoreNotFoundError,
     PlaywrightLaunchTimeoutError,
     PortInUseError,
 )
-from stealthweb.serve.server import (
+from monomi.serve.server import (
     SERVE_LAUNCH_ID_ENV,
     SERVE_LOG_FILE_ENV,
     SERVE_STARTUP_ERROR_FILE_ENV,
@@ -47,7 +47,7 @@ from stealthweb.serve.server import (
     check_port_available,
     run_serve,
 )
-from stealthweb.serve.state import (
+from monomi.serve.state import (
     ProcessSnapshot,
     ServeState,
     ServeStateError,
@@ -234,7 +234,7 @@ def _patch_foreground_happy_deps(
         server_module,
         "inspect_process",
         lambda pid: ProcessSnapshot(
-            command_line="python -m stealthweb.serve.server --port 9379",
+            command_line="python -m monomi.serve.server --port 9379",
             started_at="638000000000000100",
         ),
     )
@@ -249,7 +249,7 @@ async def test_slots_are_shared_across_processes_and_released_on_exit(
 import asyncio, os, sys
 from contextlib import AsyncExitStack
 from pathlib import Path
-from stealthweb.serve import browser_slot, commands
+from monomi.serve import browser_slot, commands
 commands.get_serve_state_path = lambda port: Path({str(state_path)!r})
 
 async def hold_slots():
@@ -682,12 +682,12 @@ def test_cold_start_does_not_import_camoucat_in_parent(tmp_path: Path) -> None:
 import os, sys
 from pathlib import Path
 from unittest.mock import patch
-from stealthweb.serve.commands import run_serve_start
+from monomi.serve.commands import run_serve_start
 
 os.environ.pop("CAMOUFOX_EXECUTABLE_PATH", None)
 with (
-    patch("stealthweb.paths.get_state_dir", return_value=Path(sys.argv[1])),
-    patch("stealthweb.serve.commands._spawn_background_server", side_effect=OSError("spawn")) as spawn,
+    patch("monomi.paths.get_state_dir", return_value=Path(sys.argv[1])),
+    patch("monomi.serve.commands._spawn_background_server", side_effect=OSError("spawn")) as spawn,
 ):
     assert run_serve_start() == 1
     spawn.assert_called_once()
@@ -704,7 +704,7 @@ async def test_automatic_start_returns_endpoint_and_only_reports_install_progres
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda *_: True)
 
     def spawn(*, startup_error_path: Path, **kwargs: Any) -> FakeBackgroundPopen:
         StartupFiles(startup_error_path).installing.touch()
@@ -765,7 +765,7 @@ async def test_reconnect_waits_for_crashed_server_cleanup_before_starting_once(
     )
     monkeypatch.setattr(
         commands_module,
-        "is_stealthweb_serve_process",
+        "is_monomi_serve_process",
         lambda *_: state_removed or not cleanup_finished,
     )
     monkeypatch.setattr(commands_module, "is_same_process_alive", is_alive)
@@ -781,7 +781,7 @@ async def test_crash_cleanup_wait_is_bounded_and_does_not_change_explicit_start(
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
     state = _write_sample_state(state_path)
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda *_: True)
     monkeypatch.setattr(commands_module, "is_same_process_alive", lambda *_: False)
     monkeypatch.setattr(commands_module, "_CRASH_CLEANUP_TIMEOUT_SEC", 0.01)
     with pytest.raises(TimeoutError, match="crashed server"):
@@ -803,7 +803,7 @@ async def test_cancelling_crash_cleanup_wait_releases_startup_lock(
         waiting.set()
         return False
 
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda *_: True)
     monkeypatch.setattr(commands_module, "is_same_process_alive", dead_child)
     async with browser_slot():
         start = asyncio.create_task(ensure_server_async())
@@ -923,7 +923,7 @@ def test_concurrent_start_checks_state_after_first_start_finishes(
 ) -> None:
     state_path, log_path = _configure_serve_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(commands_module, "managed_signals", lambda **kwargs: nullcontext())
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda *_: True)
     polling, waiting = threading.Event(), threading.Event()
     children: list[FakeBackgroundPopen] = []
 
@@ -1047,7 +1047,7 @@ def test_serve_checks_publisher_and_listener_across_pid_namespaces(
             server_module,
             "inspect_process",
             lambda pid: ProcessSnapshot(
-                f"python -m stealthweb.serve.server --port {port}", started_at="boot:1"
+                f"python -m monomi.serve.server --port {port}", started_at="boot:1"
             ),
         )
         assert run_serve(port=port) == 0
@@ -1066,7 +1066,7 @@ def abandoned_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[i
             playwright_server_pid=11,
             browser_pid=12,
             ws_endpoint=node_module.build_ws_endpoint(port),
-            command_line=f"python -m stealthweb.serve.server --port {port}",
+            command_line=f"python -m monomi.serve.server --port {port}",
             pid_namespace="1234",
             listener_inode=str(os.fstat(listener.fileno()).st_ino),
         )
@@ -1145,7 +1145,7 @@ def test_run_serve_start_is_idempotent_when_serve_process_already_running(
         9379,
         state_path,
     )
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda _s, _p: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda _s, _p: True)
 
     def fail_spawn(**_kwargs: Any) -> Any:
         raise AssertionError("Background server must not be spawned when already running")
@@ -1178,7 +1178,7 @@ def test_run_serve_start_cleans_stale_state_and_starts_new_server(
         state_path,
     )
     cleaned_records: list[Any] = []
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda _s, _p: False)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda _s, _p: False)
     monkeypatch.setattr(
         commands_module,
         "cleanup_recorded_processes",
@@ -1516,7 +1516,7 @@ def test_only_same_port_waits_and_signal_does_not_stop_first_server(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signum: int, expected_code: int
 ) -> None:
     state_path, _ = _configure_serve_paths(monkeypatch, tmp_path)
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda *_: True)
     child = FakeBackgroundPopen(pid=9000)
     spawned = []
 
@@ -1662,7 +1662,7 @@ async def test_stop_waits_for_late_clients_before_request_and_force(
         return True
 
     monkeypatch.setattr(commands_module.sys, "platform", platform)
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda *_: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda *_: True)
     monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda _: [])
     monkeypatch.setattr(commands_module, "_send_signal_to_pid", send)
     monkeypatch.setattr(commands_module, "_wait_for_process_exit", wait_for_exit)
@@ -1725,7 +1725,7 @@ def test_run_serve_stop_gracefully_stops_serve_and_deletes_state(
     sent_signals: list[tuple[int, int]] = []
     serve_alive = True
 
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda _s, _p: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda _s, _p: True)
 
     def fake_send(pid: int, sig: int) -> bool:
         nonlocal serve_alive
@@ -1779,7 +1779,7 @@ def test_run_serve_stop_escalates_sigterm_to_sigkill_and_cleans_children(
     serve_alive = True
     cleaned_children: list[ServeState] = []
 
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda _s, _p: serve_alive)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda _s, _p: serve_alive)
 
     def fake_send(pid: int, sig: int) -> bool:
         nonlocal serve_alive
@@ -1833,7 +1833,7 @@ def test_run_serve_stop_preserves_state_and_fails_when_process_cannot_be_confirm
         9379,
         state_path,
     )
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda _s, _p: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda _s, _p: True)
     monkeypatch.setattr(commands_module, "_send_signal_to_pid", lambda _pid, _sig: True)
     monkeypatch.setattr(commands_module, "is_same_process_alive", lambda _pid, _s=None: True)
     monkeypatch.setattr(
@@ -2117,7 +2117,7 @@ def test_spawn_background_server_uses_detached_session_and_log_file(
 
     assert len(captured) == 1
     cmd, kwargs = captured[0]
-    assert cmd == [sys.executable, "-m", "stealthweb.serve.server", "--port", "9411"]
+    assert cmd == [sys.executable, "-m", "monomi.serve.server", "--port", "9411"]
     assert kwargs["start_new_session"] is True
     assert kwargs["stdin"] == subprocess.DEVNULL
     assert kwargs["stdout"] == subprocess.DEVNULL
@@ -2150,8 +2150,8 @@ def test_run_serve_stop_preserves_corrupt_state_when_child_cannot_be_stopped(
 
 
 def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_path: Path) -> None:
-    from stealthweb.browser.camoufox import resolve_executable_path
-    from stealthweb.serve.playwright_node import resolve_node_executable, resolve_playwright_core
+    from monomi.browser.camoufox import resolve_executable_path
+    from monomi.serve.playwright_node import resolve_node_executable, resolve_playwright_core
 
     binary = resolve_executable_path()
     if not binary:
@@ -2173,7 +2173,7 @@ def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_pat
     }
     if "SYSTEMROOT" in os.environ:
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
-    state_dir = tmp_path / "stealthweb"
+    state_dir = tmp_path / "monomi"
     state_dir.mkdir(parents=True)
     log = state_dir / f"serve-{port}.log"
     state = state_dir / f"serve-{port}.json"
@@ -2184,7 +2184,7 @@ def test_two_clients_share_browser_after_start_exits_and_log_is_appended(tmp_pat
 
     def serve(action: str):
         return subprocess.run(
-            [sys.executable, "-m", "stealthweb", "server", action, "--port", str(port)],
+            [sys.executable, "-m", "monomi", "server", action, "--port", str(port)],
             env=env,
             cwd=tmp_path,
             timeout=110,
@@ -2269,12 +2269,8 @@ def test_stale_state_does_not_signal_unknown_owner(
         state_path.write_bytes(b"{broken\xff")
     before = state_path.read_bytes()
     snapshots = {
-        "unrelated": state_module.ProcessSnapshot(
-            "other -m stealthweb.serve.server", started_at="123"
-        ),
-        "reused": state_module.ProcessSnapshot(
-            "python -m stealthweb.serve.server", started_at="456"
-        ),
+        "unrelated": state_module.ProcessSnapshot("other -m monomi.serve.server", started_at="123"),
+        "reused": state_module.ProcessSnapshot("python -m monomi.serve.server", started_at="456"),
     }
 
     def fake_inspect(pid: int) -> ProcessSnapshot | None:
@@ -2346,7 +2342,7 @@ def test_linux_stop_uses_ten_then_two_seconds_with_real_wait_loop(
     _write_sample_state(state_path)
     monkeypatch.setattr(commands_module.sys, "platform", "linux")
     monkeypatch.setattr(state_module.sys, "platform", "linux")
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda state, port: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda state, port: True)
     monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda state: [])
 
     clock = [0.0]
@@ -2400,13 +2396,13 @@ def test_windows_stop_creates_request_file_detected_and_deleted_by_real_server(
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             payload = {
                 "startedAt": self_started_at,
-                "commandLine": "python.exe -m stealthweb.serve.server --port 9379",
+                "commandLine": "python.exe -m monomi.serve.server --port 9379",
             }
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         if "ProcessId = 2002" in script:
             payload = {
                 "startedAt": "638000000000000200",
-                "commandLine": "node.exe -e __STEALTHWEB_SERVE__:",
+                "commandLine": "node.exe -e __MONOMI_SERVE__:",
             }
             return subprocess.CompletedProcess(
                 cmd, 0, json.dumps(payload) if server_alive.is_set() else "", ""
@@ -2501,7 +2497,7 @@ def test_windows_stop_escalates_after_ten_seconds_and_waits_two_seconds_via_real
         if f"ProcessId = {state.pid}" in script and serve_alive[0]:
             payload = {
                 "startedAt": state.started_at,
-                "commandLine": "python.exe -m stealthweb.serve.server --port 9379",
+                "commandLine": "python.exe -m monomi.serve.server --port 9379",
             }
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -2551,7 +2547,7 @@ def test_windows_stop_fails_when_forced_kill_survives_two_seconds_via_real_helpe
         if f"ProcessId = {state.pid}" in script:
             payload = {
                 "startedAt": state.started_at,
-                "commandLine": "python.exe -m stealthweb.serve.server --port 9379",
+                "commandLine": "python.exe -m monomi.serve.server --port 9379",
             }
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -2739,7 +2735,7 @@ def test_foreground_process_exit_zero_not_delayed_by_blocked_options_thread(
     marker = tmp_path / "builder-started"
     script = f"""
 import pathlib, time
-from stealthweb.serve import server as server_module
+from monomi.serve import server as server_module
 server_module.resolve_playwright_core = lambda: pathlib.Path("/fake/index.js")
 server_module.resolve_node_executable = lambda: "/usr/bin/node"
 server_module.check_port_available = lambda _port: None
@@ -2901,7 +2897,7 @@ def test_run_serve_start_timeout_stops_launcher_body_children_and_removes_state_
 
     monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(
-        commands_module, "is_stealthweb_serve_process", lambda state, _p: state.pid == 8500
+        commands_module, "is_monomi_serve_process", lambda state, _p: state.pid == 8500
     )
 
     def fake_stop_body(*, state: ServeState, **_kwargs: Any) -> bool:
@@ -2955,7 +2951,7 @@ def test_run_serve_start_timeout_preserves_state_when_body_fails_to_stop(
     launcher = FakeBackgroundPopen(pid=8400)
 
     monkeypatch.setattr(commands_module.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(commands_module, "is_stealthweb_serve_process", lambda state, _p: True)
+    monkeypatch.setattr(commands_module, "is_monomi_serve_process", lambda state, _p: True)
     monkeypatch.setattr(commands_module, "_stop_serve_process", lambda **_kwargs: False)
     monkeypatch.setattr(commands_module, "cleanup_recorded_processes", lambda _rec: [])
 
@@ -2993,7 +2989,7 @@ def test_run_serve_start_exit_failure_cleans_body_children_and_removes_state_whe
     cleaned_states: list[ServeState] = []
 
     monkeypatch.setattr(
-        commands_module, "is_stealthweb_serve_process", lambda state, _p: state.pid == 8500
+        commands_module, "is_monomi_serve_process", lambda state, _p: state.pid == 8500
     )
     monkeypatch.setattr(
         commands_module,

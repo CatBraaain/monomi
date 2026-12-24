@@ -1,24 +1,24 @@
-# stealthweb CLI spec
+# monomi CLI spec
 
-コマンド `stealthweb` の仕様。サブコマンド `search` / `fetch` / `crawl` / `display` / `server` / `browse` / `skill` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、訪問ページの取得・保存とリンク先 URL の収集、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、CLI と MCP でのブラウザ操作スキルの配布、MCP クライアントからの検索・取得・リンク先 URL の収集・ブラウザ操作、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`stealthweb`（短縮 alias `sweb`）または `uvx stealthweb` で実行する。読者は、stealthweb を実装・レビューする開発者と、stealthweb を使うコーディングエージェントである。
+コマンド `monomi` の仕様。サブコマンド `search` / `fetch` / `crawl` / `display` / `server` / `browse` / `skill` / `mcp` / `setup` を持ち、人間とコーディングエージェントが、ロボット検出を受けにくいブラウザ（Camoucat）経由の Web 検索、ページ本文とサイト別の情報の取得、訪問ページの取得・保存とリンク先 URL の収集、常駐ブラウザの Playwright server の公開と操作、Playwright で操作中のブラウザの画面共有、CLI と MCP でのブラウザ操作スキルの配布、MCP クライアントからの検索・取得・リンク先 URL の収集・ブラウザ操作、Camoucat 本体と Linux の共有ライブラリの導入をコマンドラインから行うための CLI。Python パッケージとして配布し、`monomi`（短縮 alias `sweb`）または `uvx monomi` で実行する。読者は、monomi を実装・レビューする開発者と、monomi を使うコーディングエージェントである。
 
 この仕様書は観測できる振る舞いと、本文で指定した実現方法を定める。それ以外の実現方法は実装に委ねる。
 
 usage:
 
 ```
-usage: stealthweb search "<query>" [--lang <code>] [--json]
-       stealthweb fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]
-       stealthweb crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]
-       stealthweb display show
-       stealthweb display hide
-       stealthweb server start [--port <port>]
-       stealthweb server stop [--port <port>]
-       stealthweb server restart [--port <port>]
-       stealthweb browse [<args>...]
-       stealthweb skill <dir>
-       stealthweb mcp
-       stealthweb setup
+usage: monomi search "<query>" [--lang <code>] [--json]
+       monomi fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]
+       monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]
+       monomi display show
+       monomi display hide
+       monomi server start [--port <port>]
+       monomi server stop [--port <port>]
+       monomi server restart [--port <port>]
+       monomi browse [<args>...]
+       monomi skill <dir>
+       monomi mcp
+       monomi setup
 ```
 
 ## 記載粒度
@@ -29,14 +29,14 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 | 項目 | 方式 |
 | --- | --- |
-| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx stealthweb` で実行できる。wheel と sdist の両方に `LICENSE` を同梱する |
-| CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。stealthweb 自身のヘルプの表示には読み込まない |
+| 実装と配布 | Python で実装し、`uv` と `pyproject.toml` で管理されるパッケージとして配布する。`requires-python = ">=3.12,<3.15"` とし、`uvx monomi` で実行できる。wheel と sdist の両方に `LICENSE` を同梱する |
+| CLI の起動 | サブコマンド固有の処理は引数の解析後に必要なものだけを import する。monomi 自身のヘルプの表示には読み込まない |
 | バックグラウンドの server の起動 | Camoucat 本体の導入状況は子プロセスの server だけが確認し、導入が必要なら開始前に親プロセスへ通知する。親プロセスは `camoucat` を import しない |
 | 依存の制約 | 検索エンジンや取得対象のサイトの API キー、Go の runtime、利用者による server の事前起動を必要としない |
 | ブラウザ | Camoucat 本体の導入と位置の解決には Python 版の公式 launcher `camoucat==0.5.12`（`camoucore` 0.8.3、ブラウザ 159.0-beta.48）を使う。環境変数 `CAMOUFOX_EXECUTABLE_PATH` があればそれを最優先する。ブラウザは Playwright で直接起動し、公式 launcher による fingerprint の生成と適用は行わない |
 | Linux の共有ライブラリ | 不足の検出には、Camoucat 本体の導入先の `camoucat-bin` と `libxul.so` を `ldd` に渡し、`not found` になる共有ライブラリを不足とする。導入には Python パッケージ `playwright==1.62.0` の `install-deps firefox`（同パッケージが Firefox のために導入する package の一覧）を使う。package 名の対応表は持たない |
-| Linux の仮想ディスプレイ | stealthweb が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
-| Playwright | `server`、`search`、`fetch`、`crawl`、`stealthweb browse` は Python パッケージ `playwright==1.62.0` を共用する。`server` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`stealthweb browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
+| Linux の仮想ディスプレイ | monomi が `Xvfb` を明示ディスプレイ番号で起動し、ブラウザはそのディスプレイへ headed で起動する。`Xvfb` の `-displayfd` によるディスプレイ番号の自動採番は、`/tmp/.X11-unix` が読み取り専用の環境（WSLg 等）で失敗するため使わない |
+| Playwright | `server`、`search`、`fetch`、`crawl`、`monomi browse` は Python パッケージ `playwright==1.62.0` を共用する。`server` は同梱の Node.js と `playwright-core` で Playwright server を起動する。`monomi browse` は同じパッケージの内蔵 CLI（`playwright cli`）を使う。いずれも Node.js、npm、外部の `playwright-cli` の別途導入を必要としない |
 | ブラウザ操作スキル | `browse` と同じ Playwright パッケージに同梱された `playwright-cli` スキルを配布時に変換する。MCP では公式の Skills over MCP 拡張（`io.modelcontextprotocol/skills`）を使う |
 | 本文抽出 | Python の `trafilatura` に HTML 文字列を渡し、Markdown を得る |
 | SERP parser | 全 engine で独自実装の内蔵 parser を使う |
@@ -44,13 +44,13 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 | 画面共有 | Linux で `Xvfb` と `x11vnc` を使う。`x11vnc` は localhost の 5900 番ポートだけで待ち受ける |
 | MCP | 公式の Python MCP SDK（パッケージ `mcp`）を使う。transport はローカルの stdio とする。検索・取得・巡回は CLI の `search` / `fetch` / `crawl` と同じ処理を共有する |
 | 外部の playwright-cli からの接続 | server と Playwright の major / minor が一致するクライアントは、config（`.playwright/cli.config.json`）の `browser.remoteEndpoint` に server が公開する ws エンドポイントを指定して接続できる |
-| 常駐ブラウザへの接続 | `search`、`fetch`、`crawl`、`stealthweb browse` は既定ポートの server が公開する ws エンドポイントに接続する |
+| 常駐ブラウザへの接続 | `search`、`fetch`、`crawl`、`monomi browse` は既定ポートの server が公開する ws エンドポイントに接続する |
 
 ## 前提と依存
 
 - Camoucat 本体は配布物に同梱しない。本体が無いときは、`setup` の実行時、または server が最初にブラウザを起動するときに、公式 launcher がダウンロード・検証・展開する
-- 同じ導入先を使う複数の `stealthweb` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
-- Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る。共有ライブラリの導入は、利用者が `stealthweb setup` を実行したときに限る
+- 同じ導入先を使う複数の `monomi` プロセスは、Camoucat 本体の確認、必要な場合の導入、導入後の再確認を一連の処理として 1 プロセスずつ行う。後続のプロセスはこの処理が終わるのを待ってから導入状況を確認し、導入済みなら再ダウンロードしない
+- Linux では、Camoucat の起動に GTK3・Pango・NSS・dbus・ALSA と X 系（`libXcomposite`・`libXdamage`・`libXrandr`）の共有ライブラリが要る。共有ライブラリの導入は、利用者が `monomi setup` を実行したときに限る
 - `display` は Linux 専用で、PATH に `x11vnc` が要る。VNC クライアントは利用者が用意する
 - `fetch` の YouTube は `yt-dlp` を使う。一部の動画では字幕などの解決に外部の JavaScript runtime が必要になる。PATH 上で `yt-dlp` が利用できる Deno（`deno`）、Node.js（`node`）の順に自動選択する。どちらも使えないときは、runtime が必要な動画の取得は失敗する
 - `fetch` の GitHub は、次の順で token を探し、最初に取得できた値で API を認証付きで呼ぶ。空文字列と空白だけの値は読み飛ばす。token を取得できないときは REST API を匿名で呼ぶ。Discussion は「サイト別の取得方法」の `github` 行に従う
@@ -58,7 +58,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
   2. 環境変数 `GH_TOKEN`
   3. GitHub CLI の `gh auth token`（`github.com` のアクティブなアカウント）
 - `fetch` の GitLab は、環境変数 `GITLAB_TOKEN`、GitLab CLI（`glab`）の `gitlab.com` 用のログイン情報の順で token を探す。空文字列と空白だけの値は読み飛ばす。最初に取得できた token で REST API と GraphQL API を認証付きで呼ぶ。取得できないときは匿名で呼ぶ
-- `mcp` は、MCP クライアントが `stealthweb mcp` を stdio のサーバーコマンド（`command` が `stealthweb`、`args` が `["mcp"]`）として起動することを前提とする。クライアント側のツール呼び出しの待機上限は、呼び出すツールに適用されるサーバー側の呼び出し全体の上限（「タイムアウト」の `mcp` の行。`crawl` では `timeout` で指定した秒数）より長くする
+- `mcp` は、MCP クライアントが `monomi mcp` を stdio のサーバーコマンド（`command` が `monomi`、`args` が `["mcp"]`）として起動することを前提とする。クライアント側のツール呼び出しの待機上限は、呼び出すツールに適用されるサーバー側の呼び出し全体の上限（「タイムアウト」の `mcp` の行。`crawl` では `timeout` で指定した秒数）より長くする
 
 ## 用語
 
@@ -76,7 +76,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 - 常駐ブラウザ: 既定のポート（9379）で待ち受ける server が起動して所有する Camoucat
 - 枠: 常駐ブラウザを同時に使える `search`・`fetch`・`crawl` の件数。全エージェント合わせて4つ
 - VNC の接続先: Linux で server の画面を共有する `x11vnc` の接続先。`127.0.0.1:5900`
-- state directory: 全 OS 共通で、`XDG_STATE_HOME` が絶対パスならその直下の `stealthweb`、それ以外は `~/.local/state/stealthweb`。`~` はユーザーのホームディレクトリを表す
+- state directory: 全 OS 共通で、`XDG_STATE_HOME` が絶対パスならその直下の `monomi`、それ以外は `~/.local/state/monomi`。`~` はユーザーのホームディレクトリを表す
 - ページ要求: `crawl` で、起点と訪問候補の文書への要求と、その HTTP リダイレクトの各移動先。`robots.txt` の取得と、ページの描画に伴う画像・スクリプトなどのリソース要求は含まない
 
 ## 共通の振る舞い
@@ -85,7 +85,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 | 条件 | 表示モード |
 | --- | --- |
-| Linux で `Xvfb` がある | 仮想ディスプレイ。stealthweb が `Xvfb` を空きのディスプレイ番号で起動し、そのディスプレイへ headed でブラウザを起動する。同時に複数起動してもディスプレイ番号が衝突しない番号を選ぶ |
+| Linux で `Xvfb` がある | 仮想ディスプレイ。monomi が `Xvfb` を空きのディスプレイ番号で起動し、そのディスプレイへ headed でブラウザを起動する。同時に複数起動してもディスプレイ番号が衝突しない番号を選ぶ |
 | Linux で `Xvfb` が無い | headless |
 | macOS・Windows | headless |
 
@@ -93,7 +93,7 @@ usage: stealthweb search "<query>" [--lang <code>] [--json]
 
 ### ブラウザの所有
 
-各 server は起動時に専用のブラウザを立ち上げ、所有する。`search`、`fetch`、`crawl`、`stealthweb browse` は常駐ブラウザを使い回し、利用終了後も server と常駐ブラウザは動き続ける。
+各 server は起動時に専用のブラウザを立ち上げ、所有する。`search`、`fetch`、`crawl`、`monomi browse` は常駐ブラウザを使い回し、利用終了後も server と常駐ブラウザは動き続ける。
 
 server の終了時には、成否にかかわらずブラウザと `Xvfb` を閉じる。閉じたことを確認できなかったときは、その旨を stderr の警告として出力する。stdout と終了コードは変えない。
 
@@ -108,7 +108,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 
 | 条件・状態 | 結果 |
 | --- | --- |
-| 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `server start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | CLI はエラー 1行を stderr へ出力し、終了コード 1 で終わる。MCP はツールエラーで理由を返す。Linux で共有ライブラリの不足によりブラウザを起動できないときは、ツールエラーに `stealthweb setup` を実行する案内を添える |
+| 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `server start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | CLI はエラー 1行を stderr へ出力し、終了コード 1 で終わる。MCP はツールエラーで理由を返す。Linux で共有ライブラリの不足によりブラウザを起動できないときは、ツールエラーに `monomi setup` を実行する案内を添える |
 
 切断後の再試行では、手順2をもう一度行う。server の起動または再接続に失敗したら、その再試行の失敗とし、追加の再試行は行わない。失敗理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。
 
@@ -157,7 +157,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 
 ### 出力先と終了コード
 
-この節は `stealthweb browse` 以外のコマンドに適用する。`stealthweb browse` の引数・出力・終了コードは同名の節に従う。下表はプロセス単位の成功・失敗を定める。`mcp` のツール呼び出し単位の成功・失敗は「`stealthweb mcp`」節に従う。
+この節は `monomi browse` 以外のコマンドに適用する。`monomi browse` の引数・出力・終了コードは同名の節に従う。下表はプロセス単位の成功・失敗を定める。`mcp` のツール呼び出し単位の成功・失敗は「`monomi mcp`」節に従う。
 
 | 条件 | 結果 |
 | --- | --- |
@@ -166,13 +166,13 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | 進捗や警告（Camoucat 本体のダウンロード、ブラウザの起動ログなど） | stderr へ出力する。stdout には出さない |
 | 引数が `--help` だけ | 冒頭の usage を stdout へ出力し、終了コード 0 で終わる |
 | 引数がない、未知のサブコマンドを渡した、未知のフラグを渡した、必須引数が不足しているか `<query>` が空文字列である、サブコマンドに余分な位置引数を渡した、値を要求するフラグの値が無い、`--port` の値が 1〜65535 の整数でない、`display` の action が `show` か `hide` の 1つでない、`server` の action が `start`、`stop`、`restart` のいずれか 1つでない | 該当する usage を stderr へ出力し、終了コード 1 で終了する。引数がないときと未知のサブコマンドのときは usage 全体を、それ以外の条件では該当する usage 行（`server` では `server` の 3行、`display` では `display` の 2行）を出力する。usage の 1行目は `usage: ` で始め、2行目以降は 7つの空白で始める |
-| `search`・`fetch`・`crawl`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。CLI と MCP の `search`・`fetch`・`crawl` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。MCP の `browse` は「`stealthweb mcp`」節の中止時の規定に従う。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
+| `search`・`fetch`・`crawl`・`mcp`・`setup` の実行中に SIGINT / SIGTERM / SIGHUP を受け取った | 処理を中止する。CLI と MCP の `search`・`fetch`・`crawl` は自分が使ったブラウザコンテキストと常駐ブラウザへの接続を閉じて枠を放す。MCP の `browse` は「`monomi mcp`」節の中止時の規定に従う。終了コードは SIGINT なら 130、SIGHUP なら 129、SIGTERM なら 143 とする |
 
 stdout と stderr は UTF-8 で出力する。OS の locale の設定によらない。
 
 値を要求するフラグの直後の引数は `--` 始まりかどうかを検査せず、そのまま値として使う。
 
-## `stealthweb search "<query>"`
+## `monomi search "<query>"`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
@@ -309,7 +309,7 @@ Google は `hl` に常に `<code>` を設定する。Google の `gl`、Startpage
 
 CLI で形式が不正な場合はブラウザを起動せず、理由を stderr に 1行出力して終了コード 1 で終わる。
 
-## `stealthweb crawl <url>`
+## `monomi crawl <url>`
 
 起点 URL から巡回し、訪問したページのリンクを収集する。各ページは JavaScript が有効な常駐ブラウザで開き、描画後のリンクを抽出する。
 
@@ -344,7 +344,7 @@ URL、正規表現、数値または保存指定が不正な場合は、ブラ�
 
 | `robots.txt` の取得結果 | 判定 |
 | --- | --- |
-| HTTP 2xx | `User-agent` が `stealthweb` に一致するグループを合わせ、一致しなければ `*` のグループを使う。グループの選択と `Allow`・`Disallow` の照合は [RFC 9309 §2.2](https://www.rfc-editor.org/rfc/rfc9309#section-2.2) に従う。フラグメントを除くパスとクエリに最長一致する規則を使い、同長なら `Allow` を優先する。該当する規則がなければ許可する |
+| HTTP 2xx | `User-agent` が `monomi` に一致するグループを合わせ、一致しなければ `*` のグループを使う。グループの選択と `Allow`・`Disallow` の照合は [RFC 9309 §2.2](https://www.rfc-editor.org/rfc/rfc9309#section-2.2) に従う。フラグメントを除くパスとクエリに最長一致する規則を使い、同長なら `Allow` を優先する。該当する規則がなければ許可する |
 | HTTP 4xx、取得のタイムアウト、接続エラー | 許可する |
 | HTTP 5xx、移動先をたどれない HTTP 3xx | そのオリジンの巡回を見送る |
 
@@ -432,7 +432,7 @@ JavaScript や meta refresh などによる別文書への自動遷移は止め�
 
 `links` は 3項目の組ごとに最初の発見順で 1件ずつ返す。同じリンク先でも表示名か掲載元が異なれば別の項目とする。起点や HTTP リダイレクト先など、DOM のリンクとして発見していない URL は `links` に含めない。
 
-## `stealthweb fetch <url>`
+## `monomi fetch <url>`
 
 URL と CLI のオプションまたは MCP の引数に応じて、サイト別の backend か Camoucat 経路で取得する。
 
@@ -638,7 +638,7 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 | `rss` | `RSS` |
 | `camoufox` | `camoufox+trafilatura` |
 
-## `stealthweb display show` / `stealthweb display hide`
+## `monomi display show` / `monomi display hide`
 
 `display` は Linux で既存の仮想ディスプレイを VNC で共有する。server のブラウザの自動操作は Playwright クライアント側で一時中断する。利用者は共有中のブラウザを手動操作できる。`show` / `hide` はブラウザを再起動せず、ページと Playwright の接続を維持する。共有終了後は手動操作の結果を保った同じセッションで自動操作を再開できる。
 
@@ -665,7 +665,7 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 
 `display show` は、接続受付を開く前に、`127.0.0.1:5900` で待ち受けていることを確認する。IPv4・IPv6 の 5900 番ポートの待受先がすべてループバックで、待受プロセスがすべて対象の `x11vnc` であることも確認する。確認できなければ接続受付を開かず、エラー 1行を stderr へ出力し、終了コード 1 で終了する。
 
-## `stealthweb server`
+## `monomi server`
 
 `server start` は server をバックグラウンドで起動する。`server stop` は稼働中の server を止め、`server restart` は止めてから起動し直す。
 
@@ -686,7 +686,7 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 | SIGINT / SIGTERM / SIGHUP を受け取った | 終了 | 共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのを待ってから、Playwright server とブラウザを閉じ、`Xvfb` を止め、終了コード 0 で終了する |
 | ブラウザが異常終了した | 終了 | エラー 1行を stderr へ出力し、終了コード 1 で終了する。ブラウザを起動し直さない |
 
-### `stealthweb server start`
+### `monomi server start`
 
 同じ state directory とポートを使う `server start` が重なった場合、後続は先行の起動処理が終わってから状態ファイルを確認し、下表に従う。先行が起動した server が稼働中なら、その ws エンドポイントを返す。異なるポートの起動は互いに待たない。
 
@@ -695,31 +695,31 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 | 新たに server を起動する必要がある | 起動 | 指定したポート（省略時は 9379）で server をバックグラウンドで起動する |
 | Camoucat 本体が導入済みである | 起動 | 状態ファイルができるか、バックグラウンドの server が終了するか、「タイムアウト」の上限に達するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
 | Camoucat 本体が未導入である | 起動 | `Log: <ログファイルの path>` と、導入に数分を要することを stderr へ出す。上限を設けずに、状態ファイルができるかバックグラウンドの server が終了するまで待つ。状態ファイルができたら ws エンドポイントを 1行 stdout へ出力し、終了コード 0 で終わる |
-| 状態ファイルがあり、記録されたプロセスが stealthweb の server として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
-| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の server でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
+| 状態ファイルがあり、記録されたプロセスが monomi の server として生存している | 起動 | 新たに起動せず、記録された ws エンドポイントを 1行 stdout へ出力し、`Log: <ログファイルの path>` を stderr へ出力し、終了コード 0 で終わる |
+| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または monomi の server でない | 起動 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して新たに起動する。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終了する。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | バックグラウンドの server が起動に失敗して終了した | 起動 | その server が stderr に出したエラー 1行を stderr へ出力し、終了コード 1 で終了する。server がエラーを出さずに終了したときは `Background server exited before it was ready.` を、server を起動できないときはそのエラーの内容を、1行の stderr へ出力し、終了コード 1 で終了する |
 | Camoucat 本体が導入済みで、待ちが「タイムアウト」の上限に達した | 起動 | バックグラウンドの server を止め、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 | 待っている間に SIGINT / SIGTERM / SIGHUP を受け取った | 起動 | 自分が起動したバックグラウンドの server があれば止める。先行の `server start` が起動した server は止めない。終了コード 130（SIGINT）、129（SIGHUP）、143（SIGTERM）で終わる |
 
 バックグラウンドの server は、`start` の終了後も動き続ける。
 
-### `stealthweb server stop`
+### `monomi server stop`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
-| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが stealthweb の server であれば、共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのをもう一度待ってから server のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
+| 実行 | 停止 | `--port` のポート（無ければ 9379）の状態ファイルを読み、記録されたプロセスが monomi の server であれば、共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのを待ってから終了を要求する。プロセスの終了を 10秒待ち、終わなければ、共通の規定の「停止」に従って `search`・`fetch`・`crawl` の利用が終わるのをもう一度待ってから server のプロセスを強制終了し、2秒待つ。ブラウザ・Playwright server・`Xvfb` のプロセスが残っていれば止める。それらの終了を確認できたら状態ファイルを削除し、終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる |
 | 状態ファイルが無い | 停止 | 何もせず終了コード 0 で終わる |
-| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または stealthweb の server でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
+| 状態ファイルがあるが、読めても内容を解析できない（壊れている）、記録されたプロセスが生存していない、または monomi の server でない | 停止 | 状態ファイルに記録されたブラウザ・Playwright server・`Xvfb` のプロセスが生存していれば、それらを止める。止められたことを確認できたら状態ファイルを削除して終了コード 0 で終わる。確認できないプロセスがあれば状態ファイルを残し、エラー 1行を stderr へ出力して終了コード 1 で終わる。状態ファイルを JSON として解析できないときは、記録されたプロセスは無いものとして扱う |
 | プロセスの終了を確認できない | 停止 | 状態ファイルを削除せず、エラー 1行を stderr へ出力し、終了コード 1 で終了する |
 
-### `stealthweb server restart`
+### `monomi server restart`
 
 | 条件・状態 | 操作 | 結果 |
 | --- | --- | --- |
 | 実行 | 停止 → 起動 | `server stop`（`--port` を渡す）を行う。終了コード 0 で終わったら、`server start`（`--port` を渡す）を行う。出力と終了コードは、それぞれの規定に従う |
 | `server stop` が終了コード 1 で終わった | 実行 | 起動せず、`server stop` の出力のまま終了コード 1 で終わる |
 
-## `stealthweb browse`
+## `monomi browse`
 
 `open` のブラウザ接続先を除き、`browse` より後の引数とオプションは順序と値を保って内蔵 CLI に渡す。セッションの選択（`-s=<session>` や省略時の既定セッション）を含め、その解釈は内蔵 CLI に従う。内蔵 CLI の stdout、stderr、終了コードをそのまま返す。
 
@@ -731,11 +731,11 @@ server の画面では、その server が現在使っている `Xvfb` と、そ
 | 開いたセッションで `snapshot` や `click <target>` を実行する | コマンドをまたいで同じセッションのページを操作する |
 | `close` を実行する | 選択したセッションだけを閉じる。他のセッションや実行中の検索・取得は継続する |
 
-server の自動起動や稼働確認で `server start` が返す ws エンドポイントと `Log:` の行は出力しない。`stealthweb browse` は `search`・`fetch`・`crawl` の枠を使わない。
+server の自動起動や稼働確認で `server start` が返す ws エンドポイントと `Log:` の行は出力しない。`monomi browse` は `search`・`fetch`・`crawl` の枠を使わない。
 
-## ブラウザ操作スキル `stealthweb-browse`
+## ブラウザ操作スキル `monomi-browse`
 
-CLI と MCP のどちらでも、ブラウザを起動せずに `SKILL.md` と `references/` の参照資料を取得できる。スキル名は `stealthweb-browse` とし、本文から参照資料をたどれるように相対パスを保つ。
+CLI と MCP のどちらでも、ブラウザを起動せずに `SKILL.md` と `references/` の参照資料を取得できる。スキル名は `monomi-browse` とし、本文から参照資料をたどれるように相対パスを保つ。
 
 ### 操作例の変換
 
@@ -743,31 +743,31 @@ CLI と MCP のどちらでも、ブラウザを起動せずに `SKILL.md` と `
 
 | 取得元 | 形式 | `playwright-cli fill e5 "search query"` の変換例 |
 | --- | --- | --- |
-| CLI | コマンド名を `stealthweb browse` に置き換える。シェルによる出力の加工や保存はそのまま使える | `stealthweb browse fill e5 "search query"` |
+| CLI | コマンド名を `monomi browse` に置き換える。シェルによる出力の加工や保存はそのまま使える | `monomi browse fill e5 "search query"` |
 | MCP | `browse` ツール名と、その入力を JSON で示す。空白や改行を含む引用符付きの引数も、引用符を解釈した後の値を 1 要素とする | `browse` に `{"args":["fill","e5","search query"]}` を渡す |
 
 MCP では、パイプやリダイレクトなどシェルが処理する部分は `args` に含めず、呼び出し側が `stdout` をどう扱うかを示す。引用符内の `|` や `>` は引数の一部として保つ。
 
 両方のスキルで、`open` が常駐ブラウザに接続することと、同じページで操作を続けるには同じセッション名を使うことを説明する。別のブラウザを起動する前提の `open` の例と、外部の `playwright-cli` の導入手順は載せない。
 
-### `stealthweb skill <dir>`
+### `monomi skill <dir>`
 
 `<dir>` はスキルの配置先となる親ディレクトリ。存在しなければ作成する。
 
 | 条件 | 結果 |
 | --- | --- |
-| 生成成功 | `<dir>/stealthweb-browse/` に CLI 版の一式を UTF-8 で出力する。stdout には何も出さない |
-| `<dir>/stealthweb-browse` がすでに存在する | 既存のファイルやディレクトリを変更せずに失敗する |
+| 生成成功 | `<dir>/monomi-browse/` に CLI 版の一式を UTF-8 で出力する。stdout には何も出さない |
+| `<dir>/monomi-browse` がすでに存在する | 既存のファイルやディレクトリを変更せずに失敗する |
 | 原本の読み取り、変換、出力に失敗する | 対象と原因を示し、「出力先と終了コード」の失敗時の扱いに従う |
 
-## `stealthweb mcp`
+## `monomi mcp`
 
 MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い、ブラウザ操作スキルを取得するための MCP サーバーを、stdio transport で foreground で動かす。`browse` はコード実行、ホストのファイル操作、インストール、他のセッションの終了も可能なため、CLI と同じ権限を委ねられるクライアントだけに接続する。
 
 ### セッション
 
-- クライアントが `stealthweb mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoucat 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
-- サーバー識別名は `stealthweb` とし、`tools/list` で `search`、`fetch`、`crawl`、`browse` を返す。`browse` の説明には CLI と同じ権限が必要なことを含める。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
+- クライアントが `monomi mcp` を子プロセスとして起動し、UTF-8 の改行区切り JSON-RPC メッセージを stdin / stdout で交換する。stdout は MCP メッセージ専用とし、診断・Camoucat 本体のダウンロードログ・ブラウザの起動ログは stderr へ出す
+- サーバー識別名は `monomi` とし、`tools/list` で `search`、`fetch`、`crawl`、`browse` を返す。`browse` の説明には CLI と同じ権限が必要なことを含める。`initialize` と `tools/list` には、ブラウザの起動やダウンロードを待たずに応答する
 - stdin の EOF を受けたら、受付を終え、枠の空き待ちと処理中の呼び出しをすべて中止し、終了コード 0 で終了する。SIGINT / SIGTERM / SIGHUP を受けたときは同じく中止し、「出力先と終了コード」の終了コードで終了する
 - ツール呼び出し単位のエラーで MCP セッションは閉じない
 
@@ -777,7 +777,7 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 
 | リクエスト | 結果 |
 | --- | --- |
-| `skills/list` | `stealthweb-browse` の名前、説明、`SKILL.md` の URI、参照資料を含むファイル情報を返す |
+| `skills/list` | `monomi-browse` の名前、説明、`SKILL.md` の URI、参照資料を含むファイル情報を返す |
 | `skills/get` に `SKILL.md` の URI を指定 | 一覧と同じスキル情報を返す |
 | `resources/read` にスキル内のファイルの URI を指定 | 「操作例の変換」に従った MCP 版の該当ファイルを返す |
 | `skills/get` または `resources/read` に未知の URI を指定 | MCP エラーを返す。ホスト上の任意のファイルは読み出せない |
@@ -786,11 +786,11 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 
 同じ MCP セッション内でもツール呼び出しを並行して処理する。`search`・`fetch`・`crawl` がブラウザを使うときは「常駐ブラウザの利用」に従う。`search` では切断で失敗した engine だけを「engine ごとの試行」に従って再試行する。
 
-`browse` は MCP サーバーの作業ディレクトリで `stealthweb browse` と同じ動作をする。`args` の各要素をシェルを介さずに引数として渡す。全コマンドとオプションを利用でき、セッション名とタブの扱いは内蔵 CLI に従う。MCP の stdin は CLI に渡さない。
+`browse` は MCP サーバーの作業ディレクトリで `monomi browse` と同じ動作をする。`args` の各要素をシェルを介さずに引数として渡す。全コマンドとオプションを利用でき、セッション名とタブの扱いは内蔵 CLI に従う。MCP の stdin は CLI に渡さない。
 
 | 条件・操作 | 結果 |
 | --- | --- |
-| `open` で開いたセッションを別の呼び出しで指定する | 検索・取得・巡回の枠を使わず、同じページで操作を続けられる。呼び出しの間に「`stealthweb display show` / `stealthweb display hide`」の手動操作もできる |
+| `open` で開いたセッションを別の呼び出しで指定する | 検索・取得・巡回の枠を使わず、同じページで操作を続けられる。呼び出しの間に「`monomi display show` / `monomi display hide`」の手動操作もできる |
 | セッションが失われた状態で操作する | CLI の結果を返す。MCP は再接続や操作の再試行をしない |
 | 呼び出しを中止する、または MCP が終了する | 実行中の該当 CLI コマンドを停止する。MCP はセッションを自動で閉じず、常駐ブラウザも停止しない |
 
@@ -805,7 +805,7 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 
 `inputSchema` はいずれも `type: "object"` で、表に無いプロパティは受け付けない。`lang` は CLI の `--lang` と同じ意味とする。`format` は同じコマンドの `--format` と同じ値と既定値を使う。`crawl` の `depth`・`externalDepth`・`internalHostRegex`・`includeUrlRegex`・`excludeUrlRegex`・`limit`・`concurrency`・`interval` は、CLI の `--depth`・`--external-depth`・`--internal-host-regex`・`--include-url-regex`・`--exclude-url-regex`・`--limit`・`--concurrency`・`--interval` と同じ意味と既定値とする。`respectRobots` は `true` のときだけ CLI の `--respect-robots` に相当し、既定は `false` とする。`timeout` は「タイムアウト」の `mcp` の `crawl` の行の上限を秒数で指定する。
 
-`cookies` には、MCP サーバーの環境変数 `STEALTHWEB_COOKIES_DIR` が指すディレクトリ直下のファイル名だけを指定できる。環境変数が未設定または空文字列なら、state directory 直下の `cookies` ディレクトリを使う。指定したディレクトリやファイルが存在しない場合、別の場所は探さない。`cookies` を省略した呼び出しでは、Cookie ファイルを読み込まない。
+`cookies` には、MCP サーバーの環境変数 `MONOMI_COOKIES_DIR` が指すディレクトリ直下のファイル名だけを指定できる。環境変数が未設定または空文字列なら、state directory 直下の `cookies` ディレクトリを使う。指定したディレクトリやファイルが存在しない場合、別の場所は探さない。`cookies` を省略した呼び出しでは、Cookie ファイルを読み込まない。
 
 空の名前、`.`、`..`、絶対パス、ディレクトリを含むパスは受け付けない。シンボリックリンクなどを介してディレクトリ外のファイルを読み取らない。指定範囲内の通常ファイルと確認できない場合は、ブラウザを起動せず `cookies` のツールエラーを返す。
 
@@ -845,7 +845,7 @@ MCP クライアントから `search`、`fetch`、`crawl`、`browse` を使い�
 
 呼び出し全体の上限は、有効な呼び出しを受け付けた時点から結果を確定するまでを測り、枠の空きを待つ時間、Camoucat 本体の初回の導入、ブラウザの起動、検索の並列試行と統合、検索と取得の再試行、巡回を含む。`crawl` 以外のツールの上限は 300 秒で、各段階の上限（「タイムアウト」の表）が先に達したときは CLI の規定に従って再試行できる。呼び出し全体の上限では再試行しない。
 
-## `stealthweb setup`
+## `monomi setup`
 
 Camoucat 本体を導入し、Linux では Camoucat の起動に必要な共有ライブラリを導入する。共有ライブラリの導入は Debian / Ubuntu 系 Linux で行え、root または sudo を必要とする。それ以外の Linux で不足があるときは、導入に失敗したものとして扱う。導入には `Xvfb` と font も含まれ、導入後の Linux は「ブラウザの表示モード」の `Xvfb` がある行に従う。
 

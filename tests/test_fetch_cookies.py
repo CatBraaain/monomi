@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
-from stealthweb import cli
-from stealthweb.fetch.cookies import load_cookies
+from monomi import cli
+from monomi.fetch.cookies import load_cookies
 
 _URL = "https://News.Example.com:8443/article"
 _COOKIE = {
@@ -82,10 +82,8 @@ def test_ip_cookies_require_an_exact_host_match(tmp_path: Path, host: str) -> No
 @pytest.fixture
 def browser(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     session = AsyncMock()
-    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", lambda: session)
-    monkeypatch.setattr(
-        "stealthweb.fetch.runner.route_url", lambda url: pytest.fail("used adapters")
-    )
+    monkeypatch.setattr("monomi.browser.session.SharedBrowserSession", lambda: session)
+    monkeypatch.setattr("monomi.fetch.runner.route_url", lambda url: pytest.fail("used adapters"))
     session.close.return_value = []
     return session
 

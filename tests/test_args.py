@@ -1,7 +1,7 @@
 import pytest
 
-from stealthweb import usage
-from stealthweb.args import (
+from monomi import usage
+from monomi.args import (
     DEFAULT_SERVE_PORT,
     BrowseCommand,
     CrawlCommand,

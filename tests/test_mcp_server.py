@@ -26,37 +26,37 @@ from mcp import types
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import StorageStateCookie
 
-from stealthweb import crawl as crawl_module
-from stealthweb import crawl_output as crawl_output_module
-from stealthweb import mcp_server as mcp_server_module
-from stealthweb import search as search_module
-from stealthweb import serve
-from stealthweb import signals as signals_module
-from stealthweb.args import CrawlCommand
-from stealthweb.browser import session as session_module
-from stealthweb.browser.session import BrowserLaunchError, SharedBrowserSession
-from stealthweb.browser.xvfb import is_pid_alive
-from stealthweb.crawl import MAX_CONCURRENCY, CrawlOptions, CrawlProgress
-from stealthweb.engines import SearchResult
-from stealthweb.fetch import BackendHandler, BackendName
-from stealthweb.fetch import runner as runner_module
-from stealthweb.fetch.format import format_fetch_json
-from stealthweb.fetch.types import (
+from monomi import crawl as crawl_module
+from monomi import crawl_output as crawl_output_module
+from monomi import mcp_server as mcp_server_module
+from monomi import search as search_module
+from monomi import serve
+from monomi import signals as signals_module
+from monomi.args import CrawlCommand
+from monomi.browser import session as session_module
+from monomi.browser.session import BrowserLaunchError, SharedBrowserSession
+from monomi.browser.xvfb import is_pid_alive
+from monomi.crawl import MAX_CONCURRENCY, CrawlOptions, CrawlProgress
+from monomi.engines import SearchResult
+from monomi.fetch import BackendHandler, BackendName
+from monomi.fetch import runner as runner_module
+from monomi.fetch.format import format_fetch_json
+from monomi.fetch.types import (
     BackendFailedError,
     BackendOutcome,
     FetchFailedError,
     FetchFallback,
     FetchResponse,
 )
-from stealthweb.mcp_server import McpToolRuntime
-from stealthweb.search import (
+from monomi.mcp_server import McpToolRuntime
+from monomi.search import (
     SearchFailedError,
     SearchFailure,
     SearchResponse,
     format_search_json,
     format_search_markdown,
 )
-from stealthweb.serve import commands, slots
+from monomi.serve import commands, slots
 
 RESPONSE_TIMEOUT_SEC = 10.0
 NO_RESPONSE_WAIT_SEC = 0.2
@@ -914,7 +914,7 @@ async def test_initialize_reports_server_name_without_starting_browser(
         pass
 
     result = _assert_success(client.initialize_response)
-    assert result["serverInfo"]["name"] == "stealthweb"
+    assert result["serverInfo"]["name"] == "monomi"
     assert "tools" in result["capabilities"]
     assert fake_search.calls == []
     assert session.ensure_started_calls == 0
@@ -951,9 +951,9 @@ async def test_skills_extension_serves_the_browse_bundle_without_starting_browse
         assert "io.modelcontextprotocol/skills" in discovery["capabilities"]["extensions"]
 
         (skill,) = _assert_success(await client.request("skills/list"))["skills"]
-        assert skill["frontmatter"]["name"] == "stealthweb-browse"
+        assert skill["frontmatter"]["name"] == "monomi-browse"
         assert skill["frontmatter"]["description"]
-        assert skill["uri"] == "skill://stealthweb-browse/SKILL.md"
+        assert skill["uri"] == "skill://monomi-browse/SKILL.md"
         details = _assert_success(await client.request("skills/get", {"uri": skill["uri"]}))
         assert details["skill"] == skill
 
@@ -965,7 +965,7 @@ async def test_skills_extension_serves_the_browse_bundle_without_starting_browse
             (content,) = result["contents"]
             assert content["uri"] == uri
             assert 'browse {"args":[' in content["text"]
-            assert "stealthweb browse " not in content["text"]
+            assert "monomi browse " not in content["text"]
     assert session.ensure_started_calls == 0
 
 
@@ -1074,7 +1074,7 @@ async def test_browse_returns_builtin_help_without_a_free_browser_slot_or_cwd_im
     expected = await anyio.run_process([sys.executable, "-m", "playwright", "cli", "--help"])
     monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
     monkeypatch.chdir(tmp_path)
-    for name in ("stealthweb.py", "playwright.py"):
+    for name in ("monomi.py", "playwright.py"):
         (tmp_path / name).write_text('raise AssertionError("unexpected import from cwd")')
 
     async with serve.browser_slot(), _McpTestClient(McpToolRuntime()) as client:
@@ -1116,7 +1116,7 @@ async def test_browse_passes_argv_verbatim_without_a_shell_or_mcp_stdin(
 
     assert _single_text_block(_assert_success(response)) == ""
     (call,) = spawn.await_args_list
-    assert call.args == (sys.executable, "-m", "stealthweb", "browse", *args)
+    assert call.args == (sys.executable, "-m", "monomi", "browse", *args)
     assert call.kwargs["stdin"] == subprocess.DEVNULL
     assert not call.kwargs.get("shell")
     assert call.kwargs.get("cwd") is None
@@ -1154,14 +1154,14 @@ async def test_fetch_uses_only_the_named_cookie_file_for_this_call(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, directory_setting: str | None
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    directory = tmp_path / "stealthweb" / "cookies"
+    directory = tmp_path / "monomi" / "cookies"
     if directory_setting is None:
-        monkeypatch.delenv("STEALTHWEB_COOKIES_DIR", raising=False)
+        monkeypatch.delenv("MONOMI_COOKIES_DIR", raising=False)
     elif directory_setting == "":
-        monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", "")
+        monkeypatch.setenv("MONOMI_COOKIES_DIR", "")
     else:
         directory = tmp_path / directory_setting
-        monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+        monkeypatch.setenv("MONOMI_COOKIES_DIR", str(directory))
     directory.mkdir(parents=True)
     cookie = {"domain": "example.test", "path": "/", "name": "session", "value": "private-token"}
     state = {"cookies": [cookie, {**cookie, "domain": "other.test"}]}
@@ -1193,10 +1193,10 @@ async def test_invalid_cookie_files_never_start_a_browser_or_end_the_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     directory = tmp_path / "configured"
-    default = tmp_path / "stealthweb" / "cookies"
+    default = tmp_path / "monomi" / "cookies"
     default.mkdir(parents=True)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+    monkeypatch.setenv("MONOMI_COOKIES_DIR", str(directory))
     valid = '{"cookies": []}'
     (default / "state").write_text(valid)
     outside = tmp_path / "outside"
@@ -1247,7 +1247,7 @@ async def test_cookie_files_cannot_escape_through_links_or_block_on_a_pipe(
 ) -> None:
     directory = tmp_path / "configured"
     directory.mkdir()
-    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+    monkeypatch.setenv("MONOMI_COOKIES_DIR", str(directory))
     outside = tmp_path / "outside"
     outside.write_text('{"cookies": []}')
     (directory / "link").symlink_to(outside)
@@ -1267,7 +1267,7 @@ async def test_fetch_reads_the_verified_cookie_file_even_if_the_name_is_replaced
 ) -> None:
     directory = tmp_path / "configured"
     directory.mkdir()
-    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(directory))
+    monkeypatch.setenv("MONOMI_COOKIES_DIR", str(directory))
     path = directory / "state"
     path.write_text("example.test\tFALSE\t/\tTRUE\t0\tsid\toriginal\n")
     outside = tmp_path / "outside"
@@ -1298,7 +1298,7 @@ async def test_concurrent_cookie_fetches_keep_playwright_debug_off_until_shutdow
     debug = {"DEBUGP": "1", "DEBUG": "pw:*", "DEBUG_FILE": str(tmp_path / "protocol.log")}
     for key, value in debug.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setenv("STEALTHWEB_COOKIES_DIR", str(tmp_path))
+    monkeypatch.setenv("MONOMI_COOKIES_DIR", str(tmp_path))
     (tmp_path / "session").write_text("example.test\tFALSE\t/\tTRUE\t0\tsid\tprivate-token\n")
     first, second = _fetch_session(), _fetch_session()
     started, release = asyncio.Event(), asyncio.Event()
@@ -1446,7 +1446,7 @@ async def test_crawl_saves_pages_under_state_directory_without_overwriting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_scroll_wait: None, format: str, suffix: str
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    directory = tmp_path / "stealthweb" / "crawl" / "saved"
+    directory = tmp_path / "monomi" / "crawl" / "saved"
     directory.mkdir(parents=True)
     existing = directory / f"0001.{suffix}"
     existing.write_text("keep", encoding="utf-8")
@@ -1490,7 +1490,7 @@ async def test_crawl_save_failure_returns_error_and_keeps_previous_file(
         response = await client.call_tool(
             "crawl", {"url": CRAWL_URL, "format": "html", "outputDir": "saved"}
         )
-    directory = tmp_path / "stealthweb" / "crawl" / "saved"
+    directory = tmp_path / "monomi" / "crawl" / "saved"
     assert _tool_error_text(response) == f"Cannot save {directory / '0002.html'}: disk full"
     assert (directory / "0001.html").read_text(encoding="utf-8") == html
     assert not (directory / "0002.html").exists()
@@ -1503,7 +1503,7 @@ async def test_crawl_rejects_symlinked_output_directories(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, link_target: str
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    root = tmp_path / "stealthweb" / "crawl"
+    root = tmp_path / "monomi" / "crawl"
     root.parent.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1588,7 +1588,7 @@ async def test_crawl_keeps_page_saved_before_timeout_while_resuming(
             "crawl", {"url": CRAWL_URL, "format": "html", "outputDir": "saved", "timeout": 1}
         )
     result = _assert_json_success(response)
-    path = tmp_path / "stealthweb" / "crawl" / "saved" / "0001.html"
+    path = tmp_path / "monomi" / "crawl" / "saved" / "0001.html"
     assert result["structuredContent"] == {
         "links": [],
         "pages": [{"url": CRAWL_URL, "path": str(path)}],
@@ -1663,7 +1663,7 @@ async def test_crawl_timeout_returns_completed_pages_in_selected_format(
     assert page["url"] == CRAWL_URL
     if save:
         path = Path(page["path"])
-        assert path.parent == tmp_path / "stealthweb" / "crawl" / "saved"
+        assert path.parent == tmp_path / "monomi" / "crawl" / "saved"
         assert path.is_file()
     elif format == "html":
         assert page["body"] == html
@@ -2780,7 +2780,7 @@ async def test_failed_search_disconnects_and_releases_its_slot(
 async def test_runtime_defaults_to_the_spec_server_name_and_300_sec_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert mcp_server_module.MCP_SERVER_NAME == "stealthweb"
+    assert mcp_server_module.MCP_SERVER_NAME == "monomi"
     assert mcp_server_module.MCP_TOOL_TIMEOUT_SEC == 300.0
     monkeypatch.setattr(mcp_server_module, "MCP_TOOL_TIMEOUT_SEC", 0.05)
 
@@ -3102,7 +3102,7 @@ _CHILD_SCRIPT = textwrap.dedent(
     import sys
     from pathlib import Path
 
-    import stealthweb.mcp_server as mcp_server
+    import monomi.mcp_server as mcp_server
 
     marker_dir = Path(sys.argv[1])
 
@@ -3253,5 +3253,5 @@ async def test_run_mcp_server_exits_zero_on_stdin_eof_after_aborting_the_call_an
         "browser-closed",
     }
     assert "serverInfo" in messages[0]["result"]
-    assert messages[0]["result"]["serverInfo"]["name"] == "stealthweb"
+    assert messages[0]["result"]["serverInfo"]["name"] == "monomi"
     assert "Warning: Failed to stop Xvfb" in stderr_text

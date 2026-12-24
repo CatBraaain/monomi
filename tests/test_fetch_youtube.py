@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 
-from stealthweb.fetch import youtube as youtube_module
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.types import BackendFailedError, HttpResponseData
-from stealthweb.fetch.youtube import (
+from monomi.fetch import youtube as youtube_module
+from monomi.fetch.router import route_url
+from monomi.fetch.types import BackendFailedError, HttpResponseData
+from monomi.fetch.youtube import (
     YOUTUBE_YTDLP_TIMEOUT_SEC,
     fetch_youtube,
     format_duration,

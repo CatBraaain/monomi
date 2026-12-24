@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from stealthweb import paths
+from monomi import paths
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
@@ -16,7 +16,7 @@ def test_state_dir_uses_xdg_state_home_when_absolute(
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("XDG_STATE_HOME", str(custom_state))
 
-    assert paths.get_state_dir() == custom_state / "stealthweb"
+    assert paths.get_state_dir() == custom_state / "monomi"
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
@@ -35,7 +35,7 @@ def test_state_dir_defaults_to_home_when_xdg_state_home_is_unset_or_not_absolute
     else:
         monkeypatch.setenv("XDG_STATE_HOME", raw_value)
 
-    assert paths.get_state_dir() == tmp_path / ".local" / "state" / "stealthweb"
+    assert paths.get_state_dir() == tmp_path / ".local" / "state" / "monomi"
 
 
 def test_serve_paths_include_port_under_state_dir(
@@ -45,5 +45,5 @@ def test_serve_paths_include_port_under_state_dir(
     state_root = tmp_path / "state-root"
     monkeypatch.setenv("XDG_STATE_HOME", str(state_root))
 
-    assert paths.get_serve_state_path(9379) == state_root / "stealthweb" / "serve-9379.json"
-    assert paths.get_serve_log_path(8080) == state_root / "stealthweb" / "serve-8080.log"
+    assert paths.get_serve_state_path(9379) == state_root / "monomi" / "serve-9379.json"
+    assert paths.get_serve_log_path(8080) == state_root / "monomi" / "serve-8080.log"

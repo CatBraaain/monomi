@@ -1,7 +1,7 @@
 import pytest
 
-from stealthweb.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
-from stealthweb.fetch.types import InvalidFetchUrlError
+from monomi.fetch.router import X_FUNCTION_PAGES, route_url, validate_fetch_url
+from monomi.fetch.types import InvalidFetchUrlError
 
 
 @pytest.mark.parametrize(
@@ -228,7 +228,7 @@ def test_route_url_matches_x_tweets(
     ("input_url", "expected_query"),
     [
         ("https://x.com/search?q=python+cli&f=live", "python cli"),
-        ("https://twitter.com/search/?q=stealthweb", "stealthweb"),
+        ("https://twitter.com/search/?q=monomi", "monomi"),
         ("https://x.com/search?q", ""),
         ("https://x.com/search?q=&q=second", ""),
         ("https://x.com/search?q=+++", "   "),

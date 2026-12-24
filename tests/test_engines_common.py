@@ -3,7 +3,7 @@ from typing import Any, cast
 
 import pytest
 
-from stealthweb.engines import (
+from monomi.engines import (
     ENGINE_ORDER,
     SearchResult,
     deduplicate_and_limit,
@@ -11,7 +11,7 @@ from stealthweb.engines import (
     normalize_lang,
     normalize_whitespace,
 )
-from stealthweb.engines.common import (
+from monomi.engines.common import (
     ResultUrlResolution,
     decode_url_path,
     display_url_for_href,

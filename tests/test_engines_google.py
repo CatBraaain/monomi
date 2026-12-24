@@ -6,8 +6,8 @@ from typing import Any
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
-from stealthweb.engines.common import SearchResult
-from stealthweb.engines.google import (
+from monomi.engines.common import SearchResult
+from monomi.engines.google import (
     GOOGLE_READY_SELECTORS,
     build_google_url,
     is_opaque_google_redirect,

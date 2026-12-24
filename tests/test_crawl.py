@@ -19,11 +19,11 @@ from playwright.async_api import BrowserContext, Page, Route, async_playwright
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthweb import cli
-from stealthweb.args import CrawlCommand
-from stealthweb.browser.camoufox import resolve_executable_path
-from stealthweb.browser.session import SharedBrowserSession
-from stealthweb.crawl import (
+from monomi import cli
+from monomi.args import CrawlCommand
+from monomi.browser.camoufox import resolve_executable_path
+from monomi.browser.session import SharedBrowserSession
+from monomi.crawl import (
     Candidate,
     CrawlError,
     CrawlProgress,
@@ -120,7 +120,7 @@ async def test_cli_omits_forbidden_start_without_a_failure(
 ) -> None:
     site.html("/robots.txt", "User-agent: *\nDisallow: /")
     monkeypatch.setattr(
-        "stealthweb.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+        "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
     )
     command = CrawlCommand(url=site.internal, respect_robots=True)
     assert await cli._run_crawl(command) == 0
@@ -144,7 +144,7 @@ async def test_robots_filters_link_only_origins_and_blocked_redirects_before_req
     site.redirect("/first", "/private/redirect")
     site.html("/next", "<a href='/private/deep'>deep</a><a href='/ok'>ok</a>")
     monkeypatch.setattr(
-        "stealthweb.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+        "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
     )
     command = CrawlCommand(
         url=site.internal,
@@ -180,10 +180,10 @@ async def test_robots_filters_link_only_origins_and_blocked_redirects_before_req
 async def test_crawl_delay_applies_to_each_redirect_request(browser: Any, site: Site) -> None:
     site.html(
         "/robots.txt",
-        """User-agent: stealthweb
+        """User-agent: monomi
         Crawl-delay: 0.25
         Crawl-delay: 0.01
-        User-agent: stealthweb
+        User-agent: monomi
         Crawl-delay: invalid""",
     )
     site.redirect("/", "/second")
@@ -892,7 +892,7 @@ def test_invalid_input_fails_before_session_start(
     def unexpected_start() -> None:
         raise AssertionError("browser started")
 
-    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", unexpected_start)
+    monkeypatch.setattr("monomi.browser.session.SharedBrowserSession", unexpected_start)
     assert cli.main(args) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -916,7 +916,7 @@ def test_invalid_input_fails_before_session_start(
 )
 def test_cli_reports_invalid_nested_set_on_one_line(flag: str, reason: str) -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "stealthweb", "crawl", "https://example.com/", flag, "[["],
+        [sys.executable, "-m", "monomi", "crawl", "https://example.com/", flag, "[["],
         capture_output=True,
         text=True,
         check=False,
@@ -941,8 +941,8 @@ def test_cli_outputs_json_and_closes_session(monkeypatch: pytest.MonkeyPatch, ca
             result.pages.append({"url": options.url, "body": f"- URL: {options.url}"})
         return result
 
-    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", Session)
-    monkeypatch.setattr("stealthweb.crawl.execute_crawl", fake_crawl)
+    monkeypatch.setattr("monomi.browser.session.SharedBrowserSession", Session)
+    monkeypatch.setattr("monomi.crawl.execute_crawl", fake_crawl)
     url = "https://example.com/"
     assert cli.main(["crawl", url]) == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -1003,8 +1003,8 @@ def test_signal_closes_shared_session(
         await asyncio.Event().wait()
         return CrawlProgress()
 
-    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", Session)
-    monkeypatch.setattr("stealthweb.crawl.execute_crawl", interrupted_crawl)
+    monkeypatch.setattr("monomi.browser.session.SharedBrowserSession", Session)
+    monkeypatch.setattr("monomi.crawl.execute_crawl", interrupted_crawl)
     assert cli.main(["crawl", "https://example.com"]) == exit_code
     assert closed == [True]
 
@@ -1028,7 +1028,7 @@ async def test_cli_json_preserves_rendered_link_text_and_visited_sources(
     site.redirect("/alias", "/final")
     site.html("/final", '<a href="/alias">Current rate sheet</a><a href="/">start</a>')
     monkeypatch.setattr(
-        "stealthweb.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+        "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
     )
     command = CrawlCommand(url=site.internal, respect_robots=True, limit="2")
     assert await cli._run_crawl(command) == 0

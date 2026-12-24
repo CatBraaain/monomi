@@ -1,10 +1,10 @@
 import httpx
 import pytest
 
-from stealthweb.fetch.arxiv import fetch_arxiv
-from stealthweb.fetch.format import extract_title_from_markdown
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.types import BackendFailedError
+from monomi.fetch.arxiv import fetch_arxiv
+from monomi.fetch.format import extract_title_from_markdown
+from monomi.fetch.router import route_url
+from monomi.fetch.types import BackendFailedError
 
 ARXIV_ATOM_WITH_COMMENT = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom"

@@ -1,10 +1,10 @@
 import httpx
 import pytest
 
-from stealthweb.fetch.format import extract_title_from_markdown
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.types import BackendFailedError
-from stealthweb.fetch.wikipedia import fetch_wikipedia
+from monomi.fetch.format import extract_title_from_markdown
+from monomi.fetch.router import route_url
+from monomi.fetch.types import BackendFailedError
+from monomi.fetch.wikipedia import fetch_wikipedia
 
 
 async def test_fetch_wikipedia_queries_mediawiki_api_and_extracts_summary() -> None:

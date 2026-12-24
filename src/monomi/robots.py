@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import asyncio
+import math
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from monomi.signals import now_monotonic
+
+_AGENT = "monomi"
+
+
+class Robots:
+    def __init__(self, interval_sec: float = 0.0) -> None:
+        self._rules: dict[str, _Rules | None] = {}
+        self._rules_lock = asyncio.Lock()
+        self._next_start: dict[str, float] = {}
+        self._interval_sec = interval_sec
+        self._pending_starts: dict[str, asyncio.Event] = {}
+
+    async def allows(self, url: str) -> bool:
+        origin = _origin(url)
+        if origin not in self._rules:
+            async with self._rules_lock:
+                if origin not in self._rules:
+                    self._rules[origin] = await _fetch_rules(origin)
+        rules = self._rules[origin]
+        if rules is None:
+            return False
+        parsed = urlsplit(url)
+        path = parsed.path or "/"
+        if "?" in url.partition("#")[0]:
+            path += "?" + parsed.query
+        return rules.allows(_normalize(path.replace("*", "%2A").replace("$", "%24")))
+
+    async def reserve_page_start(self, url: str) -> asyncio.Event:
+        origin = _origin(url)
+        started = asyncio.Event()
+        if not self._delay_sec(origin):
+            return started
+        previous = self._pending_starts.get(origin)
+        self._pending_starts[origin] = started
+        try:
+            if previous is not None:
+                await previous.wait()
+            next_start = self._next_start.get(origin)
+            if next_start is not None:
+                remaining = next_start - now_monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+        except BaseException:
+            started.set()
+            raise
+        return started
+
+    def record_page_start(self, url: str) -> None:
+        origin = _origin(url)
+        delay_sec = self._delay_sec(origin)
+        if delay_sec:
+            self._next_start[origin] = now_monotonic() + delay_sec
+
+    def _delay_sec(self, origin: str) -> float:
+        rules = self._rules.get(origin)
+        crawl_delay_sec = rules.delay_sec if rules is not None else 0.0
+        return max(self._interval_sec, crawl_delay_sec)
+
+
+def _origin(url: str) -> str:
+    parsed = urlsplit(url)
+    return f"{parsed.scheme}://{parsed.netloc.rsplit('@', 1)[-1]}"
+
+
+async def _fetch_rules(origin: str) -> _Rules | None:
+    try:
+        async with (
+            asyncio.timeout(30),
+            httpx.AsyncClient(
+                follow_redirects=True, max_redirects=5, timeout=None, headers={"User-Agent": _AGENT}
+            ) as client,
+        ):
+            response = await client.get(origin + "/robots.txt")
+    except (TimeoutError, httpx.TimeoutException, httpx.NetworkError, httpx.ProxyError):
+        return _Rules()
+    except httpx.RemoteProtocolError as exc:
+        # HTTPcore reports a pre-response disconnect as a protocol error: https://github.com/encode/httpcore/blob/1.0.9/httpcore/_async/http11.py#L230
+        if str(exc) == "Server disconnected without sending a response.":
+            return _Rules()
+        return None
+    except (httpx.HTTPError, httpx.InvalidURL):
+        return None
+    if response.is_success:
+        return _parse_rules(response.content.decode("utf-8-sig", errors="replace"))
+    if response.is_client_error:
+        return _Rules()
+    return None
+
+
+@dataclass
+class _Rules:
+    patterns: list[tuple[str, bool]] = field(default_factory=list)
+    delay_sec: float = 0
+
+    def allows(self, path: str) -> bool:
+        if path == "/robots.txt":
+            return True
+        matches = (
+            (len(pattern.removesuffix("$")), allow)
+            for pattern, allow in self.patterns
+            if _matches(pattern, path)
+        )
+        return max(matches, default=(0, True))[1]
+
+
+def _parse_rules(body: str) -> _Rules:
+    specific: _Rules | None = None
+    fallback = _Rules()
+    for agents, group in _groups(body):
+        if _AGENT in agents:
+            if specific is None:
+                specific = _Rules()
+            selected = specific
+        elif "*" in agents:
+            selected = fallback
+        else:
+            continue
+        selected.patterns.extend(group.patterns)
+        selected.delay_sec = max(selected.delay_sec, group.delay_sec)
+    return specific or fallback
+
+
+def _groups(body: str) -> Iterator[tuple[set[str], _Rules]]:
+    agents: set[str] = set()
+    group = _Rules()
+    in_rules = False
+    for line in body.splitlines():
+        name, separator, value = line.partition("#")[0].partition(":")
+        if not separator:
+            continue
+        name = name.strip().lower()
+        value = value.strip()
+        if name == "user-agent":
+            if in_rules:
+                yield agents, group
+                agents = set()
+                group = _Rules()
+                in_rules = False
+            agents.add(value.lower())
+        elif not agents:
+            continue
+        elif name == "crawl-delay":
+            if re.fullmatch(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+", value):
+                delay = float(value)
+                if math.isfinite(delay):
+                    group.delay_sec = max(group.delay_sec, delay)
+        elif name in ("allow", "disallow"):
+            in_rules = True
+            if value.startswith("/"):
+                pattern = value.removesuffix("$").replace("$", "%24")
+                if value.endswith("$"):
+                    pattern += "$"
+                group.patterns.append((_normalize(pattern), name == "allow"))
+    if agents:
+        yield agents, group
+
+
+def _normalize(path: str) -> str:
+    def decode_unreserved(match: re.Match[str]) -> str:
+        char = chr(int(match[0][1:], 16))
+        if char.isascii() and (char.isalnum() or char in "-._~"):
+            return char
+        return match[0].upper()
+
+    encoded = quote(path, safe="%:/?[]@!$&'()*+,;=")
+    return re.sub(r"%[0-9a-fA-F]{2}", decode_unreserved, encoded)
+
+
+def _matches(pattern: str, path: str) -> bool:
+    anchored = pattern.endswith("$")
+    prefix = pattern.removesuffix("$")
+    if "*" not in prefix:
+        return path == prefix if anchored else path.startswith(prefix)
+    glob = prefix.replace("[", "[[]").replace("?", "[?]")
+    return fnmatchcase(path, glob if anchored else glob + "*")

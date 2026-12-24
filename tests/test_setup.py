@@ -8,10 +8,10 @@ from typing import Any
 
 import pytest
 
-from stealthweb import setup as setup_command
-from stealthweb.browser.camoufox import CamoufoxError
-from stealthweb.setup import SetupError, run_setup
-from stealthweb.signals import SignalInterrupted
+from monomi import setup as setup_command
+from monomi.browser.camoufox import CamoufoxError
+from monomi.setup import SetupError, run_setup
+from monomi.signals import SignalInterrupted
 
 EXECUTABLE_PATH = "/cache/camoucat/camoucat-bin"
 READY_LINE = f"Camoucat is ready at {EXECUTABLE_PATH}\n"

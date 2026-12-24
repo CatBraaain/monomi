@@ -5,16 +5,16 @@ from typing import Any
 
 import pytest
 
-from stealthweb.fetch import reddit as reddit_module
-from stealthweb.fetch.reddit import (
+from monomi.fetch import reddit as reddit_module
+from monomi.fetch.reddit import (
     build_reddit_embed_url,
     build_reddit_rss_url,
     fetch_reddit,
     parse_reddit_atom,
 )
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.runner import execute_fetch
-from stealthweb.fetch.types import (
+from monomi.fetch.router import route_url
+from monomi.fetch.runner import execute_fetch
+from monomi.fetch.types import (
     BackendFailedError,
     FetchFailedError,
     FetchFallback,

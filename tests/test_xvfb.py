@@ -14,8 +14,8 @@ from uuid import uuid4
 
 import pytest
 
-from stealthweb.browser import xvfb as xvfb_module
-from stealthweb.browser.xvfb import (
+from monomi.browser import xvfb as xvfb_module
+from monomi.browser.xvfb import (
     XvfbError,
     XvfbProcess,
     is_pid_alive,

@@ -11,14 +11,14 @@ import pytest
 from playwright.async_api import StorageStateCookie
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthweb import signals as signals_module
-from stealthweb.browser.session import BrowserLaunchError, BrowserSession
-from stealthweb.fetch import camoufox_backend
-from stealthweb.fetch import runner as runner_module
-from stealthweb.fetch.format import format_error_reason
-from stealthweb.fetch.http import DEFAULT_USER_AGENT, fetch_http
-from stealthweb.fetch.runner import execute_fetch
-from stealthweb.fetch.types import (
+from monomi import signals as signals_module
+from monomi.browser.session import BrowserLaunchError, BrowserSession
+from monomi.fetch import camoufox_backend
+from monomi.fetch import runner as runner_module
+from monomi.fetch.format import format_error_reason
+from monomi.fetch.http import DEFAULT_USER_AGENT, fetch_http
+from monomi.fetch.runner import execute_fetch
+from monomi.fetch.types import (
     BackendFailedError,
     BackendName,
     BackendOutcome,
@@ -28,7 +28,7 @@ from stealthweb.fetch.types import (
     RouteMatch,
     RssNotFeedError,
 )
-from stealthweb.signals import DeadlineExceededError, current_deadline
+from monomi.signals import DeadlineExceededError, current_deadline
 
 ARTICLE_HTML = (Path(__file__).resolve().parent / "fixtures" / "flow" / "article.html").read_text(
     encoding="utf-8"
@@ -49,20 +49,20 @@ class SpyBrowserSession(BrowserSession):
 def test_api_fetch_does_not_import_browser_dependencies() -> None:
     code = """
 import sys
-from stealthweb import cli, fetch
+from monomi import cli, fetch
 
 assert set(fetch.__all__) <= set(dir(fetch))
 url = "https://github.com/owner/repo"
 assert fetch.route_url(url).backends[0] == "github"
-assert "stealthweb.fetch.runner" not in sys.modules
+assert "monomi.fetch.runner" not in sys.modules
 assert "httpx" not in sys.modules
 
-from stealthweb.fetch import BackendHandler, BackendOutcome, github
+from monomi.fetch import BackendHandler, BackendOutcome, github
 
 async def fetch_github(route, session):
     return BackendOutcome(body="Repository")
 
-assert "stealthweb.browser.session" not in sys.modules
+assert "monomi.browser.session" not in sys.modules
 github.fetch_github = fetch_github
 assert cli.main(["fetch", url]) == 0
 loaded = {"trafilatura", "bs4", "playwright"} & sys.modules.keys()
@@ -260,7 +260,7 @@ async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_ba
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
+    monkeypatch.setattr("monomi.browser.session.BrowserSession", make_spy_session)
 
     async def fake_reddit(route: RouteMatch, session: Any) -> BackendOutcome:
         assert session is None
@@ -293,7 +293,7 @@ async def test_execute_fetch_lazily_creates_and_closes_browser_session_for_camou
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
+    monkeypatch.setattr("monomi.browser.session.BrowserSession", make_spy_session)
     seen_sessions: list[Any] = []
 
     async def fake_rss(_route: RouteMatch, session: Any) -> BackendOutcome:
@@ -454,7 +454,7 @@ async def test_execute_fetch_propagates_browser_launch_error_and_closes_owned_se
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
+    monkeypatch.setattr("monomi.browser.session.BrowserSession", make_spy_session)
 
     async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise RssNotFeedError("not a feed")
@@ -671,18 +671,18 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
 
 def test_backend_import_specs_match_fixed_module_and_function_contract() -> None:
     expected: dict[BackendName, tuple[str, str]] = {
-        "reddit": ("stealthweb.fetch.reddit", "fetch_reddit"),
-        "stackoverflow": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
-        "stackexchange": ("stealthweb.fetch.stackoverflow", "fetch_stackoverflow"),
-        "youtube": ("stealthweb.fetch.youtube", "fetch_youtube"),
-        "fxtwitter": ("stealthweb.fetch.twitter", "fetch_fxtwitter"),
-        "github": ("stealthweb.fetch.github", "fetch_github"),
-        "gitlab": ("stealthweb.fetch.gitlab", "fetch_gitlab"),
-        "devto": ("stealthweb.fetch.devto", "fetch_devto"),
-        "hackernews": ("stealthweb.fetch.hackernews", "fetch_hackernews"),
-        "wikipedia": ("stealthweb.fetch.wikipedia", "fetch_wikipedia"),
-        "arxiv": ("stealthweb.fetch.arxiv", "fetch_arxiv"),
-        "rss": ("stealthweb.fetch.rss", "fetch_rss"),
+        "reddit": ("monomi.fetch.reddit", "fetch_reddit"),
+        "stackoverflow": ("monomi.fetch.stackoverflow", "fetch_stackoverflow"),
+        "stackexchange": ("monomi.fetch.stackoverflow", "fetch_stackoverflow"),
+        "youtube": ("monomi.fetch.youtube", "fetch_youtube"),
+        "fxtwitter": ("monomi.fetch.twitter", "fetch_fxtwitter"),
+        "github": ("monomi.fetch.github", "fetch_github"),
+        "gitlab": ("monomi.fetch.gitlab", "fetch_gitlab"),
+        "devto": ("monomi.fetch.devto", "fetch_devto"),
+        "hackernews": ("monomi.fetch.hackernews", "fetch_hackernews"),
+        "wikipedia": ("monomi.fetch.wikipedia", "fetch_wikipedia"),
+        "arxiv": ("monomi.fetch.arxiv", "fetch_arxiv"),
+        "rss": ("monomi.fetch.rss", "fetch_rss"),
     }
     assert runner_module._BACKEND_IMPORT_SPECS == expected
 
@@ -729,7 +729,7 @@ async def test_execute_fetch_stops_before_next_backend_when_deadline_expires(
         created_sessions.append(created)
         return created
 
-    monkeypatch.setattr("stealthweb.browser.session.BrowserSession", make_spy_session)
+    monkeypatch.setattr("monomi.browser.session.BrowserSession", make_spy_session)
     camoufox_called = False
 
     async def slow_github(_route: RouteMatch, _session: Any) -> BackendOutcome:

@@ -13,17 +13,17 @@ from playwright._impl._errors import TargetClosedError
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthweb import serve
-from stealthweb.browser import camoufox as camoufox_module
-from stealthweb.browser import session as session_module
-from stealthweb.browser.camoufox import CamoufoxError
-from stealthweb.browser.session import (
+from monomi import serve
+from monomi.browser import camoufox as camoufox_module
+from monomi.browser import session as session_module
+from monomi.browser.camoufox import CamoufoxError
+from monomi.browser.session import (
     BrowserDisconnectedError,
     BrowserLaunchError,
     BrowserSession,
     is_browser_disconnect_error,
 )
-from stealthweb.browser.xvfb import XvfbProcess
+from monomi.browser.xvfb import XvfbProcess
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -750,5 +750,5 @@ async def test_session_start_adds_setup_hint_when_shared_libraries_are_missing(
         await BrowserSession().start()
 
     assert str(exc_info.value).endswith(
-        " Run 'stealthweb setup' to install the missing shared libraries."
+        " Run 'monomi setup' to install the missing shared libraries."
     )

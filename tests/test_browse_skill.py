@@ -6,7 +6,7 @@ from typing import Literal
 
 import pytest
 
-from stealthweb import browse_skill
+from monomi import browse_skill
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def test_bundled_skill_exposes_every_file_and_preserves_reference_links() -> Non
     for target in ("cli", "mcp"):
         rendered = browse_skill.render_skill(target)
         assert rendered.keys() == expected
-        assert rendered["SKILL.md"].startswith("---\nname: stealthweb-browse\n")
+        assert rendered["SKILL.md"].startswith("---\nname: monomi-browse\n")
         assert "allowed-tools:" not in rendered["SKILL.md"]
         assert "shared, persistent browser" in rendered["SKILL.md"]
         assert "same session name" in rendered["SKILL.md"]
@@ -64,12 +64,12 @@ def test_every_mcp_command_has_a_json_argument_array() -> None:
 def test_cli_preserves_shell_operations_and_original_arguments() -> None:
     rendered = browse_skill.render_skill("cli")
     skill = rendered["SKILL.md"]
-    assert 'stealthweb browse fill e5 "user@example.com"  --submit' in skill
-    assert 'stealthweb browse --raw eval "JSON.stringify(performance.timing)" | jq ' in skill
-    assert "TOKEN=$(stealthweb browse --raw cookie-get session_id)" in skill
-    assert "stealthweb browse --raw snapshot > before.yml" in skill
-    assert 'stealthweb browse click "#main > button.submit"' in skill
-    assert "stealthweb browse attach --cdp=chrome" in rendered["references/session-management.md"]
+    assert 'monomi browse fill e5 "user@example.com"  --submit' in skill
+    assert 'monomi browse --raw eval "JSON.stringify(performance.timing)" | jq ' in skill
+    assert "TOKEN=$(monomi browse --raw cookie-get session_id)" in skill
+    assert "monomi browse --raw snapshot > before.yml" in skill
+    assert 'monomi browse click "#main > button.submit"' in skill
+    assert "monomi browse attach --cdp=chrome" in rendered["references/session-management.md"]
 
 
 def test_mcp_converts_real_examples_and_explains_stdout_handling() -> None:
@@ -153,7 +153,7 @@ def test_shell_pipeline_is_not_part_of_mcp_args(source_root: Path) -> None:
     )
     cli = browse_skill.render_skill("cli")["references/example.md"]
     mcp = browse_skill.render_skill("mcp")["references/example.md"]
-    assert 'stealthweb browse future --value="a | b > c" | grep result' in cli
+    assert 'monomi browse future --value="a | b > c" | grep result' in cli
     assert 'browse {"args":["future","--value=a | b > c"]}' in mcp
     assert "# Handle stdout with shell: | grep result" in mcp
     assert 'browse {"args":["goto","https://example.com/#fragment"]}  # comment' in mcp
@@ -168,8 +168,8 @@ def test_open_options_in_other_command_arguments_are_preserved(source_root: Path
     )
     cli = browse_skill.render_skill("cli")["references/example.md"]
     mcp = browse_skill.render_skill("mcp")["references/example.md"]
-    assert 'stealthweb browse fill e1 "open --browser=firefox"' in cli
-    assert "stealthweb browse fill e2 'open --browser=firefox'" in cli
+    assert 'monomi browse fill e1 "open --browser=firefox"' in cli
+    assert "monomi browse fill e2 'open --browser=firefox'" in cli
     assert 'browse {"args":["fill","e1","open --browser=firefox"]}' in mcp
     assert 'browse {"args":["fill","e2","open --browser=firefox"]}' in mcp
 

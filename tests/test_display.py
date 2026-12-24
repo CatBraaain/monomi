@@ -14,13 +14,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from stealthweb import display as display_module
-from stealthweb import x11vnc as x11vnc_module
-from stealthweb.browser.xvfb import XvfbProcess, is_pid_alive, start_xvfb, stop_xvfb
-from stealthweb.display import run_display
-from stealthweb.serve import state as state_module
-from stealthweb.serve.state import ProcessSnapshot, ServeState, ServeStateError, write_serve_state
-from stealthweb.x11vnc import VNC_ENDPOINT
+from monomi import display as display_module
+from monomi import x11vnc as x11vnc_module
+from monomi.browser.xvfb import XvfbProcess, is_pid_alive, start_xvfb, stop_xvfb
+from monomi.display import run_display
+from monomi.serve import state as state_module
+from monomi.serve.state import ProcessSnapshot, ServeState, ServeStateError, write_serve_state
+from monomi.x11vnc import VNC_ENDPOINT
 
 SERVE_PORT = 9379
 SERVE_PID = 8001
@@ -93,7 +93,7 @@ def _configure_running_serve(
     state_dir = _configure_state_dir(monkeypatch, tmp_path)
     _fake_x11vnc_path(monkeypatch)
     _write_running_serve_state(state_dir)
-    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_monomi_serve_process", lambda _state, _port: True)
     monkeypatch.setattr(display_module, "inspect_process", lambda _pid: _xvfb_snapshot(display))
     monkeypatch.setattr(x11vnc_module, "_PROC_ROOT", tmp_path / "proc")
     monkeypatch.setattr(
@@ -609,7 +609,7 @@ def test_run_display_show_fails_when_serve_process_cannot_be_verified(
     def cannot_verify(_state: Any, _port: int) -> bool:
         raise ServeStateError(f"Could not verify process {SERVE_PID}.")
 
-    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", cannot_verify)
+    monkeypatch.setattr(display_module, "is_monomi_serve_process", cannot_verify)
     _forbid_subprocess_run(monkeypatch)
 
     exit_code, out, err = _run("show")
@@ -634,7 +634,7 @@ def test_run_display_show_excludes_serve_without_virtual_display(
     )
     monkeypatch.setattr(
         display_module,
-        "is_stealthweb_serve_process",
+        "is_monomi_serve_process",
         lambda _state, _port: exclusion != "serve-exited",
     )
     snapshot: ProcessSnapshot | None
@@ -699,7 +699,7 @@ def test_run_display_show_fails_when_recorded_xvfb_cannot_be_verified(
     _write_running_serve_state(
         state_dir, xvfb_started_at=None if mismatch == "start-time-unrecorded" else XVFB_STARTED_AT
     )
-    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_monomi_serve_process", lambda _state, _port: True)
     snapshot = ProcessSnapshot(
         command_line="/usr/bin/sleep\x00100",
         argv=("/usr/bin/sleep", "100"),
@@ -723,7 +723,7 @@ def test_display_rejects_xvfb_with_matching_argv_but_wrong_identity(
     state_dir = _configure_state_dir(monkeypatch, tmp_path)
     _fake_x11vnc_path(monkeypatch)
     _write_running_serve_state(state_dir)
-    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_monomi_serve_process", lambda _state, _port: True)
     monkeypatch.setattr(display_module, "inspect_process", lambda _pid: _xvfb_snapshot(":97"))
     proc = tmp_path / "proc"
     monkeypatch.setattr(x11vnc_module, "_PROC_ROOT", proc)
@@ -833,7 +833,7 @@ def test_run_display_hide_fails_when_listener_owner_is_not_a_known_screen(
     assert exit_code == 1
     assert out == ""
     assert err == (
-        f"Cannot identify the x11vnc listening on {VNC_ENDPOINT}: it does not belong to a stealthweb server.\n"
+        f"Cannot identify the x11vnc listening on {VNC_ENDPOINT}: it does not belong to a monomi server.\n"
     )
 
 
@@ -915,7 +915,7 @@ def real_serve_screen(
     state_dir = _configure_state_dir(monkeypatch, tmp_path)
     port = _pick_free_tcp_port()
     monkeypatch.setattr(x11vnc_module, "VNC_PORT", port)
-    monkeypatch.setattr(display_module, "is_stealthweb_serve_process", lambda _state, _port: True)
+    monkeypatch.setattr(display_module, "is_monomi_serve_process", lambda _state, _port: True)
     xvfb = start_xvfb()
     log_path = state_dir / f"serve-{SERVE_PORT}.log"
     try:

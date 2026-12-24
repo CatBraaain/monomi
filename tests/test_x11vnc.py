@@ -10,8 +10,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from stealthweb import x11vnc as x11vnc_module
-from stealthweb.x11vnc import (
+from monomi import x11vnc as x11vnc_module
+from monomi.x11vnc import (
     VNC_ENDPOINT,
     VNC_HOST,
     VNC_PORT,

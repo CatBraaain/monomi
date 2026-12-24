@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from stealthweb.serve import state as state_module
-from stealthweb.serve.state import (
+from monomi.serve import state as state_module
+from monomi.serve.state import (
     CorruptState,
     MissingState,
     ProcessSnapshot,
@@ -19,9 +19,9 @@ from stealthweb.serve.state import (
     cleanup_recorded_processes,
     inspect_process,
     inspect_serve_state,
+    is_monomi_serve_process,
     is_same_process_alive,
     is_serve_command_argv,
-    is_stealthweb_serve_process,
     read_serve_state,
     remove_serve_state,
     write_serve_state,
@@ -65,7 +65,7 @@ def test_serve_state_to_dict_omits_xvfb_pid_when_none() -> None:
 def test_write_and_read_serve_state_round_trip_with_xvfb(tmp_path: Path) -> None:
     state_path = tmp_path / "serve-9379.json"
     original = _sample_state(
-        command_line="/usr/bin/python\x00-m\x00stealthweb.serve.server\x00--port\x009379"
+        command_line="/usr/bin/python\x00-m\x00monomi.serve.server\x00--port\x009379"
     )
 
     raw_contents = write_serve_state(original, 9379, state_path)
@@ -177,34 +177,34 @@ def test_remove_serve_state_respects_expected_contents(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("argv", "port", "expected"),
     [
-        (["/venv/bin/python", "/venv/bin/stealthweb", "serve"], 9379, False),
-        (["/venv/bin/python", "/venv/bin/stealthweb", "serve"], 9380, False),
-        (["/venv/bin/stealthweb", "serve", "--port", "9400"], 9400, False),
-        (["/usr/bin/python", "-m", "stealthweb", "serve", "--port", "9400"], 9400, False),
+        (["/venv/bin/python", "/venv/bin/monomi", "serve"], 9379, False),
+        (["/venv/bin/python", "/venv/bin/monomi", "serve"], 9380, False),
+        (["/venv/bin/monomi", "serve", "--port", "9400"], 9400, False),
+        (["/usr/bin/python", "-m", "monomi", "serve", "--port", "9400"], 9400, False),
         (
-            ["/usr/bin/python", "-m", "stealthweb.serve.server", "--port", "9400"],
+            ["/usr/bin/python", "-m", "monomi.serve.server", "--port", "9400"],
             9400,
             True,
         ),
-        (["/usr/bin/python", "-m", "stealthweb.serve.server"], 9379, True),
-        (["/venv/bin/stealthweb", "serve", "start", "--port", "9379"], 9379, False),
-        (["/venv/bin/stealthweb", "serve", "stop", "--port", "9379"], 9379, False),
-        (["python", "-m", "stealthweb.serve.server"], 9380, False),
-        (["python", "-m", "stealthweb.serve.server", "--port", "9380"], 9379, False),
-        (["python", "-m", "stealthweb.serve.server", "--port", "9379", "stop"], 9379, False),
-        (["other", "-m", "stealthweb.serve.server"], 9379, False),
-        (["/venv/bin/stealthweb", "server"], 9379, False),
-        (["python", "-m", "stealthweb", "server", "start"], 9379, False),
-        (["python", "-m", "stealthweb", "server", "stop"], 9379, False),
-        (["python", "-m", "stealthweb", "server", "restart"], 9379, False),
-        (["/venv/bin/stealthweb", "search", "hello"], 9379, False),
+        (["/usr/bin/python", "-m", "monomi.serve.server"], 9379, True),
+        (["/venv/bin/monomi", "serve", "start", "--port", "9379"], 9379, False),
+        (["/venv/bin/monomi", "serve", "stop", "--port", "9379"], 9379, False),
+        (["python", "-m", "monomi.serve.server"], 9380, False),
+        (["python", "-m", "monomi.serve.server", "--port", "9380"], 9379, False),
+        (["python", "-m", "monomi.serve.server", "--port", "9379", "stop"], 9379, False),
+        (["other", "-m", "monomi.serve.server"], 9379, False),
+        (["/venv/bin/monomi", "server"], 9379, False),
+        (["python", "-m", "monomi", "server", "start"], 9379, False),
+        (["python", "-m", "monomi", "server", "stop"], 9379, False),
+        (["python", "-m", "monomi", "server", "restart"], 9379, False),
+        (["/venv/bin/monomi", "search", "hello"], 9379, False),
         (["/usr/bin/sleep", "3600"], 9379, False),
-        (["echo", "stealthweb", "serve"], 9379, False),
-        (["python", "other.py", "stealthweb", "serve"], 9379, False),
-        (["python", "-c", "print(1)", "stealthweb", "serve"], 9379, False),
-        (["other", "-m", "stealthweb", "serve"], 9379, False),
-        (["python", "other.py", "-m", "stealthweb.serve.server"], 9379, False),
-        (["/usr/bin/python", "-c", "print(1)", "-m", "stealthweb.serve.server"], 9379, False),
+        (["echo", "monomi", "serve"], 9379, False),
+        (["python", "other.py", "monomi", "serve"], 9379, False),
+        (["python", "-c", "print(1)", "monomi", "serve"], 9379, False),
+        (["other", "-m", "monomi", "serve"], 9379, False),
+        (["python", "other.py", "-m", "monomi.serve.server"], 9379, False),
+        (["/usr/bin/python", "-c", "print(1)", "-m", "monomi.serve.server"], 9379, False),
     ],
 )
 def test_is_serve_command_argv_validates_invocation_and_port(
@@ -217,10 +217,10 @@ def test_is_serve_command_argv_validates_invocation_and_port(
     assert actual is expected, f"argv={argv!r} port={port}"
 
 
-def test_is_stealthweb_serve_process_returns_true_for_matching_live_process(
+def test_is_monomi_serve_process_returns_true_for_matching_live_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cmdline = "/usr/bin/python\x00-m\x00stealthweb.serve.server\x00--port\x009379"
+    cmdline = "/usr/bin/python\x00-m\x00monomi.serve.server\x00--port\x009379"
     state = _sample_state(pid=1001, port=9379, started_at="boot:111", command_line=cmdline)
 
     monkeypatch.setattr(state_module, "is_pid_alive", lambda pid: pid == 1001)
@@ -229,18 +229,18 @@ def test_is_stealthweb_serve_process_returns_true_for_matching_live_process(
         "inspect_process",
         lambda pid: ProcessSnapshot(
             command_line=cmdline,
-            argv=("/usr/bin/python", "-m", "stealthweb.serve.server", "--port", "9379"),
+            argv=("/usr/bin/python", "-m", "monomi.serve.server", "--port", "9379"),
             started_at="boot:111",
         ),
     )
 
-    assert is_stealthweb_serve_process(state, 9379) is True
+    assert is_monomi_serve_process(state, 9379) is True
 
 
-def test_is_stealthweb_serve_process_rejects_pid_reuse_by_start_time(
+def test_is_monomi_serve_process_rejects_pid_reuse_by_start_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cmdline = "/usr/bin/python\x00-m\x00stealthweb.serve.server\x00--port\x009379"
+    cmdline = "/usr/bin/python\x00-m\x00monomi.serve.server\x00--port\x009379"
     state = _sample_state(pid=1001, port=9379, started_at="boot:111", command_line=cmdline)
 
     monkeypatch.setattr(state_module, "is_pid_alive", lambda pid: True)
@@ -249,15 +249,15 @@ def test_is_stealthweb_serve_process_rejects_pid_reuse_by_start_time(
         "inspect_process",
         lambda pid: ProcessSnapshot(
             command_line=cmdline,
-            argv=("/usr/bin/python", "-m", "stealthweb.serve.server", "--port", "9379"),
+            argv=("/usr/bin/python", "-m", "monomi.serve.server", "--port", "9379"),
             started_at="boot:999",
         ),
     )
 
-    assert is_stealthweb_serve_process(state, 9379) is False
+    assert is_monomi_serve_process(state, 9379) is False
 
 
-def test_is_stealthweb_serve_process_rejects_unrelated_process_command(
+def test_is_monomi_serve_process_rejects_unrelated_process_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state = _sample_state(pid=1001, port=9379, started_at=None, command_line=None)
@@ -273,7 +273,7 @@ def test_is_stealthweb_serve_process_rejects_unrelated_process_command(
         ),
     )
 
-    assert is_stealthweb_serve_process(state, 9379) is False
+    assert is_monomi_serve_process(state, 9379) is False
 
 
 def test_inspect_process_parses_linux_proc_stat_and_cmdline(
@@ -288,7 +288,7 @@ def test_inspect_process_parses_linux_proc_stat_and_cmdline(
 
     stat_fields = ["S"] + ["0"] * 18 + ["987654", "0"]
     (pid_dir / "stat").write_text(f"4242 (python (3)) {' '.join(stat_fields)}\n", encoding="utf-8")
-    (pid_dir / "cmdline").write_bytes(b"/usr/bin/python\x00-m\x00stealthweb.serve.server\x00")
+    (pid_dir / "cmdline").write_bytes(b"/usr/bin/python\x00-m\x00monomi.serve.server\x00")
 
     monkeypatch.setattr(state_module.sys, "platform", "linux")
     monkeypatch.setattr(state_module, "_PROC_DIR", proc_dir)
@@ -298,7 +298,7 @@ def test_inspect_process_parses_linux_proc_stat_and_cmdline(
 
     assert snapshot is not None
     assert snapshot.started_at == "test-boot-id:987654"
-    assert snapshot.argv == ("/usr/bin/python", "-m", "stealthweb.serve.server")
+    assert snapshot.argv == ("/usr/bin/python", "-m", "monomi.serve.server")
 
 
 def test_inspect_process_returns_none_for_linux_zombie(
@@ -321,7 +321,7 @@ def test_inspect_process_returns_none_for_linux_zombie(
 @pytest.fixture
 def child_processes(monkeypatch: pytest.MonkeyPatch) -> dict[int, ProcessSnapshot]:
     children = {
-        2002: ProcessSnapshot("node -e __STEALTHWEB_SERVE__:", started_at="boot:node"),
+        2002: ProcessSnapshot("node -e __MONOMI_SERVE__:", started_at="boot:node"),
         3003: ProcessSnapshot(
             "camoufox-bin -profile temp -juggler-pipe", started_at="boot:browser"
         ),
@@ -474,7 +474,7 @@ def test_linux_zombie_stat_is_treated_as_exited_even_when_is_pid_alive_returns_t
         == []
     )
     zombie_state = _sample_state(pid=4244, started_at="boot:987654")
-    assert is_stealthweb_serve_process(zombie_state, 9379) is False
+    assert is_monomi_serve_process(zombie_state, 9379) is False
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc zombie verification")
@@ -514,7 +514,7 @@ def test_windows_is_same_process_alive_exercises_real_inspect_windows_process(
             stdout=json.dumps(
                 {
                     "startedAt": "638000000000000000",
-                    "commandLine": "python.exe -m stealthweb.serve.server --port 9379",
+                    "commandLine": "python.exe -m monomi.serve.server --port 9379",
                 }
             ),
             stderr="",
@@ -525,7 +525,7 @@ def test_windows_is_same_process_alive_exercises_real_inspect_windows_process(
             stdout=json.dumps(
                 {
                     "startedAt": "638000000000000999",
-                    "commandLine": "python.exe -m stealthweb.serve.server --port 9379",
+                    "commandLine": "python.exe -m monomi.serve.server --port 9379",
                 }
             ),
             stderr="",
@@ -593,7 +593,7 @@ def test_windows_inspect_process_keeps_a_process_without_a_readable_command_line
     assert second.argv == ()
 
 
-def test_windows_is_stealthweb_serve_process_raises_for_an_unreadable_command_line(
+def test_windows_is_monomi_serve_process_raises_for_an_unreadable_command_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(state_module.sys, "platform", "win32")
@@ -607,4 +607,4 @@ def test_windows_is_stealthweb_serve_process_raises_for_an_unreadable_command_li
     state = _sample_state(pid=4321, started_at="638000000000000000")
 
     with pytest.raises(ServeStateError, match="Could not verify process 4321"):
-        state_module.is_stealthweb_serve_process(state, 9379)
+        state_module.is_monomi_serve_process(state, 9379)

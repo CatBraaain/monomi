@@ -1,11 +1,11 @@
 import pytest
 
-from stealthweb.fetch.format import (
+from monomi.fetch.format import (
     extract_title_from_markdown,
     format_camoufox_markdown,
     format_fetch_json,
 )
-from stealthweb.fetch.types import BackendName, FetchFallback, FetchResponse
+from monomi.fetch.types import BackendName, FetchFallback, FetchResponse
 
 
 def test_extract_title_from_markdown_returns_first_h1_trimmed() -> None:

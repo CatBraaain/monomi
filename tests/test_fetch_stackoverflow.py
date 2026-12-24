@@ -5,12 +5,12 @@ from typing import Any
 
 import pytest
 
-from stealthweb.fetch import stackoverflow as so_module
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.runner import execute_fetch
-from stealthweb.fetch.stackexchange_sites import stackexchange_site
-from stealthweb.fetch.stackoverflow import fetch_stackoverflow, parse_stackoverflow_atom
-from stealthweb.fetch.types import (
+from monomi.fetch import stackoverflow as so_module
+from monomi.fetch.router import route_url
+from monomi.fetch.runner import execute_fetch
+from monomi.fetch.stackexchange_sites import stackexchange_site
+from monomi.fetch.stackoverflow import fetch_stackoverflow, parse_stackoverflow_atom
+from monomi.fetch.types import (
     BackendFailedError,
     BackendOutcome,
     FetchFailedError,

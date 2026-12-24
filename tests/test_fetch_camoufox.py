@@ -12,15 +12,15 @@ from playwright._impl._errors import TargetClosedError
 from playwright.async_api import StorageStateCookie
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from stealthweb import signals as signals_module
-from stealthweb.browser.session import BrowserDisconnectedError, BrowserLaunchError
-from stealthweb.fetch import camoufox_backend
-from stealthweb.fetch.camoufox_backend import (
+from monomi import signals as signals_module
+from monomi.browser.session import BrowserDisconnectedError, BrowserLaunchError
+from monomi.fetch import camoufox_backend
+from monomi.fetch.camoufox_backend import (
     extract_html_markdown,
     fetch_via_camoufox,
 )
-from stealthweb.fetch.types import BackendFailedError
-from stealthweb.signals import DeadlineExceededError, current_deadline
+from monomi.fetch.types import BackendFailedError
+from monomi.signals import DeadlineExceededError, current_deadline
 
 ARTICLE_HTML = (Path(__file__).resolve().parent / "fixtures" / "flow" / "article.html").read_text(
     encoding="utf-8"

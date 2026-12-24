@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from stealthweb import signals
-from stealthweb.signals import (
+from monomi import signals
+from monomi.signals import (
     SIGNAL_EXIT_CODES,
     SignalInterrupted,
     exit_code_for_signal,

@@ -1,9 +1,9 @@
 import httpx
 import pytest
 
-from stealthweb.fetch.devto import fetch_devto
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.types import BackendFailedError
+from monomi.fetch.devto import fetch_devto
+from monomi.fetch.router import route_url
+from monomi.fetch.types import BackendFailedError
 
 _ARTICLE_URL = "https://dev.to/alice/my-article"
 _ARTICLE_API = "https://dev.to/api/articles/alice/my-article"

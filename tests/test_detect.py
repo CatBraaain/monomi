@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from stealthweb.detect import (
+from monomi.detect import (
     is_bing_challenge,
     is_cloudflare_challenge,
     is_duck_challenge,
@@ -12,8 +12,8 @@ from stealthweb.detect import (
     is_google_challenge_html,
     is_search_challenge,
 )
-from stealthweb.engines import ENGINE_ORDER, EngineName
-from stealthweb.engines.common import SearchHtml
+from monomi.engines import ENGINE_ORDER, EngineName
+from monomi.engines.common import SearchHtml
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "detect"
 NEUTRAL_URL = "https://example.com/page"
@@ -100,7 +100,7 @@ def test_google_challenge_fixtures(path: Path) -> None:
 
 def test_google_challenge_skips_parsing_without_markers() -> None:
     html = '<body><form action="/search"></form></body>'
-    with patch("stealthweb.engines.common.BeautifulSoup") as parse:
+    with patch("monomi.engines.common.BeautifulSoup") as parse:
         assert not is_fetch_challenge(html)
         assert not is_search_challenge("google", NEUTRAL_URL, SearchHtml(html))
         parse.assert_not_called()

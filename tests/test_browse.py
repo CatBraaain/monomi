@@ -8,8 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from stealthweb import cli, serve
-from stealthweb.signals import SignalInterrupted
+from monomi import cli, serve
+from monomi.signals import SignalInterrupted
 
 CLI = [sys.executable, "-m", "playwright", "cli"]
 ENDPOINT = "ws://127.0.0.1:9379/camoufox"

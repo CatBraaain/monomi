@@ -5,9 +5,9 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from stealthweb.fetch.gitlab import fetch_gitlab
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.types import BackendFailedError
+from monomi.fetch.gitlab import fetch_gitlab
+from monomi.fetch.router import route_url
+from monomi.fetch.types import BackendFailedError
 
 _PROJECT_URL = "https://gitlab.com/group/sub/project"
 _PROJECT_API = "https://gitlab.com/api/v4/projects/group%2Fsub%2Fproject"

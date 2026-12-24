@@ -7,10 +7,10 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from stealthweb.fetch.format import extract_title_from_markdown
-from stealthweb.fetch.github import fetch_github
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.types import BackendFailedError
+from monomi.fetch.format import extract_title_from_markdown
+from monomi.fetch.github import fetch_github
+from monomi.fetch.router import route_url
+from monomi.fetch.types import BackendFailedError
 
 
 def _clear_github_tokens(monkeypatch: pytest.MonkeyPatch) -> Mock:

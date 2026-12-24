@@ -1,7 +1,7 @@
 import pytest
 from bs4 import BeautifulSoup
 
-from stealthweb.engines import EngineName, SearchResult, get_engine
+from monomi.engines import EngineName, SearchResult, get_engine
 
 
 @pytest.mark.parametrize(

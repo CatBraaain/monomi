@@ -14,13 +14,13 @@ import httpx
 import pytest
 from playwright.async_api import StorageStateCookie
 
-from stealthweb import cli
-from stealthweb.browser.camoufox import CamoufoxError
-from stealthweb.browser.session import BrowserLaunchError
-from stealthweb.engines.common import SearchResult
-from stealthweb.fetch.types import FetchFailedError, FetchFallback, FetchResponse
-from stealthweb.search import SearchFailedError, SearchFailure, SearchResponse
-from stealthweb.usage import FULL_USAGE, SEARCH_USAGE
+from monomi import cli
+from monomi.browser.camoufox import CamoufoxError
+from monomi.browser.session import BrowserLaunchError
+from monomi.engines.common import SearchResult
+from monomi.fetch.types import FetchFailedError, FetchFallback, FetchResponse
+from monomi.search import SearchFailedError, SearchFailure, SearchResponse
+from monomi.usage import FULL_USAGE, SEARCH_USAGE
 
 
 @contextmanager
@@ -78,7 +78,7 @@ def fake_sessions(monkeypatch: pytest.MonkeyPatch) -> Generator[list[_FakeSessio
     monkeypatch.setattr(_FakeSession, "closed", [])
     monkeypatch.setattr(_FakeSession, "warnings_on_close", [])
     monkeypatch.setattr(_FakeSession, "on_close", None)
-    monkeypatch.setattr("stealthweb.browser.session.SharedBrowserSession", _FakeSession)
+    monkeypatch.setattr("monomi.browser.session.SharedBrowserSession", _FakeSession)
     yield _FakeSession.instances
 
 
@@ -96,7 +96,7 @@ def _stub_execute_search(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[
             raise outcome
         return outcome
 
-    monkeypatch.setattr("stealthweb.search.execute_search", fake_execute_search)
+    monkeypatch.setattr("monomi.search.execute_search", fake_execute_search)
     return calls
 
 
@@ -116,7 +116,7 @@ def _stub_execute_fetch(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[s
             raise outcome
         return outcome
 
-    monkeypatch.setattr("stealthweb.fetch.runner.execute_fetch", fake_execute_fetch)
+    monkeypatch.setattr("monomi.fetch.runner.execute_fetch", fake_execute_fetch)
     return calls
 
 
@@ -165,12 +165,12 @@ def test_help_prints_full_usage_to_stdout() -> None:
 def test_help_does_not_import_command_modules() -> None:
     script = """
 import sys
-from stealthweb.cli import main
+from monomi.cli import main
 
 exit_code = main(["--help"])
 for name in ("browse", "browse_skill", "browser", "display", "fetch", "mcp_server", "search", "serve", "setup", "x11vnc"):
-    if f"stealthweb.{name}" in sys.modules:
-        sys.exit(f"Unexpected import: stealthweb.{name}")
+    if f"monomi.{name}" in sys.modules:
+        sys.exit(f"Unexpected import: monomi.{name}")
 sys.exit(exit_code)
 """
     completed = subprocess.run(
@@ -343,7 +343,7 @@ def test_search_signal_closes_connection_and_exits_with_signal_code(
         loop.call_later(0.05, signal.raise_signal, signum)
         await asyncio.sleep(5)
 
-    monkeypatch.setattr("stealthweb.search.execute_search", interrupted_execute_search)
+    monkeypatch.setattr("monomi.search.execute_search", interrupted_execute_search)
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["search", "query"])
@@ -379,12 +379,12 @@ def test_search_signal_during_final_close_still_closes_connection(
 def test_fetch_html_preserves_rendered_body(
     monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
-    from stealthweb.fetch.types import BackendOutcome
+    from monomi.fetch.types import BackendOutcome
 
     url = "https://example.com/"
     html = "<html>\n# Not a title\n</html>"
     browser = AsyncMock(return_value=BackendOutcome(body=html, url=url))
-    monkeypatch.setattr("stealthweb.fetch.camoufox_backend.fetch_via_camoufox", browser)
+    monkeypatch.setattr("monomi.fetch.camoufox_backend.fetch_via_camoufox", browser)
     with _captured_output() as (stdout, stderr):
         assert cli.main(["fetch", url, "--format", "html"]) == 0
     browser.assert_awaited_once_with(fake_sessions[0], url, cookies=[], html=True)
@@ -428,13 +428,13 @@ def test_rate_limit_hint_preserves_browser_result(
     site: str,
     status: int,
 ) -> None:
-    from stealthweb.fetch.types import BackendOutcome
+    from monomi.fetch.types import BackendOutcome
 
     backend = site.lower()
     url = f"https://{backend}.com/octocat/hello"
     body = "# Browser result\n\nFull text"
     monkeypatch.setattr(
-        f"stealthweb.fetch.{backend}._resolve_{backend}_token", AsyncMock(return_value=None)
+        f"monomi.fetch.{backend}._resolve_{backend}_token", AsyncMock(return_value=None)
     )
     if site == "GitLab":
         headers = {"RateLimit-Name": "throttle_unauthenticated_api", "RateLimit-Remaining": "0"}
@@ -445,7 +445,7 @@ def test_rate_limit_hint_preserves_browser_result(
     api = AsyncMock(return_value=httpx.Response(status, headers=headers))
     monkeypatch.setattr(httpx.AsyncClient, "request", api)
     browser = AsyncMock(return_value=BackendOutcome(body=body, url=url))
-    monkeypatch.setattr("stealthweb.fetch.camoufox_backend.fetch_via_camoufox", browser)
+    monkeypatch.setattr("monomi.fetch.camoufox_backend.fetch_via_camoufox", browser)
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["fetch", url])
@@ -468,7 +468,7 @@ def test_rate_limit_hint_preserves_browser_result(
 def test_fetch_invalid_url_prints_one_line_to_stderr(
     monkeypatch: pytest.MonkeyPatch, fake_sessions: list[_FakeSession]
 ) -> None:
-    from stealthweb.fetch.types import InvalidFetchUrlError
+    from monomi.fetch.types import InvalidFetchUrlError
 
     _stub_execute_fetch(monkeypatch, InvalidFetchUrlError("expected an absolute http or https URL"))
 
@@ -520,7 +520,7 @@ def test_fetch_signal_closes_connection_and_exits_with_signal_code(
         loop.call_later(0.05, signal.raise_signal, signum)
         await asyncio.sleep(5)
 
-    monkeypatch.setattr("stealthweb.fetch.runner.execute_fetch", interrupted_execute_fetch)
+    monkeypatch.setattr("monomi.fetch.runner.execute_fetch", interrupted_execute_fetch)
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["fetch", "https://example.com/"])
@@ -560,7 +560,7 @@ def test_display_delegates_to_run_display(monkeypatch: pytest.MonkeyPatch) -> No
         calls.append(action)
         return 0
 
-    monkeypatch.setattr("stealthweb.display.run_display", fake_run_display)
+    monkeypatch.setattr("monomi.display.run_display", fake_run_display)
 
     assert cli.main(["display", "hide"]) == 0
     assert calls == ["hide"]
@@ -574,7 +574,7 @@ def test_server_delegates_to_dispatch_serve(monkeypatch: pytest.MonkeyPatch, act
         calls.append(command)
         return 7
 
-    monkeypatch.setattr("stealthweb.serve.commands.dispatch_serve", fake_dispatch_serve)
+    monkeypatch.setattr("monomi.serve.commands.dispatch_serve", fake_dispatch_serve)
 
     assert cli.main(["server", action, "--port", "9380"]) == 7
     assert calls[0].action == action
@@ -588,17 +588,17 @@ def test_skill_writes_the_cli_bundle_without_output(tmp_path: Path) -> None:
 
     assert exit_code == 0
     assert stdout.getvalue() == stderr.getvalue() == ""
-    skill = parent / "stealthweb-browse"
-    assert "stealthweb browse open" in (skill / "SKILL.md").read_text(encoding="utf-8")
+    skill = parent / "monomi-browse"
+    assert "monomi browse open" in (skill / "SKILL.md").read_text(encoding="utf-8")
     references = list((skill / "references").glob("*.md"))
     assert len(references) == 9
     for path in references:
-        assert "stealthweb browse " in path.read_text(encoding="utf-8"), path
+        assert "monomi browse " in path.read_text(encoding="utf-8"), path
 
 
 @pytest.mark.parametrize("existing", ["file", "directory"])
 def test_skill_does_not_overwrite_an_existing_destination(tmp_path: Path, existing: str) -> None:
-    destination = tmp_path / "stealthweb-browse"
+    destination = tmp_path / "monomi-browse"
     if existing == "directory":
         destination.mkdir()
         original = destination / "SKILL.md"
@@ -612,7 +612,7 @@ def test_skill_does_not_overwrite_an_existing_destination(tmp_path: Path, existi
     assert exit_code == 1
     assert stdout.getvalue() == ""
     assert len(stderr.getvalue().splitlines()) == 1
-    assert "stealthweb-browse" in stderr.getvalue()
+    assert "monomi-browse" in stderr.getvalue()
     assert original.read_text(encoding="utf-8") == "original"
     if existing == "directory":
         assert list(destination.iterdir()) == [original]
@@ -624,7 +624,7 @@ def test_skill_reports_source_error_before_creating_destination(
     def fail_render(target: str) -> None:
         raise ValueError("SKILL.md:\ninvalid frontmatter")
 
-    monkeypatch.setattr("stealthweb.browse_skill.render_skill", fail_render)
+    monkeypatch.setattr("monomi.browse_skill.render_skill", fail_render)
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["skill", str(tmp_path)])
 
@@ -641,7 +641,7 @@ def test_mcp_delegates_to_run_mcp_server(monkeypatch: pytest.MonkeyPatch) -> Non
         calls.append("mcp")
         return 129
 
-    monkeypatch.setattr("stealthweb.mcp_server.run_mcp_server", fake_run_mcp_server)
+    monkeypatch.setattr("monomi.mcp_server.run_mcp_server", fake_run_mcp_server)
 
     assert cli.main(["mcp"]) == 129
     assert calls == ["mcp"]
@@ -744,7 +744,7 @@ def test_main_reconfigures_stdio_before_dispatching_subcommand(
         )
         return 0
 
-    monkeypatch.setattr("stealthweb.mcp_server.run_mcp_server", fake_run_mcp_server)
+    monkeypatch.setattr("monomi.mcp_server.run_mcp_server", fake_run_mcp_server)
 
     with _captured_cp932_streams():
         exit_code = cli.main(["mcp"])
@@ -755,9 +755,9 @@ def test_main_reconfigures_stdio_before_dispatching_subcommand(
 
 def test_setup_prints_ready_line_to_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "stealthweb.setup.prepare_camoufox_launch", lambda: "/cache/camoucat/camoucat-bin"
+        "monomi.setup.prepare_camoufox_launch", lambda: "/cache/camoucat/camoucat-bin"
     )
-    monkeypatch.setattr("stealthweb.setup._missing_shared_libraries", lambda _path: [])
+    monkeypatch.setattr("monomi.setup._missing_shared_libraries", lambda _path: [])
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["setup"])
@@ -771,7 +771,7 @@ def test_setup_failure_prints_one_line_to_stderr(monkeypatch: pytest.MonkeyPatch
     def failing_prepare() -> str:
         raise CamoufoxError("Failed to install Camoucat 159.0.\nsecond line")
 
-    monkeypatch.setattr("stealthweb.setup.prepare_camoufox_launch", failing_prepare)
+    monkeypatch.setattr("monomi.setup.prepare_camoufox_launch", failing_prepare)
 
     with _captured_output() as (stdout, stderr):
         exit_code = cli.main(["setup"])

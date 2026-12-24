@@ -5,11 +5,11 @@ from typing import Any
 
 import pytest
 
-from stealthweb.fetch import twitter as twitter_module
-from stealthweb.fetch.router import route_url
-from stealthweb.fetch.runner import execute_fetch
-from stealthweb.fetch.twitter import fetch_fxtwitter
-from stealthweb.fetch.types import (
+from monomi.fetch import twitter as twitter_module
+from monomi.fetch.router import route_url
+from monomi.fetch.runner import execute_fetch
+from monomi.fetch.twitter import fetch_fxtwitter
+from monomi.fetch.types import (
     BackendFailedError,
     FetchFailedError,
     FetchFallback,
