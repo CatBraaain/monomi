@@ -36,6 +36,10 @@ dev = ["pytest", "pytest-asyncio", "ruff", "ty"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+    "live: fetches real sites over the network; run with -m live (deselected by default)",
+]
+addopts = "-m 'not live'"
 
 [tool.ruff]
 target-version = "py312"
