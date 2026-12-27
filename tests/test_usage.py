@@ -4,7 +4,7 @@ import pytest
 
 from monomi import usage
 
-SPEC_PATH = Path(__file__).resolve().parent.parent / "SPEC.md"
+SPEC_PATH = Path(__file__).resolve().parent.parent / "specs" / "cli.spec.md"
 
 EXPECTED_FULL_USAGE = (
     'usage: monomi search "<query>" [--lang <code>] [--json]\n'

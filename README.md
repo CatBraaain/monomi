@@ -43,7 +43,7 @@ To run without installing, start the command with `uvx monomi` (for example, `uv
 
 The CLI and MCP tools share the same Camoucat browser. `search`, `browse open`, and `fetch` (when it needs a browser) automatically start the local Playwright server on the default port if it is not running. Otherwise, they reuse it. The Playwright server and browser keep running after the CLI command or MCP server exits. To stop both, run `monomi server stop`.
 
-See the [CLI specification](SPEC.md) for full details.
+See the [CLI specification](specs/cli.spec.md) for full details.
 
 ### Search the web: `search`
 
