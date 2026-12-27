@@ -428,7 +428,7 @@ async def test_fetch_via_camoufox_waits_for_akamai_interstitial_to_clear_then_ex
     monkeypatch: pytest.MonkeyPatch,
     html: bool,
 ) -> None:
-    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(render, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
     interstitial_until = time.monotonic() + 0.15
 
     def interstitial_then_article(_page: FakePage) -> str:
@@ -459,7 +459,7 @@ async def test_fetch_via_camoufox_waits_for_akamai_interstitial_to_clear_then_ex
 async def test_fetch_via_camoufox_rewaits_load_states_when_interstitial_clears_during_stage_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(render, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
 
     def article_once_networkidle_is_awaited(
         page: FakePage, state: str, _timeout: float | None
@@ -489,8 +489,8 @@ async def test_fetch_via_camoufox_rewaits_load_states_when_interstitial_clears_d
 async def test_fetch_via_camoufox_fails_with_captcha_when_akamai_interstitial_never_clears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
-    monkeypatch.setattr(camoufox_backend, "INTERSTITIAL_WAIT_SEC", 0.05)
+    monkeypatch.setattr(render, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(render, "INTERSTITIAL_WAIT_SEC", 0.05)
     contexts = [
         FakeContext(FakePage(html=AKAMAI_INTERSTITIAL_HTML, url="https://example.com/hotel"))
         for _ in range(2)
@@ -512,8 +512,8 @@ async def test_fetch_via_camoufox_fails_with_captcha_when_akamai_interstitial_ne
 async def test_fetch_via_camoufox_fails_with_captcha_when_interstitial_read_never_returns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
-    monkeypatch.setattr(camoufox_backend, "INTERSTITIAL_WAIT_SEC", 0.05)
+    monkeypatch.setattr(render, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(render, "INTERSTITIAL_WAIT_SEC", 0.05)
     reads_during_stage_waits = 4
 
     async def interstitial_then_hang(page: FakePage) -> str:
@@ -623,23 +623,38 @@ async def test_fetch_via_camoufox_propagates_browser_launch_error_without_retry(
     assert session.ensure_started_calls == 1
 
 
-async def test_fetch_via_camoufox_fails_without_retry_when_extractor_returns_no_content() -> None:
-    context = FakeContext(FakePage(html=EMPTY_HTML))
+@pytest.mark.parametrize("title", ["Empty article", ""])
+async def test_fetch_returns_metadata_without_retry_when_the_body_is_empty(title: str) -> None:
+    url = "https://example.com/empty"
+    html = f"<html><head><title>{title}</title></head><body></body></html>"
+    context = FakeContext(FakePage(html=html, url=url))
     session = FakeSession(context)
 
-    with pytest.raises(BackendFailedError) as exc_info:
-        await fetch_via_camoufox(session, "https://example.com/empty")
+    outcome = await fetch_via_camoufox(session, "https://example.com/start")
 
-    assert exc_info.value.error == "no content"
-    assert exc_info.value.stage_failures == ("no content",)
+    heading = f"# {title}\n\n" if title else ""
+    assert outcome.body == f"{heading}- URL: {url}"
+    assert outcome.url == url
+    assert outcome.stage_failures == ()
     assert session.new_context_calls == 1
     assert context.close_calls == 1
+
+
+async def test_fetch_extraction_error_still_fails_without_retry() -> None:
+    session = FakeSession(FakeContext(FakePage()))
+    extractor = Mock(side_effect=ValueError("invalid document"))
+
+    with pytest.raises(BackendFailedError) as failure:
+        await fetch_via_camoufox(session, "https://example.com/invalid", extractor=extractor)
+
+    assert failure.value.stage_failures == ("error: invalid document",)
+    assert session.new_context_calls == 1
 
 
 async def test_fetch_via_camoufox_aborts_load_wait_promptly_on_challenge_detection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(render, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
     wait_cancelled = False
 
     async def slow_load_wait(_page: FakePage, _state: str, _timeout: float | None) -> None:
@@ -676,7 +691,7 @@ async def test_fetch_via_camoufox_aborts_load_wait_promptly_on_challenge_detecti
 async def test_fetch_via_camoufox_aborts_networkidle_wait_promptly_on_challenge_detection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(render, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
     networkidle_cancelled = False
     in_networkidle = False
 
@@ -715,7 +730,7 @@ async def test_fetch_via_camoufox_aborts_networkidle_wait_promptly_on_challenge_
 
 
 async def test_slow_read_does_not_delay_the_next_quarter_second_poll() -> None:
-    assert camoufox_backend.CHALLENGE_POLL_INTERVAL_SEC == 0.25
+    assert render.CHALLENGE_POLL_INTERVAL_SEC == 0.25
     starts: list[float] = []
 
     async def wait_for_load(*_args: Any) -> None:
@@ -739,8 +754,8 @@ async def test_slow_read_does_not_delay_the_next_quarter_second_poll() -> None:
 async def test_stage_deadlines_exclude_late_html_and_prevent_additional_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(camoufox_backend, "PAGE_LOAD_WAIT_SEC", 0.03)
-    monkeypatch.setattr(camoufox_backend, "NETWORKIDLE_WAIT_SEC", 0.03)
+    monkeypatch.setattr(render, "PAGE_LOAD_WAIT_SEC", 0.03)
+    monkeypatch.setattr(render, "NETWORKIDLE_WAIT_SEC", 0.03)
 
     async def wait_for_state(*_args: Any) -> None:
         await asyncio.Event().wait()

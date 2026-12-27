@@ -15,12 +15,20 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from monomi.browser.render import retry_on_navigation, scroll_page, watch_documents
-from monomi.browser.session import close_context_safely
+from monomi.browser.render import (
+    PageChallenge,
+    check_challenge,
+    retry_on_navigation,
+    wait_for_settled_snapshot,
+    watch_documents,
+)
+from monomi.browser.session import (
+    PAGE_OPERATION_ERRORS,
+    close_context_safely,
+    is_browser_disconnect_error,
+)
 from monomi.crawl_output import CrawlError, CrawlProgress, PageDirectory, prepare_page_directory
-from monomi.detect import is_fetch_challenge
 from monomi.fetch.format import format_camoufox_markdown
 from monomi.robots import Robots
 from monomi.serve.playwright_node import resolve_node_executable
@@ -219,6 +227,17 @@ def _extract_markdown(html: str, url: str) -> tuple[str | None, str | None]:
     return extract_html_markdown(html, url)
 
 
+async def _read_document_snapshot(page: Page) -> tuple[str, str] | None:
+    document = await page.evaluate_handle("document")
+    try:
+        html = await page.content()
+        if not await document.evaluate("original => original === document"):
+            return None
+        return page.url, html
+    finally:
+        await document.dispose()
+
+
 async def _redirect_chain(
     response: Response, navigation_urls: dict[Request, str], landing_url: str
 ) -> list[str]:
@@ -366,28 +385,33 @@ class _Crawler:
         while self.pending and count < self.options.limit:
             is_start = count == 0
             size = min(self.options.concurrency, self.options.limit - count)
-            visits = await self.next_wave(size, start_page if is_start else None)
-            count += len(visits)
+            visits, selected = await self.next_wave(size, start_page if is_start else None)
+            count += selected
             await self.run_wave(visits, directory)
 
-    async def next_wave(self, size: int, first_page: Page | None) -> list[_PageVisit]:
+    async def next_wave(self, size: int, first_page: Page | None) -> tuple[list[_PageVisit], int]:
         visits: list[_PageVisit] = []
-        while self.pending and len(visits) < size:
+        selected = 0
+        while self.pending and selected < size:
             candidate = self.pending.popleft()
             self.queued.remove(candidate.url)
             if candidate.url in self.visited:
                 continue
             check_deadline(self.deadline)
-            page = (
-                first_page
-                if first_page is not None and not visits
-                else await self.context.new_page()
-            )
+            selected += 1
             self.visited.add(candidate.url)
-            visit = _PageVisit(self, page, candidate)
-            self.visits[page] = visit
-            visits.append(visit)
-        return visits
+            if first_page is not None and selected == 1:
+                page = first_page
+            else:
+                try:
+                    page = await self.context.new_page()
+                except PAGE_OPERATION_ERRORS as exc:
+                    if not is_browser_disconnect_error(exc):
+                        raise
+                    print(f"Warning: {_visit_failure_message(candidate, exc)}", file=sys.stderr)
+                    continue
+            visits.append(_PageVisit(self, page, candidate))
+        return visits, selected
 
     async def run_wave(self, visits: list[_PageVisit], directory: PageDirectory | None) -> None:
         tasks = [asyncio.create_task(visit.run()) for visit in visits]
@@ -408,10 +432,10 @@ class _Crawler:
         except DeadlineExceededError:
             raise
         except Exception as exc:
-            message = " ".join(str(exc).split())
+            message = _visit_failure_message(visit.candidate, exc)
             if visit.is_start:
-                raise CrawlError(f"Crawl failed: {visit.candidate.url}: {message}") from exc
-            print(f"Warning: {visit.candidate.url}: {message}", file=sys.stderr)
+                raise CrawlError(f"Crawl failed: {message}") from exc
+            print(f"Warning: {message}", file=sys.stderr)
             return
         document = visit.take_document()
         if document is not None:
@@ -436,29 +460,45 @@ class _Crawler:
                 await self.record_page(document, directory)
 
 
+def _visit_failure_message(candidate: Candidate, exc: Exception) -> str:
+    reason = " ".join(str(exc).split())
+    return f"{candidate.url}: {reason}"
+
+
 class _AlreadyVisited(Exception):
+    pass
+
+
+class _PageOpenError(CrawlError):
     pass
 
 
 class _PageVisit:
     def __init__(self, crawler: _Crawler, page: Page, candidate: Candidate) -> None:
         self.crawler = crawler
-        self.page = page
-        self.navigation_urls: dict[Request, str] = {}
-        self.responses = watch_documents(page)
-        page.on("response", self.record_request_timing)
         self.candidate = candidate
         self.request_started: asyncio.Event
         self.document: tuple[str, str] | None = None
         self.discovered: list[tuple[tuple[str, str, str], Candidate | None]] = []
+        self.previous_redirects: set[str] = set()
+        self.attach_page(page)
 
-    def record_request_timing(self, response: Response) -> None:
+    def attach_page(self, page: Page) -> None:
+        self.page = page
+        self.crawler.visits[page] = self
+        self.navigation_urls: dict[Request, str] = {}
+        self.redirects: set[str] = set()
+        self.responses = watch_documents(page)
+        self.http_error: Response | None = None
+        page.on("response", self.record_response)
+
+    def record_response(self, response: Response) -> None:
         request = response.request
-        if (
-            not request.is_navigation_request()
-            or request.redirected_from is not None
-            or response.frame != self.page.main_frame
-        ):
+        if not request.is_navigation_request() or response.frame != self.page.main_frame:
+            return
+        if 400 <= response.status <= 599:
+            self.http_error = response
+        if request.redirected_from is not None:
             return
         # A cold connection can delay the actual request after route.continue_().
         # Account for that delay without counting time spent waiting for the response.
@@ -477,40 +517,42 @@ class _PageVisit:
 
     async def run(self) -> None:
         try:
-            self.document = await self.read()
+            try:
+                await self.run_attempt()
+            except (_PageOpenError, PageChallenge):
+                check_deadline(self.crawler.deadline)
+                self.previous_redirects = self.redirects
+                self.attach_page(await self.crawler.context.new_page())
+                await self.run_attempt()
         except _AlreadyVisited:
             return
         finally:
             self.publish()
+
+    async def run_attempt(self) -> None:
+        try:
+            self.document = await self.read()
+        finally:
             self.crawler.visits.pop(self.page, None)
             with suppress(PlaywrightError):
                 await self.page.close()
 
     async def read(self) -> tuple[str, str] | None:
+        found_on, depth = await self.open_page()
         try:
-            found_on, depth = await self.open_page()
-        except TimeoutError as exc:
-            raise CrawlError("timeout") from exc
-        for state in ("load", "networkidle"):
-            try:
-                await self.page.wait_for_load_state(state, timeout=5000)
-            except PlaywrightTimeoutError:
-                pass
-        await scroll_page(
-            self.page,
-            self.crawler.deadline,
-            collect_links=partial(self.collect_links, depth, found_on),
-        )
-
+            url, html = await wait_for_settled_snapshot(
+                self.page,
+                self.crawler.deadline,
+                read_snapshot=_read_document_snapshot,
+                collect_links=partial(self.collect_links, depth, found_on),
+            )
+        except PageChallenge:
+            await self.check_navigations()
+            raise
         await self.check_navigations()
         if self.crawler.options.format == "links":
             return None
         check_deadline(self.crawler.deadline)
-        html = await retry_on_navigation(self.page.content)
-        url = self.page.url
-        await self.check_navigations()
-        if is_fetch_challenge(html):
-            raise CrawlError(f"{url}: captcha")
         if self.crawler.options.format == "html":
             return url, html
         title, body = await asyncio.to_thread(_extract_markdown, html, url)
@@ -525,8 +567,12 @@ class _PageVisit:
             self.request_started = request_started
             async with asyncio.timeout(30.0):
                 response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        except PlaywrightError as exc:
-            raise CrawlError(f"{url}: {exc}") from exc
+        except PAGE_OPERATION_ERRORS as exc:
+            if is_browser_disconnect_error(exc):
+                raise
+            await self.check_navigations()
+            reason = "timeout" if isinstance(exc, TimeoutError) else f"{url}: {exc}"
+            raise _PageOpenError(reason) from exc
         finally:
             request_started.set()
         if response is None:
@@ -539,6 +585,8 @@ class _PageVisit:
         while self.responses:
             url, response = self.responses.popleft()
             await self.check_response(response, url)
+        if self.http_error is not None:
+            raise CrawlError(f"{self.http_error.url}: http {self.http_error.status}")
 
     async def check_response(self, response: Response, url: str) -> tuple[str, Depth]:
         crawler = self.crawler
@@ -560,8 +608,10 @@ class _PageVisit:
                 raise CrawlError(f"redirect outside crawl range: {target}")
             if not crawler.passes_url_filter(target):
                 raise CrawlError(f"redirect excluded by URL filter: {target}")
-            if target in crawler.visited:
+            if target in crawler.visited and target not in self.previous_redirects:
                 raise _AlreadyVisited
+            self.previous_redirects.discard(target)
+            self.redirects.add(target)
             crawler.visited.add(target)
             url = target
         if 400 <= response.status <= 599:
@@ -589,8 +639,7 @@ class _PageVisit:
             }""",
         )
         await self.check_navigations()
-        if is_fetch_challenge(html):
-            raise CrawlError(f"{found_on}: captcha")
+        check_challenge(found_on, html)
         follow_links = True
         if found_on != initial_url:
             parent = self.crawler.classify(

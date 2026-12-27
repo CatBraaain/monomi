@@ -403,8 +403,8 @@ async def test_execute_fetch_uses_last_stage_failure_per_backend_in_fetch_failed
 
     async def fake_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise BackendFailedError(
-            "no content",
-            stage_failures=("captcha", "no content"),
+            "http 503",
+            stage_failures=("captcha", "http 503"),
         )
 
     with pytest.raises(FetchFailedError) as exc_info:
@@ -416,9 +416,9 @@ async def test_execute_fetch_uses_last_stage_failure_per_backend_in_fetch_failed
 
     assert exc_info.value.failures == [
         FetchFallback(backend="github", error="http 502"),
-        FetchFallback(backend="camoufox", error="no content"),
+        FetchFallback(backend="camoufox", error="http 503"),
     ]
-    assert str(exc_info.value) == "Fetch failed: github: http 502; camoufox: no content"
+    assert str(exc_info.value) == "Fetch failed: github: http 502; camoufox: http 503"
 
 
 async def test_execute_fetch_measures_took_ms_for_successful_attempt_only() -> None:

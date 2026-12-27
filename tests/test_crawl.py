@@ -21,9 +21,10 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from monomi import cli
 from monomi.args import CrawlCommand
+from monomi.browser import render
 from monomi.browser.camoufox import resolve_executable_path
 from monomi.browser.render import wait_for_scroll
-from monomi.browser.session import SharedBrowserSession
+from monomi.browser.session import BrowserDisconnectedError, SharedBrowserSession
 from monomi.crawl import (
     Candidate,
     CrawlError,
@@ -43,12 +44,14 @@ class Site:
         self.pages: dict[str, tuple[int, dict[str, str], str]] = {}
         self.requests: list[tuple[str, str]] = []
         self.started: dict[str, float] = {}
+        self.first_started: dict[str, float] = {}
         self.delays: dict[str, float] = {}
         site = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 site.started[self.path] = time.monotonic()
+                site.first_started.setdefault(self.path, site.started[self.path])
                 site.requests.append((self.headers.get("Host", ""), self.path))
                 time.sleep(site.delays.get(self.path, 0))
                 status, headers, body = site.pages.get(self.path, (200, {}, ""))
@@ -388,7 +391,6 @@ async def test_route_continues_allowed_main_frame_navigation_with_the_browser() 
     options = validate_options(CrawlCommand(url="https://example.com"))
     crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
     visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
-    crawler.visits[page] = visit
     visit.request_started = asyncio.Event()
 
     await crawler.route(cast(Route, route))
@@ -746,6 +748,186 @@ async def test_automatic_navigation_observes_page_request_spacing(
     assert urls == [site.internal + "/child"]
 
 
+async def test_retry_reopens_the_same_redirect_in_a_new_page_within_one_visit(
+    browser: Any, site: Site, capsys: Any
+) -> None:
+    site.redirect("/", "/landing")
+    site.html(
+        "/landing",
+        """<body><script>
+        if (localStorage.seen && !sessionStorage.seen) {
+            document.body.innerHTML = '<a href="/next">next</a>';
+        } else {
+            localStorage.seen = sessionStorage.seen = 'yes';
+            document.title = 'Just a moment...';
+        }
+        </script>""",
+    )
+    result = await crawl_result(browser, site.internal, limit="1", interval="0.4", format="html")
+
+    assert requested_paths(site) == ["/", "/landing", "/", "/landing"]
+    assert site.started["/"] - site.first_started["/"] >= 0.4
+    assert [page["url"] for page in result.pages] == [site.internal + "/landing"]
+    assert [link["url"] for link in result.link_records()] == [site.internal + "/next"]
+    assert not capsys.readouterr().err
+
+
+async def test_crawl_waits_for_an_interstitial_to_clear_before_collecting_links(
+    browser: Any, site: Site
+) -> None:
+    site.html(
+        "/",
+        """<div id="sec-if-cpt-container">Powered and protected by</div>
+        <a href="/leak">leak</a>
+        <script>setTimeout(() => document.body.innerHTML = '<a href="/next">next</a>', 900)</script>""",
+    )
+
+    assert await crawl(browser, site.internal, limit="1") == [site.internal + "/next"]
+    assert requested_paths(site) == ["/"]
+
+
+async def test_interstitial_during_scroll_preserves_the_scroll_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_NETWORKIDLE_WAIT_SEC", 0)
+    options = validate_options(CrawlCommand(url="https://example.com/", format="html"))
+    page = MagicMock(url=options.url)
+    page.goto = AsyncMock(return_value=None)
+    page.wait_for_load_state = AsyncMock()
+    page.evaluate_handle = AsyncMock(return_value=AsyncMock(evaluate=AsyncMock(return_value=True)))
+    page.content = AsyncMock(return_value="<body>article</body>")
+    page.close = AsyncMock()
+    scrolls = 0
+    interstitial_shown = False
+
+    async def evaluate(expression: str) -> Any:
+        nonlocal scrolls, interstitial_shown
+        if "scrollBy" in expression:
+            scrolls += 1
+        if "querySelectorAll" in expression:
+            if scrolls == 3 and not interstitial_shown:
+                interstitial_shown = True
+                html = '<div id="sec-if-cpt-container">Powered and protected by</div>'
+                return options.url, html, [(options.url + "leak", "leak")]
+            return options.url, "", []
+        if expression.startswith("() => ["):
+            return [1000 + scrolls, False]
+        return 1000 + scrolls
+
+    page.evaluate = evaluate
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    await crawler.run(page, options.url, None)
+
+    assert interstitial_shown
+    assert scrolls == 20
+    assert not crawler.progress.links
+    assert crawler.progress.pages == [{"url": options.url, "body": "<body>article</body>"}]
+
+
+async def test_persistent_interstitial_fails_the_start_after_one_retry(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert render.INTERSTITIAL_WAIT_SEC == 10
+    monkeypatch.setattr(render, "INTERSTITIAL_WAIT_SEC", 0.05)
+    site.html("/", '<div id="sec-if-cpt-container">Powered and protected by</div>')
+
+    with pytest.raises(CrawlError, match="captcha"):
+        await crawl(browser, site.internal)
+    assert requested_paths(site) == ["/", "/"]
+
+
+async def test_open_failure_and_challenge_share_one_retry(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.html("/", "<title>Just a moment...</title>")
+    goto = Page.goto
+    attempts: list[Page] = []
+
+    async def fail_first_open(page: Page, url: str, **kwargs: Any) -> Any:
+        attempts.append(page)
+        if len(attempts) == 1:
+            raise PlaywrightTimeoutError("open timed out")
+        return await goto(page, url, **kwargs)
+
+    monkeypatch.setattr(Page, "goto", fail_first_open)
+    with pytest.raises(CrawlError, match="captcha"):
+        await crawl(browser, site.internal)
+    first, second = attempts
+    assert first is not second and first.context is second.context
+    assert first.is_closed() and second.is_closed()
+
+
+async def test_browser_disconnect_during_open_does_not_retry(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    goto = AsyncMock(side_effect=BrowserDisconnectedError("Shared browser disconnected"))
+    monkeypatch.setattr(Page, "goto", goto)
+
+    with pytest.raises(CrawlError, match="Shared browser disconnected"):
+        await crawl(browser, site.internal)
+    goto.assert_awaited_once()
+
+
+async def test_disconnect_after_start_warns_for_remaining_visits_within_limit(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    site.html("/", "<a href='/a'>a</a><a href='/b'>b</a><a href='/c'>c</a>")
+    goto = Page.goto
+
+    async def disconnect_on_first_link(page: Page, url: str, **kwargs: Any) -> Any:
+        if url == site.internal + "/a":
+            await browser.close()
+        return await goto(page, url, **kwargs)
+
+    monkeypatch.setattr(Page, "goto", disconnect_on_first_link)
+    result = await crawl_result(browser, site.internal, format="html", limit="3")
+
+    warnings = capsys.readouterr().err.splitlines()
+    assert len(warnings) == 2
+    assert warnings[0].startswith(f"Warning: {site.internal}/a: ")
+    assert warnings[1].startswith(f"Warning: {site.internal}/b: ")
+    assert [page["url"] for page in result.pages] == [site.internal + "/"]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + path for path in ("/a", "/b", "/c")
+    ]
+
+
+async def test_http_error_before_document_commit_prevents_open_retry() -> None:
+    options = validate_options(CrawlCommand(url="https://example.com/"))
+    page = MagicMock()
+    page.close = AsyncMock()
+    response = MagicMock(frame=page.main_frame, url=options.url, status=503)
+    response.request.url = options.url
+    response.request.is_navigation_request.return_value = True
+    response.request.redirected_from = None
+    response.request.timing = {"requestStart": 0, "responseStart": 5}
+
+    async def fail_after_response(url: str, **kwargs: Any) -> None:
+        for registration in page.on.call_args_list:
+            event, handler = registration.args
+            if event == "response":
+                handler(response)
+        raise PlaywrightError("navigation failed before commit")
+
+    page.goto = fail_after_response
+    context = MagicMock()
+    context.new_page = AsyncMock(side_effect=AssertionError("unexpected retry"))
+    crawler = _Crawler(context, options, re.compile(r"^example\.com$"))
+    with pytest.raises(CrawlError, match="http 503"):
+        await crawler.run(page, options.url, None)
+    context.new_page.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status", [403, 503])
+async def test_http_error_takes_priority_over_challenge_without_retry(
+    browser: Any, site: Site, status: int
+) -> None:
+    site.pages["/"] = (status, {"Content-Type": "text/html"}, "<title>Just a moment...</title>")
+    with pytest.raises(CrawlError, match=f"http {status}"):
+        await crawl(browser, site.internal)
+    assert requested_paths(site) == ["/"]
+
+
 @pytest.mark.parametrize("format", ["links", "html"])
 async def test_scroll_does_not_publish_links_from_a_challenge(
     browser: Any, site: Site, capsys: Any, format: str
@@ -753,16 +935,23 @@ async def test_scroll_does_not_publish_links_from_a_challenge(
     site.html("/", "<a href='/article'>article</a>")
     site.html(
         "/article",
-        """<div style="height: 200vh"></div>
-        <script>onscroll = () => location.href = '/challenge'</script>""",
+        """<a href='/before'>before</a><div style="height: 200vh"></div>
+        <script>
+        if (localStorage.seen) document.querySelector('a').remove();
+        localStorage.seen = 'yes';
+        onscroll = () => location.href = '/challenge';
+        </script>""",
     )
     site.html("/challenge", "<title>Just a moment...</title><a href='/leak'>leak</a>")
 
-    result = await crawl_result(browser, site.internal, format=format)
+    result = await crawl_result(browser, site.internal, format=format, depth="1")
 
-    assert "captcha" in capsys.readouterr().err
-    assert requested_paths(site) == ["/", "/article", "/challenge"]
-    assert [link["url"] for link in result.link_records()] == [site.internal + "/article"]
+    assert capsys.readouterr().err.count("captcha") == 1
+    assert requested_paths(site) == ["/", "/article", "/challenge", "/article", "/challenge"]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + "/article",
+        site.internal + "/before",
+    ]
 
 
 @pytest.mark.parametrize("command", ["fetch", "crawl"])
@@ -1254,6 +1443,90 @@ async def test_push_state_is_part_of_the_same_document(browser: Any, site: Site)
     assert all(path != "/spa/" for _, path in site.requests)
 
 
+@pytest.mark.parametrize("format", ["links", "html"])
+async def test_repeated_same_document_changes_during_content_reads_keep_the_visit(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, format: str
+) -> None:
+    site.html("/", "<a href='/child'>child</a><div style='height:200vh'></div>")
+    content = Page.content
+    last_revision = 0
+
+    async def change_url_during_read(page: Page) -> str:
+        nonlocal last_revision
+        last_revision = await page.evaluate(
+            """duringLoad => {
+                if (!duringLoad && !window.scrollY) return 0;
+                const revision = (Number(history.state) || 0) + 1;
+                history.replaceState(revision, '', `/view-${revision}#current`);
+                document.title = `Revision ${revision}`;
+                return revision;
+            }""",
+            format == "html",
+        )
+        return await content(page)
+
+    monkeypatch.setattr(Page, "content", change_url_during_read)
+    result = await crawl_result(browser, site.internal, limit="1", format=format)
+
+    assert requested_paths(site) == ["/"]
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": site.internal + "/"}
+    ]
+    assert last_revision > 0
+    if format == "html":
+        (article,) = result.pages
+        assert f"<title>Revision {last_revision}</title>" in article["body"]
+        assert article["url"] == f"{site.internal}/view-{last_revision}#current"
+
+
+@pytest.mark.parametrize("destination", ["/new", "about:blank"])
+async def test_new_document_during_final_read_replaces_the_stale_html(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, destination: str
+) -> None:
+    site.html("/", "<div style='height:200vh'>Old content</div>")
+    site.html("/new", "<p>New content</p>")
+    target = site.internal + destination if destination == "/new" else destination
+    content = Page.content
+    expected_html = ""
+
+    async def navigate_during_read(page: Page) -> str:
+        nonlocal expected_html
+        html = await content(page)
+        if await page.evaluate("window.scrollY > 0"):
+            await page.goto(target)
+            expected_html = await content(page)
+        return html
+
+    monkeypatch.setattr(Page, "content", navigate_during_read)
+    result = await crawl_result(browser, site.internal, limit="1", format="html")
+
+    assert requested_paths(site) == (["/", "/new"] if destination == "/new" else ["/"])
+    assert expected_html and "Old content" not in expected_html
+    if destination == "/new":
+        assert "New content" in expected_html
+    assert result.pages == [{"url": target, "body": expected_html}]
+
+
+async def test_final_challenge_is_checked_despite_same_document_url_changes(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.html("/", "<div style='height:200vh'></div>")
+    content = Page.content
+
+    async def challenge_during_final_read(page: Page) -> str:
+        await page.evaluate("""() => {
+            if (!window.scrollY) return;
+            location.hash += 'x';
+            document.title = 'Just a moment...';
+        }""")
+        return await content(page)
+
+    monkeypatch.setattr(Page, "content", challenge_during_final_read)
+    with pytest.raises(CrawlError, match="captcha"):
+        await crawl(browser, site.internal, limit="1")
+    assert requested_paths(site) == ["/", "/"]
+
+
 async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: Site) -> None:
     site.html(
         "/",
@@ -1533,6 +1806,23 @@ async def test_parallel_redirect_to_a_wave_sibling_reads_it_once(browser: Any, s
 
     assert [page["url"] for page in result.pages] == [site.internal + "/", site.internal + "/final"]
     assert sorted(requested_paths(site)) == ["/", "/alias", "/final", "/final"]
+
+
+async def test_only_the_owner_retries_a_shared_redirect_target(
+    browser: Any, site: Site, capsys: Any
+) -> None:
+    site.html("/", "<a href='/a'>a</a><a href='/b'>b</a>")
+    site.redirect("/a", "/final")
+    site.redirect("/b", "/final")
+    site.html("/final", "<title>Just a moment...</title>")
+
+    result = await crawl_result(browser, site.internal, concurrency="2", limit="3")
+
+    paths = requested_paths(site)
+    assert sorted([paths.count("/a"), paths.count("/b")]) == [1, 2]
+    assert paths.count("/final") == 3
+    assert [page["url"] for page in result.pages] == [site.internal + "/"]
+    assert capsys.readouterr().err.count("captcha") == 1
 
 
 async def test_parallel_visits_publish_links_in_completion_order_and_use_that_depth(

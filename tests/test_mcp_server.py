@@ -496,6 +496,9 @@ class _FakeCrawlPage:
     async def content(self) -> str:
         return self.html
 
+    async def evaluate_handle(self, expression: str) -> AsyncMock:
+        return AsyncMock(evaluate=AsyncMock(return_value=True))
+
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
         if self.on_evaluate is not None:
             self.on_evaluate(expression)
@@ -1835,7 +1838,10 @@ async def test_crawl_interval_does_not_wait_for_a_visit_whose_request_never_star
 
     first = _FakeCrawlPage(on_goto=fail_before_request)
     second = _FakeCrawlPage(html="second")
-    session = _FakeCrawlSession(_FakeCrawlPage(links=CRAWL_LINKS, html="start"), first, second)
+    retry = _FakeCrawlPage(on_goto=fail_before_request)
+    session = _FakeCrawlSession(
+        _FakeCrawlPage(links=CRAWL_LINKS, html="start"), first, second, retry
+    )
 
     async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool(
@@ -1852,6 +1858,8 @@ async def test_crawl_interval_does_not_wait_for_a_visit_whose_request_never_star
         ],
     }
     assert second.goto_entered.is_set()
+    assert first.url == retry.url == CRAWL_LINKS[0]
+    assert session.browser.new_context_calls == 1
 
 
 async def test_crawl_accepts_integers_beyond_float_range_as_unbounded_values(

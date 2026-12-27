@@ -111,7 +111,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | --- | --- |
 | 最初に常駐ブラウザを使う試行の前に、手順2で server の起動が `server start` の規定で失敗した、または ws エンドポイントへの接続が「タイムアウト」の上限に達した・失敗した | CLI はエラー 1行を stderr へ出力し、終了コード 1 で終わる。MCP はツールエラーで理由を返す。Linux で共有ライブラリの不足によりブラウザを起動できないときは、ツールエラーに `monomi setup` を実行する案内を添える |
 
-切断後の再試行では、手順2をもう一度行う。server の起動または再接続に失敗したら、その再試行の失敗とし、追加の再試行は行わない。失敗理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。
+`search` と `fetch` の切断後の再試行では、手順2をもう一度行う。server の起動または再接続に失敗したら、その再試行の失敗とし、追加の再試行は行わない。失敗理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。
 
 `fetch` の Camoucat 経路と `crawl` は、JavaScript や meta refresh などによる同じタブ内の自動遷移を許可する。ポップアップはブラウザの既定設定に従う。ポップアップが開いても、取得・巡回の対象は元のタブだけとする。Service Worker は `fetch` の Camoucat 経路ではブラウザの既定設定に従い、`crawl` ではブロックする。
 
@@ -125,8 +125,8 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | `crawl` の `robots.txt` の取得 | リダイレクトを含めて 30秒 |
 | 検索結果または challenge / captcha の出現待ち | 各試行で 10秒（250ms 間隔で検査） |
 | `search` の Google の opaque なリンクの解決 | リンクごとに 15秒 |
-| `fetch` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
-| `fetch` の Akamai の interstitial の解除待ち | 各試行で 10秒（250ms 間隔で検査） |
+| `fetch` と `crawl` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
+| `fetch` と `crawl` の Akamai の interstitial の解除待ち | 初回と再試行でそれぞれ 10秒（250ms 間隔で検査） |
 | `fetch` のサイト別 backend の各 HTTP 要求（Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
 | Linux の `display show` による `x11vnc` の起動完了待ち | 10秒 |
@@ -141,7 +141,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 
 ### challenge / captcha の検出
 
-ページが次の条件のいずれかに一致するとき、そのページを challenge / captcha ページとする。HTML との照合と URL の path との照合は大文字小文字を区別しない。「HTML のテキスト」は script 要素と style 要素を除いたページの文字列を指す。`search` は対象 engine の条件と Cloudflare の条件を適用し、`fetch` の Camoucat 経路は Cloudflare・Google・Akamai の HTML 条件を適用する。
+ページが次の条件のいずれかに一致するとき、そのページを challenge / captcha ページとする。HTML との照合と URL の path との照合は大文字小文字を区別しない。「HTML のテキスト」は script 要素と style 要素を除いたページの文字列を指す。`search` は対象 engine の条件と Cloudflare の条件を適用し、`fetch` の Camoucat 経路と `crawl` は Cloudflare・Google・Akamai の HTML 条件を適用する。
 
 - Cloudflare: HTML が次のいずれかを含む
   - `id="challenge-running"`、`id="challenge-form"`、`id="challenge-stage"`、`id="challenge-error-text"` のいずれか
@@ -158,7 +158,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 - Bing: `div.captcha` または `div.captcha_header` の要素がある。または URL の path に `turing` または `captcha` を含む
 - Startpage: URL の path が `/sp/captcha` で始まる。自動で進む Proof of Work の間は結果の出現を待つ
 - Brave: URL の path が `/captcha` で始まるか、HTML のテキストに `Verifying you're not a bot` と `Switch to traditional CAPTCHA` の両方を含む
-- Akamai: HTML が `id="sec-if-cpt-container"` を含み、`Powered and protected by` と `akamai.com/privacy` のいずれかを含む。`fetch` の Camoucat 経路では、解除を待ってから取得を続ける
+- Akamai: HTML が `id="sec-if-cpt-container"` を含み、`Powered and protected by` と `akamai.com/privacy` のいずれかを含む。`fetch` の Camoucat 経路と `crawl` では、解除を待ってから取得を続ける
 
 ### 出力先と終了コード
 
@@ -364,11 +364,13 @@ HTTP リダイレクトの各移動先には `robots.txt` による制限を適�
 1. 起点を内部深さ 0、外部深さ 0 として訪問する。以降の訪問候補は、リンクの段数が少ないものから幅優先で処理する。同じ段数では発見順に処理する。
 2. 訪問ページから見つけた各リンクについて、そのページの深さを引き継ぎ、リンク先が内部なら内部深さを、外部なら外部深さを 1 増やす。内部と外部の上限はそれぞれ対応する深さだけに適用する。外部から内部へ戻った場合も、それまでの両方の深さを引き継ぐ。例えば起点から内部、外部、外部とたどった先の深さは内部 1・外部 2 となる。
 3. 内部・外部のリンク先を URL フィルターの判定にかかわらず収集し、`links` に残す。収集した URL のうち、対応する深さが上限以内で URL フィルターを通るものだけを訪問候補にする。訪問深さが上限のページでもリンクは抽出し、上限を超えるリンク先も収集する。
-4. 候補を訪問する直前に訪問済みか確認する。各 URL の訪問は失敗した場合も含めて高々 1回とし、最初に訪問可能になった経路の深さを使う。訪問数が `--limit` に達したら新たなページを開かず、最後に訪問したページからの抽出を完了して、巡回結果を出力する。
+4. 候補を訪問する直前に訪問済みか確認する。各 URL の訪問は失敗した場合も含めて高々 1回とし、最初に訪問可能になった経路の深さを使う。訪問数が `--limit` に達したら新たな訪問を始めず、進行中の訪問を再試行も含めて完了して、巡回結果を出力する。
 
 リンクの収集対象はページの DOM にある `href` を持つ `a` 要素のリンク先で、ブラウザのベース URL に対して解決した `http:`・`https:` の絶対 URL とする。起点もブラウザの URL 解決により絶対 URL とする。ブラウザが解決した URL をそのまま使い、フラグメントを保持する。リンク先として発見した異なるフラグメントの URL は別の URL として扱い、SPA のハッシュルートも訪問できる。訪問済みかどうかは URL の文字列が一致するかで判定する。
 
-各ページは `DOMContentLoaded` まで開き、`load` と `networkidle` をそれぞれ最大 5秒待つ。その後、ページを 1画面分ずつスクロールする。最初のスクロール前と各回の待機後にリンクを収集する。
+各ページは `fetch` の「Camoucat 経路」と同じ条件で `DOMContentLoaded` まで開き、`load` と `networkidle` を待ちながら challenge / captcha を検査する。その後、ページを 1画面分ずつスクロールする。最初のスクロール前と各回の待機後にリンクを収集する。
+
+リンクの収集時とページの内容の取得時にも challenge / captcha を検査する。該当する文書のリンクや内容は結果に含めず、それまでに通常の文書から収集したリンクは再試行や訪問の失敗にかかわらず残す。Akamai の interstitial は `fetch` の「Camoucat 経路」と同じ条件で解除を待ち、解除後は同じページで `load` と `networkidle` の待機からやり直す。
 
 各回の待機時間はスクロール直後から数え、待機中に文書の高さの変化を検出するたびに、その時点から数え直す。
 
@@ -401,7 +403,16 @@ HTTP リダイレクトの各移動先には `robots.txt` による制限を適�
 
 初期描画中を含め、フラグメント変更など同一文書内の自動的な変化は訪問中のページの描画の一部とする。その時点で描画されたリンクは、その訪問の深さで収集する。変化自体を理由に URL を収集せず、新規訪問としても数えない。ページの描画に伴う画像・スクリプトなどのリソース要求は、リンク先の訪問とは区別する。
 
-ページの open 失敗、HTTP 4xx・5xx、または「challenge / captcha の検出」の Cloudflare・Google・Akamai の HTML 条件に一致した場合は、そのページの訪問を失敗とする。失敗したページは再試行しない。起点の訪問が失敗した場合は、URL と理由を stderr にエラーとして 1行出力し、終了コード 1 で終わる。結果は出力しない。それ以外のページの失敗は URL と理由を stderr に警告として出し、残る候補の処理を続ける。巡回結果を出力して終了コード 0 で終わる。
+次の条件を上から順に判定する。
+
+| 条件 | 訪問の扱い |
+| --- | --- |
+| HTTP 4xx・5xx、またはブラウザとの接続断 | 再試行せず失敗とする |
+| ページの open 失敗、Akamai の interstitial が上限までに解除されない、またはそれ以外の challenge / captcha を検出 | 初回は再試行する。再試行でもいずれかに該当すれば失敗とする |
+
+再試行は 1訪問につき最大 1回とし、同じブラウザコンテキストの新しいページで元の訪問 URL を開く。再試行のページ要求にも「並列訪問と要求間隔」を適用する。再試行では、同じ訪問の初回に通過したリダイレクト先に再び移動できる。他の訪問で訪問済みとなった URL は引き続き重複として扱う。
+
+起点の訪問が失敗した場合は、URL と理由を stderr にエラーとして 1行出力し、終了コード 1 で終わる。結果は出力しない。それ以外のページの失敗は URL と理由を stderr に警告として出し、残る候補の処理を続ける。巡回結果を出力して終了コード 0 で終わる。
 
 ### 出力
 
@@ -554,7 +565,7 @@ Markdown の `- URL:`・`- Permalink:` と JSON の `url` には、経路ごと�
 | Akamai 以外の challenge / captcha ページを検出した | 取得 | 新しいコンテキストで 1回だけ再試行する。再試行でも検出したら、理由 `captcha` で失敗とする |
 | ページ open が失敗した | 取得 | 新しいコンテキストで 1回だけ再試行する。ブラウザとの接続が切れたときは常駐ブラウザに接続し直して再試行する。再試行も失敗したら、理由 `timeout`（タイムアウトのとき）または `error: <メッセージ>`（それ以外のとき）で失敗とする |
 | ページ open 後の HTTP ステータスが 4xx・5xx | 取得 | 再試行せず、理由 `http <ステータス>` で失敗とする |
-| trafilatura が本文を返さない | 取得 | 再試行せず、理由 `no content` で失敗とする |
+| trafilatura が本文を返さない | 取得 | 成功とし、Markdown にタイトル（取得できた場合）と URL だけを残す |
 | 本文の抽出で例外が送出された | 取得 | 再試行せず、理由 `error: <メッセージ>` で失敗とする |
 
 ### Markdown の出力

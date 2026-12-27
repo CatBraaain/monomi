@@ -2,10 +2,12 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from monomi.fetch.camoufox_backend import (
+    from monomi.browser.render import (
         CHALLENGE_POLL_INTERVAL_SEC,
         NETWORKIDLE_WAIT_SEC,
         PAGE_LOAD_WAIT_SEC,
+    )
+    from monomi.fetch.camoufox_backend import (
         PAGE_OPEN_TIMEOUT_MS,
         extract_html_markdown,
         fetch_via_camoufox,
@@ -78,27 +80,30 @@ if not TYPE_CHECKING:
             "CHALLENGE_POLL_INTERVAL_SEC",
             "NETWORKIDLE_WAIT_SEC",
             "PAGE_LOAD_WAIT_SEC",
+        }:
+            module = "..browser.render"
+        elif name in {
             "PAGE_OPEN_TIMEOUT_MS",
             "extract_html_markdown",
             "fetch_via_camoufox",
         }:
-            module = "camoufox_backend"
+            module = ".camoufox_backend"
         elif name in {
             "extract_title_from_markdown",
             "format_camoufox_markdown",
             "format_error_reason",
             "format_fetch_json",
         }:
-            module = "format"
+            module = ".format"
         elif name in {"DEFAULT_USER_AGENT", "HTTP_REQUEST_TIMEOUT_SEC", "fetch_http"}:
-            module = "http"
+            module = ".http"
         elif name in {"X_FUNCTION_PAGES", "route_url", "validate_fetch_url"}:
-            module = "router"
+            module = ".router"
         elif name in {"BackendHandler", "execute_fetch"}:
-            module = "runner"
+            module = ".runner"
         else:
-            module = "types"
+            module = ".types"
 
-        value = getattr(import_module(f".{module}", __name__), name)
+        value = getattr(import_module(module, __name__), name)
         globals()[name] = value
         return value
