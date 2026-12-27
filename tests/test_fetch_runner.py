@@ -262,22 +262,22 @@ async def test_execute_fetch_does_not_create_browser_session_for_non_camoufox_ba
 
     monkeypatch.setattr("monomi.browser.session.BrowserSession", make_spy_session)
 
-    async def fake_reddit(route: RouteMatch, session: Any) -> BackendOutcome:
+    async def fake_hackernews(route: RouteMatch, session: Any) -> BackendOutcome:
         assert session is None
-        assert route.params == {"subreddit": "python", "post_id": "abc123"}
+        assert route.params == {"item_id": "123"}
         return BackendOutcome(
-            body="# Reddit Post\n\n- Permalink: https://www.reddit.com/r/python/comments/abc123/\n\nBody"
+            body="# HackerNews Post\n\n- Permalink: https://news.ycombinator.com/item?id=123\n\nBody"
         )
 
     response = await execute_fetch(
-        "https://old.reddit.com/r/python/comments/abc123/",
-        backend_overrides={"reddit": fake_reddit},
+        "https://news.ycombinator.com/item?id=123",
+        backend_overrides={"hackernews": fake_hackernews},
     )
 
     assert created_sessions == []
-    assert response.backend == "reddit"
-    assert response.url == "https://www.reddit.com/r/python/comments/abc123/"
-    assert response.title == "Reddit Post"
+    assert response.backend == "hackernews"
+    assert response.url == "https://news.ycombinator.com/item?id=123"
+    assert response.title == "HackerNews Post"
     assert response.fallbacks == []
     assert response.took_ms >= 0
 
@@ -671,7 +671,6 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
 
 def test_backend_import_specs_match_fixed_module_and_function_contract() -> None:
     expected: dict[BackendName, tuple[str, str]] = {
-        "reddit": ("monomi.fetch.reddit", "fetch_reddit"),
         "stackoverflow": ("monomi.fetch.stackoverflow", "fetch_stackoverflow"),
         "stackexchange": ("monomi.fetch.stackoverflow", "fetch_stackoverflow"),
         "youtube": ("monomi.fetch.youtube", "fetch_youtube"),
@@ -791,18 +790,18 @@ async def test_execute_fetch_propagates_deadline_exceeded_from_backend_without_f
 async def test_execute_fetch_default_deadline_keeps_current_deadline_none() -> None:
     observed_deadlines: list[float | None] = []
 
-    async def fake_reddit(_route: RouteMatch, _session: Any) -> BackendOutcome:
+    async def fake_hackernews(_route: RouteMatch, _session: Any) -> BackendOutcome:
         observed_deadlines.append(current_deadline.get())
         return BackendOutcome(
-            body="# Post\n\n- Permalink: https://www.reddit.com/r/python/comments/abc123/\n\nBody"
+            body="# Post\n\n- Permalink: https://news.ycombinator.com/item?id=123\n\nBody"
         )
 
     response = await execute_fetch(
-        "https://www.reddit.com/r/python/comments/abc123/",
-        backend_overrides={"reddit": fake_reddit},
+        "https://news.ycombinator.com/item?id=123",
+        backend_overrides={"hackernews": fake_hackernews},
     )
 
-    assert response.backend == "reddit"
+    assert response.backend == "hackernews"
     assert observed_deadlines == [None]
     assert current_deadline.get() is None
 

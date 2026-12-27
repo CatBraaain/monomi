@@ -103,7 +103,6 @@ def test_format_camoufox_markdown_ends_with_url_line_when_only_the_title_heading
 @pytest.mark.parametrize(
     ("backend", "display_name"),
     [
-        ("reddit", "Reddit"),
         ("stackoverflow", "StackOverflow"),
         ("stackexchange", "StackExchange"),
         ("youtube", "YouTube"),

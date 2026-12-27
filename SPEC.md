@@ -67,7 +67,7 @@ usage: monomi search "<query>" [--lang <code>] [--json]
 - engine: 検索エンジン。優先順は `google`（Google）、`startpage`（Startpage）、`duckduckgo`（DuckDuckGo）、`bing`（Bing）、`brave`（Brave）とする
 - parser: 検索ページの HTML から結果を取り出す処理
 - backend: `fetch` の取得方法の種別。経路の名前と表示名は「JSON の `backend` の値」に示す
-- 段: 1つの backend の中で順に試す取得方法の各段階（例: `reddit` の RSS・embed・oEmbed）。1つの backend が 1つの取得方法だけのとき、段は 1つである
+- 段: 1つの backend の中で順に試す取得方法の各段階（例: `stackoverflow` の API・質問フィード）。1つの backend が 1つの取得方法だけのとき、段は 1つである
 - 経路: `fetch` で、URL のパターンに対応して試行する backend の列。「経路の選択」で定める
 - Camoucat 経路: `camoufox` backend による取得。Camoucat でページを描き、HTML または trafilatura で抽出した本文を返す
 - 試行: `search` では 1つの engine について、`fetch` では 1つの backend について、結果を得るまでの一連の処理。Camoucat を使う試行は、新しいブラウザコンテキストでページを開き、解析と、Google の `search` では結果 URL の解決までを行う
@@ -123,7 +123,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | 検索結果または challenge / captcha の出現待ち | 各試行で 10秒（250ms 間隔で検査） |
 | `search` の Google の opaque なリンクの解決 | リンクごとに 15秒 |
 | `fetch` の `load` 待ちと `networkidle` 待ち | 各 5秒 |
-| `fetch` のサイト別 backend の各 HTTP 要求（Reddit の RSS・embed・oEmbed、Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
+| `fetch` のサイト別 backend の各 HTTP 要求（Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
 | Linux の `display show` による `x11vnc` の起動完了待ち | 10秒 |
 | `server stop` の、終了を要求してからのプロセスの終了待ち | 10秒 |
@@ -465,7 +465,6 @@ CLI の `--cookies <file>` にはファイルのパスを、MCP の `cookies` �
 
 | URL のパターン | 経路 |
 | --- | --- |
-| Reddit の投稿。host が `reddit.com` または `*.reddit.com` で、path が `/r/<sub>/comments/<postId>` | `reddit` |
 | Stack Overflow の質問。host が `stackoverflow.com` または `www.stackoverflow.com` で、path が `/questions/<questionId>` | `stackoverflow` → `camoufox` |
 | Stack Exchange の他の全サイトの質問。host が Stack Exchange API のサイト一覧にある本サイトまたは Meta サイトのホスト名で、path が `/questions/<questionId>` | `stackexchange` → `camoufox` |
 | YouTube の動画。host が `youtube.com`・`www.youtube.com`・`m.youtube.com`・`music.youtube.com` で path が `/watch` に `v=<videoId>` の parameter を伴うもの、または `/shorts/<videoId>`。あるいは host が `youtu.be` で path が `/<videoId>` | `youtube` |
@@ -490,11 +489,10 @@ X の機能ページの名前は、`home`、`explore`、`notifications`、`messa
 
 ### サイト別の取得方法
 
-Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` または `gitlab` の匿名 API の利用枠を使い切ったときは下記のヒントを付ける。`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`reddit`・`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。例えば Reddit で RSS が HTTP 403 で失敗し embed で成功したとき、`fallbacks` は `[{backend: "Reddit", error: "http 403"}]` になる。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` または `gitlab` の匿名 API の利用枠を使い切ったときは下記のヒントを付ける。`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
-| `reddit` | RSS（正規化した URL の末尾に `.rss` を付けた URL。コメントは最大 500件）→ embed（`embed.reddit.com` で正規化した URL と同じ path）→ oEmbed（`www.reddit.com/oembed`）の順で取得する。前の段が失敗したときだけ次の段を試す |
 | `stackoverflow`、`stackexchange` | Stack Exchange API で入力 URL のサイトの質問と回答、各投稿の投票スコア（`score`）、各回答がベストアンサー（`accepted`）かどうかを取得する。回答は投票順・1ページ 100件・最大 500件。API が `backoff` を返したときは指定された秒数だけ待つ。API が失敗したときは同じサイトの質問フィード（正規化した URL と同じ host の `/feeds/question/<questionId>`）で質問と回答を取得する |
 | `youtube` | `yt-dlp` でメタデータと字幕 URL を取得する。字幕は手動字幕を優先し、無ければ自動字幕にする。言語は `ja` → `en` の順で、利用可能なものを使う。字幕の VTT を plain text に変換する。字幕を取得できないときは失敗にせず、字幕なしで出力する |
 | `fxtwitter` | FxTwitter API v2（`api.fxtwitter.com/2/conversation/<tweetId>`）からログインなしで公開投稿の本文・統計・メディア・投票・引用ツイートとリプライを取得する |
@@ -523,7 +521,6 @@ Markdown の `- URL:`・`- Permalink:` と JSON の `url` には、経路ごと�
 
 | 経路 | 値 |
 | --- | --- |
-| `reddit` | `https://www.reddit.com/r/<sub>/comments/<postId>/`（slug があれば `<slug>/` を続ける） |
 | `stackoverflow`、`stackexchange` | `https://<host>/questions/<questionId>`（`www.stackoverflow.com` は `stackoverflow.com` とする） |
 | `youtube` | `https://www.youtube.com/watch?v=<videoId>` |
 | `fxtwitter` | `https://x.com/<user>/status/<tweetId>` |
@@ -552,9 +549,6 @@ Markdown の `- URL:`・`- Permalink:` と JSON の `url` には、経路ごと�
 
 サイト別の backend と `rss` は、`- URL:` または `- Permalink:` の行（どちらを出すかは以下のとおり）に「`url` の正規化」の値を置き、次の構造をとる。値を取得できたフィールドだけを出力し、取れなかったフィールドの行は出力しない。`<title>` が取れないときは `# <title>` の行と `### <番号>. <title>` の行を、`<author>` が取れないときは `- Author:` の行と `### <番号>. <author>` の行を出力しない。Stack Exchange（Stack Overflow を含む）の回答は、`accepted` または `score` があるときは `### <番号>. (<括弧内の項目>)` を出力する。
 
-- Reddit
-  - ヘッダー行は `# <title>`、`- Author:`、`- Permalink:`、`- Updated:`（feed の更新日時を取得できたとき）、`- Comments:`（常に出力。feed を取得できたときは `<n> fetched`、feed に表示コメント数があるときは `<n> fetched / <m> displayed`、取得できなかったときは `unavailable`。embed から表示コメント数が取れるときは `unavailable (Reddit displays <m>)`）
-  - `## Post` に投稿本文、`## Comments (<n> retrieved)`（feed を取得できたとき）にコメントを置く。コメントは `### <番号>. <author>` で、コメントのスコアと返信階層は RSS に無い旨の注記を入れる
 - Stack Exchange（Stack Overflow を含む）
   - ヘッダー行は `# <title>`、`- Author:`、`- Permalink:`。API で取得できたときは `- Score:`、`- Answers: <n> retrieved / <total> total`、`- Tags:` を加える
   - `## Question` に質問本文、`## Answers (<n> retrieved)` に回答を置く。回答は `### <番号>. <author>` で、accept 済みの回答は `accepted`、score のある回答は `score <n>` を括弧内にカンマ区切りで添える。フィードだけで取得したときは、score・accepted・投票順が取れない旨の注記を入れる
@@ -624,7 +618,6 @@ Camoucat 経路の出力は、1行目に `# <title>`、3行目に `- URL: <url>`
 
 | 経路の名前 | 表示名 |
 | --- | --- |
-| `reddit` | `Reddit` |
 | `stackoverflow` | `StackOverflow` |
 | `stackexchange` | `StackExchange` |
 | `youtube` | `YouTube` |

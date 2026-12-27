@@ -119,8 +119,6 @@ _ARXIV_OLD_ID_RE = re.compile(
 
 _CONTROL_CHAR_LIMIT = 0x20
 _DEL_CHAR_CODE = 0x7F
-_REDDIT_MIN_SEGMENTS = 4
-_REDDIT_SLUG_INDEX = 4
 _SE_MIN_SEGMENTS = 2
 _YOUTUBE_SHORTS_MIN_SEGMENTS = 2
 _TWEET_MIN_SEGMENTS = 3
@@ -163,7 +161,6 @@ def route_url(url: str) -> RouteMatch:
     segments = parsed.path.removeprefix("/").removesuffix("/").split("/")
 
     matchers = (
-        _match_reddit,
         _match_stackexchange,
         _match_youtube,
         _match_x_tweet,
@@ -187,43 +184,6 @@ def route_url(url: str) -> RouteMatch:
         normalized_url=validated_url,
         params={},
         input_url=validated_url,
-    )
-
-
-def _match_reddit(
-    input_url: str,
-    _parsed: SplitResult,
-    hostname: str,
-    segments: list[str],
-) -> RouteMatch | None:
-    is_reddit_host = hostname == "reddit.com" or hostname.endswith(".reddit.com")
-    if not is_reddit_host or len(segments) < _REDDIT_MIN_SEGMENTS:
-        return None
-    if segments[0].lower() != "r" or segments[2].lower() != "comments":
-        return None
-
-    subreddit = segments[1]
-    post_id = segments[3]
-    if not subreddit or not _is_ascii_alnum(post_id):
-        return None
-
-    slug = (
-        segments[_REDDIT_SLUG_INDEX]
-        if len(segments) > _REDDIT_SLUG_INDEX and segments[_REDDIT_SLUG_INDEX] not in ("", ".rss")
-        else None
-    )
-    params = {"subreddit": subreddit, "post_id": post_id}
-    if slug is not None:
-        params["slug"] = slug
-        normalized_url = f"https://www.reddit.com/r/{subreddit}/comments/{post_id}/{slug}/"
-    else:
-        normalized_url = f"https://www.reddit.com/r/{subreddit}/comments/{post_id}/"
-
-    return RouteMatch(
-        backends=("reddit",),
-        normalized_url=normalized_url,
-        params=params,
-        input_url=input_url,
     )
 
 
@@ -567,10 +527,6 @@ def _has_path_prefix(path: str, prefix: str) -> bool:
 def _first_query_param(query: str, name: str) -> str | None:
     values = parse_qs(query, keep_blank_values=True).get(name)
     return values[0] if values else None
-
-
-def _is_ascii_alnum(text: str) -> bool:
-    return bool(text) and text.isascii() and text.isalnum()
 
 
 def _is_ascii_digits(text: str) -> bool:

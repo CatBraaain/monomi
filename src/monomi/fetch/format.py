@@ -5,7 +5,6 @@ from typing import Any
 from monomi.fetch.types import BackendName, FetchResponse
 
 BACKEND_DISPLAY_NAMES: dict[BackendName, str] = {
-    "reddit": "Reddit",
     "stackoverflow": "StackOverflow",
     "stackexchange": "StackExchange",
     "youtube": "YouTube",

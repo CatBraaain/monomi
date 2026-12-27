@@ -3,7 +3,7 @@
 monomi is a CLI that searches the web and fetches page content with [Camoucat](https://github.com/daijro/camoucat), a browser that is hard to detect as a robot. No API keys are required. Developers and coding agents can run these commands from the terminal:
 
 - `search`: Combine results from Google, Startpage, DuckDuckGo, Bing, and Brave and output them as Markdown or JSON.
-- `fetch`: Return page content and metadata as JSON. For YouTube, X (Twitter), GitHub, Reddit, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
+- `fetch`: Return page content and metadata as JSON. For YouTube, X (Twitter), GitHub, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
 - `crawl`: Follow links from a starting URL and return links and pages as JSON.
 - `display`: Start or stop screen sharing for the shared browser (Linux only).
 - `server`: Manage the local Playwright server that runs the shared browser.
@@ -75,7 +75,6 @@ monomi fetch https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Overview
 monomi fetch "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 monomi fetch https://x.com/X/status/1234567890
 monomi fetch https://github.com/daijro/camoufox/issues/666
-monomi fetch https://www.reddit.com/r/python/comments/<postId>/
 monomi fetch https://stackoverflow.com/questions/<questionId>
 monomi fetch "https://news.ycombinator.com/item?id=<itemId>"
 monomi fetch https://en.wikipedia.org/wiki/Camouflage

@@ -6,7 +6,7 @@
 
 検索エンジンと Web サイトはロボット検出を行う。公式 API を使わずに検索結果やページ本文を取得しようとすると、captcha ページや空の結果で阻まれることがある。
 
-YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ページを描いても求める情報（字幕、ツイートの本文、コメント、回答など）が取り出せないか、取り出しにくい。一方、サイト別の API では、利用者がログインしたブラウザで読める内容を取得できないことがある。
+YouTube や X（Twitter）、GitHub などのサイトでは、ページを描いても求める情報（字幕、ツイートの本文、コメント、回答など）が取り出せないか、取り出しにくい。一方、サイト別の API では、利用者がログインしたブラウザで読める内容を取得できないことがある。
 
 最初に受け取った HTML だけを調べると、シングルページアプリケーション（SPA）などで JavaScript が後から追加するリンクを見落とす。見つけたリンクをすべてたどると、URL を知るだけで十分な外部サイトまで訪問してしまう。一方、巡回中に URL だけを残すと、本文を読むために同じページを再訪問する必要がある。
 
@@ -33,7 +33,7 @@ YouTube や X（Twitter）、GitHub、Reddit などのサイトでは、ペー�
 ## 期待する成果
 
 - 利用者が `monomi search "<query>"` で、全検索エンジンの結果を URL ごとにまとめた一覧を Markdown または JSON で得られる。検索言語を指定でき、一部の検索エンジンが失敗しても、他の検索エンジンの結果を利用できる
-- 利用者が `monomi fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・GitLab.com・DEV Community・Reddit・Stack Overflow を含む Stack Exchange 全サイト・Hacker News・Wikipedia・arXiv・フィード）を、取得先の URL、取得に使ったバックエンド、所要時間と一緒に受け取れる。Markdown から抽出できたタイトルや、成功前に失敗した試行の情報も確認できる
+- 利用者が `monomi fetch <url>` で、一般のページ本文と、サイト別の情報（YouTube・X・GitHub・GitLab.com・DEV Community・Stack Overflow を含む Stack Exchange 全サイト・Hacker News・Wikipedia・arXiv・フィード）を、取得先の URL、取得に使ったバックエンド、所要時間と一緒に受け取れる。Markdown から抽出できたタイトルや、成功前に失敗した試行の情報も確認できる
 - GitLab.com では、公開プロジェクトに加え、認証したアカウントが閲覧できる非公開プロジェクトの情報も取得できる。匿名の API 利用枠を使い切ったときだけ、認証方法の案内を受けられる
 - Hacker News と Wikipedia では、API で取得できないときもブラウザでページ本文の取得を試みる
 - 利用者が `monomi fetch` でサイト別の取得を通さず、ブラウザで直接ページ本文を取得できる。自分のログイン状態で本文を読みたいときは、保存済みの Cookie ファイルを指定できる

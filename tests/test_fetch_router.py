@@ -79,43 +79,6 @@ def test_x_function_pages_contains_all_sixteen_spec_names() -> None:
 
 
 @pytest.mark.parametrize(
-    ("input_url", "expected_normalized_url", "expected_params"),
-    [
-        (
-            "https://www.reddit.com/r/python/comments/1abc23/",
-            "https://www.reddit.com/r/python/comments/1abc23/",
-            {"subreddit": "python", "post_id": "1abc23"},
-        ),
-        (
-            "http://old.reddit.com/r/Python/comments/1abc23/my_post_slug?sort=top",
-            "https://www.reddit.com/r/Python/comments/1abc23/my_post_slug/",
-            {"subreddit": "Python", "post_id": "1abc23", "slug": "my_post_slug"},
-        ),
-        (
-            "https://reddit.com/r/rust/comments/abc999/title_slug/comment123/extra",
-            "https://www.reddit.com/r/rust/comments/abc999/title_slug/",
-            {"subreddit": "rust", "post_id": "abc999", "slug": "title_slug"},
-        ),
-        (
-            "https://www.reddit.com/r/python/comments/1abc23/.rss",
-            "https://www.reddit.com/r/python/comments/1abc23/",
-            {"subreddit": "python", "post_id": "1abc23"},
-        ),
-    ],
-)
-def test_route_url_matches_reddit_posts_and_normalizes_permalink(
-    input_url: str,
-    expected_normalized_url: str,
-    expected_params: dict[str, str],
-) -> None:
-    route = route_url(input_url)
-    assert route.backends == ("reddit",)
-    assert route.normalized_url == expected_normalized_url
-    assert route.params == expected_params
-    assert route.input_url == input_url
-
-
-@pytest.mark.parametrize(
     ("input_url", "expected_question_id"),
     [
         ("https://stackoverflow.com/questions/123456", "123456"),
@@ -415,6 +378,9 @@ def test_route_url_matches_arxiv_new_and_old_ids(
     "generic_url",
     [
         "https://example.com/blog/post",
+        "https://www.reddit.com/r/python/comments/1abc23/",
+        "https://old.reddit.com/r/Python/comments/1abc23/my_post_slug?sort=top",
+        "https://reddit.com/r/python/comments/1abc23/.rss",
         "https://reddit.com/r//comments/abc",
         "https://reddit.com/r/python//comments/abc",
         "https://stackoverflow.com/questions//123",

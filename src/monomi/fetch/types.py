@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import Literal
 
 BackendName = Literal[
-    "reddit",
     "stackoverflow",
     "stackexchange",
     "youtube",

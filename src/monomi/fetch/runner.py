@@ -32,7 +32,6 @@ BackendHandler = Callable[[RouteMatch, "BrowserClient | None"], Awaitable[Backen
 
 _MS_PER_SEC = 1000.0
 _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
-    "reddit": ("monomi.fetch.reddit", "fetch_reddit"),
     "stackoverflow": ("monomi.fetch.stackoverflow", "fetch_stackoverflow"),
     "stackexchange": ("monomi.fetch.stackoverflow", "fetch_stackoverflow"),
     "youtube": ("monomi.fetch.youtube", "fetch_youtube"),
