@@ -23,13 +23,16 @@ class Robots:
         self._interval_sec = interval_sec
         self._pending_starts: dict[str, asyncio.Event] = {}
 
-    async def allows(self, url: str) -> bool:
+    async def load_rules(self, url: str) -> None:
         origin = _origin(url)
         if origin not in self._rules:
             async with self._rules_lock:
                 if origin not in self._rules:
                     self._rules[origin] = await _fetch_rules(origin)
-        rules = self._rules[origin]
+
+    async def allows(self, url: str) -> bool:
+        await self.load_rules(url)
+        rules = self._rules[_origin(url)]
         if rules is None:
             return False
         parsed = urlsplit(url)
@@ -49,20 +52,25 @@ class Robots:
             if previous is not None:
                 await previous.wait()
             next_start = self._next_start.get(origin)
-            if next_start is not None:
+            while next_start is not None:
                 remaining = next_start - now_monotonic()
-                if remaining > 0:
-                    await asyncio.sleep(remaining)
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(remaining)
+                if self._next_start[origin] == next_start:
+                    break
+                next_start = self._next_start[origin]
         except BaseException:
             started.set()
             raise
         return started
 
-    def record_page_start(self, url: str) -> None:
+    def record_page_start(self, url: str, *, elapsed_sec: float = 0) -> None:
         origin = _origin(url)
         delay_sec = self._delay_sec(origin)
         if delay_sec:
-            self._next_start[origin] = now_monotonic() + delay_sec
+            next_start = now_monotonic() - elapsed_sec + delay_sec
+            self._next_start[origin] = max(self._next_start.get(origin, next_start), next_start)
 
     def _delay_sec(self, origin: str) -> float:
         rules = self._rules.get(origin)

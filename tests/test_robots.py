@@ -87,6 +87,26 @@ async def test_interval_spaces_page_requests_without_crawl_delay(
     sleep.assert_awaited_once_with(0.5)
 
 
+async def test_wait_includes_connection_setup_but_not_response_latency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    robots = Robots(interval_sec=1)
+    now = 100.0
+    monkeypatch.setattr("monomi.robots.now_monotonic", lambda: now)
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+        if now == 101:
+            # The request started 0.25 seconds after dispatch, then took 0.75 seconds.
+            robots.record_page_start(ORIGIN + "/first", elapsed_sec=0.75)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    robots.record_page_start(ORIGIN + "/first")
+    await robots.reserve_page_start(ORIGIN + "/second")
+    assert now == 101.25
+
+
 async def test_page_waits_for_the_previous_page_request_of_the_origin_to_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

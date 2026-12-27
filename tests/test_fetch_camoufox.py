@@ -13,6 +13,7 @@ from playwright.async_api import StorageStateCookie
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from monomi import signals as signals_module
+from monomi.browser import render
 from monomi.browser.session import BrowserDisconnectedError, BrowserLaunchError
 from monomi.fetch import camoufox_backend
 from monomi.fetch.camoufox_backend import (
@@ -42,6 +43,11 @@ ARTICLE_WITH_MATCHING_H1_HTML = (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_scroll_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(render, "SCROLL_NETWORKIDLE_WAIT_SEC", 0)
+
+
 @dataclass(frozen=True)
 class FakeResponse:
     status: int
@@ -68,6 +74,9 @@ class FakePage:
         self.goto_calls: list[dict[str, Any]] = []
         self.wait_calls: list[dict[str, Any]] = []
         self.content_calls = 0
+
+    def on(self, event: str, handler: Any) -> None:
+        pass
 
     @property
     def url(self) -> str:
@@ -102,6 +111,11 @@ class FakePage:
             result = self._wait_for_load_state_impl(self, state, timeout)
             if hasattr(result, "__await__"):
                 await result
+
+    async def evaluate(self, expression: str) -> Any:
+        if expression.startswith("() => ["):
+            return [1000, True]
+        return 1000
 
     async def content(self) -> str:
         self.content_calls += 1
@@ -268,6 +282,51 @@ async def test_fetch_via_camoufox_html_returns_rendered_snapshot_without_extract
     assert [call["state"] for call in page.wait_calls] == ["load", "networkidle"]
     assert context.close_calls == 1
     extractor.assert_not_called()
+
+
+async def test_fetch_reads_again_if_the_url_changes_during_final_content() -> None:
+    class NavigatingPage(FakePage):
+        scrolled = False
+
+        async def evaluate(self, expression: str) -> Any:
+            if "scrollBy" in expression:
+                self.scrolled = True
+            return await super().evaluate(expression)
+
+        async def content(self) -> str:
+            if self.scrolled and self.url.endswith("/start"):
+                self.set_url("https://example.com/final")
+                return EMPTY_HTML
+            return ARTICLE_HTML
+
+    session = FakeSession(FakeContext(NavigatingPage()))
+    outcome = await fetch_via_camoufox(session, "https://example.com/start", html=True)
+
+    assert outcome.url == "https://example.com/final"
+    assert outcome.body == ARTICLE_HTML
+    assert session.new_context_calls == 1
+
+
+async def test_fetch_limits_scrolls_and_checks_the_final_document_for_challenges() -> None:
+    class GrowingPage(FakePage):
+        scrolls = 0
+
+        async def evaluate(self, expression: str) -> Any:
+            if "scrollBy" in expression:
+                self.scrolls += 1
+                self.set_html(CHALLENGE_HTML)
+            if expression.startswith("() => ["):
+                return [1000 + self.scrolls, False]
+            return 1000
+
+    page = GrowingPage()
+    session = FakeSession(FakeContext(page), FakeContext(FakePage(html=ARTICLE_HTML)))
+
+    outcome = await fetch_via_camoufox(session, "https://example.com/start", html=True)
+
+    assert page.scrolls == 20
+    assert outcome.stage_failures == ("captcha",)
+    assert outcome.body == ARTICLE_HTML
 
 
 async def test_fetch_via_camoufox_html_accepts_empty_document() -> None:

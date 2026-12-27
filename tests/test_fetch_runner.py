@@ -601,6 +601,9 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
     class SimplePage:
         url = "https://example.com/redirected-guide"
 
+        def on(self, event: str, handler: Any) -> None:
+            pass
+
         async def goto(self, _url: str, **_kwargs: Any) -> SimpleResponse:
             nonlocal now
             if retry and now == 0:
@@ -611,6 +614,9 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
 
         async def wait_for_load_state(self, _state: str, **_kwargs: Any) -> None:
             return None
+
+        async def evaluate(self, expression: str) -> Any:
+            return [1000, True] if expression.startswith("() => [") else 1000
 
         async def content(self) -> str:
             return ARTICLE_HTML

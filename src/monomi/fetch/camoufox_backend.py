@@ -10,6 +10,7 @@ from playwright.async_api import BrowserContext, StorageStateCookie
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from monomi.browser.camoufox import PAGE_OPEN_TIMEOUT_SEC
+from monomi.browser.render import retry_on_navigation, scroll_page, watch_documents
 from monomi.browser.session import (
     PAGE_OPERATION_ERRORS,
     BrowserClient,
@@ -167,6 +168,7 @@ async def _run_camoufox_attempt(
                 if cookies:
                     await _apply_cookies(context, cookies)
                 page = await context.new_page()
+                documents = watch_documents(page)
                 response = await page.goto(
                     url,
                     wait_until="domcontentloaded",
@@ -183,7 +185,15 @@ async def _run_camoufox_attempt(
         if status_code is not None and _HTTP_ERROR_MIN <= status_code <= _HTTP_ERROR_MAX:
             return _CamoufoxFailure(kind="failure", reason=f"http {status_code}", retryable=False)
 
-        return await _wait_and_extract(page, challenge_checker, extractor, html)
+        settled = await _wait_for_settled_snapshot(page, challenge_checker)
+        for _, document in documents:
+            if _HTTP_ERROR_MIN <= document.status <= _HTTP_ERROR_MAX:
+                return _CamoufoxFailure(
+                    kind="failure", reason=f"http {document.status}", retryable=False
+                )
+        if isinstance(settled, _CamoufoxFailure):
+            return settled
+        return _extract_snapshot(*settled, extractor, html)
     finally:
         if context is not None:
             await close_context_safely(context)
@@ -206,17 +216,12 @@ async def _apply_cookies(context: BrowserContext, cookies: list[StorageStateCook
         raise BackendFailedError("error: could not apply cookies") from None
 
 
-async def _wait_and_extract(
-    page: Any,
-    challenge_checker: Callable[[str], bool],
+def _extract_snapshot(
+    final_url: str,
+    final_html: str,
     extractor: Callable[[str, str], tuple[str | None, str | None]],
     html: bool,
 ) -> _AttemptOutcome:
-    settled = await _wait_for_settled_snapshot(page, challenge_checker)
-    if isinstance(settled, _CamoufoxFailure):
-        return settled
-
-    final_url, final_html = settled
     if html:
         return _CamoufoxSuccess(kind="success", url=final_url, body=final_html)
 
@@ -253,7 +258,23 @@ async def _wait_for_settled_snapshot(
         if not saw_interstitial:
             if idle.snapshot is None:
                 return _open_failure(idle.last_read_error or TimeoutError())
-            return idle.snapshot
+            deadline = current_deadline.get()
+            try:
+                await scroll_page(page, deadline)
+                check_deadline(deadline)
+                snapshot = await retry_on_navigation(_read_snapshot, page)
+                if snapshot is None:
+                    check_deadline(deadline)
+                    snapshot = await retry_on_navigation(_read_snapshot, page)
+                if snapshot is None:
+                    return _open_failure(RuntimeError("URL changed while reading the page"))
+                url, html = snapshot
+            except PAGE_OPERATION_ERRORS as exc:
+                return _open_failure(exc)
+            if not is_akamai_challenge(html):
+                if challenge_checker(html):
+                    return _CamoufoxFailure(kind="failure", reason="captcha", retryable=True)
+                return url, html
 
         if interstitial_deadline is None:
             interstitial_deadline = time.monotonic() + INTERSTITIAL_WAIT_SEC
@@ -363,8 +384,8 @@ async def _wait_for_stage(
     return result
 
 
-async def _read_snapshot(page: Any, deadline: float) -> tuple[str, str] | None:
-    if time.monotonic() >= deadline:
+async def _read_snapshot(page: Any, deadline: float | None = None) -> tuple[str, str] | None:
+    if deadline is not None and time.monotonic() >= deadline:
         return None
     url = page.url
     html = await page.content()

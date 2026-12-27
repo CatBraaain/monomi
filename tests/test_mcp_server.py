@@ -389,6 +389,9 @@ class _FakeResponse:
 
 
 class _FakeFetchPage:
+    def on(self, event: str, handler: Any) -> None:
+        pass
+
     def __init__(self, *, html: str, on_goto: Callable[[], None] | None = None) -> None:
         self.html = html
         self.on_goto = on_goto
@@ -404,6 +407,9 @@ class _FakeFetchPage:
 
     async def wait_for_load_state(self, state: str, timeout: int | None = None) -> None:
         await asyncio.sleep(60)
+
+    async def evaluate(self, expression: str) -> Any:
+        return [1000, True] if expression.startswith("() => [") else 1000
 
     async def content(self) -> str:
         return self.html
@@ -447,6 +453,9 @@ class _FakeBrowser:
 
 
 class _FakeCrawlPage:
+    def on(self, event: str, handler: Any) -> None:
+        pass
+
     def __init__(
         self,
         *,
@@ -497,7 +506,7 @@ class _FakeCrawlPage:
             return None
         if "querySelectorAll('a[href]')" in expression:
             urls = self.links + self.late_links if self.scrolled else self.links
-            return ((url, "label") for url in urls)
+            return self.url, self.html, ((url, "label") for url in urls)
         if expression.startswith("() => [document.documentElement.scrollHeight"):
             return [2000, True]
         return 2000
@@ -541,6 +550,7 @@ class _FakeCrawlBrowser:
         self.new_context_calls = 0
 
     async def new_context(self, **kwargs: Any) -> _FakeCrawlContext:
+        assert kwargs["service_workers"] == "block"
         self.new_context_calls += 1
         return self.context
 
@@ -574,7 +584,7 @@ class _FakeCrawlSession(SharedBrowserSession):
 
 @pytest.fixture
 def no_scroll_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(crawl_module, "SCROLL_STEP_WAIT_SEC", 0)
+    monkeypatch.setattr("monomi.browser.render.SCROLL_STEP_WAIT_SEC", 0)
 
 
 @pytest.fixture
@@ -1147,7 +1157,9 @@ def _fetch_session() -> AsyncMock:
     session = AsyncMock()
     session.close.return_value = []
     page = session.new_context.return_value.new_page.return_value
+    page.on = Mock()
     page.url = ARTICLE_URL
+    page.evaluate.side_effect = lambda js: [1000, True] if js.startswith("() => [") else 1000
     page.goto.return_value = Mock(status=200)
     page.content.return_value = (Path(__file__).parent / "fixtures/flow/article.html").read_text()
     return session

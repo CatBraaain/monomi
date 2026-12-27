@@ -168,7 +168,9 @@ def test_direct_fetch_uses_input_url_and_applies_cookies_before_open_on_every_at
     for context in (first, second):
         context.add_cookies.side_effect = check_debug_env
         page = context.new_page.return_value
+        page.on = Mock()
         page.url = "https://elsewhere.org/redirected"
+        page.evaluate.side_effect = lambda js: [1000, True] if js.startswith("() => [") else 1000
         page.goto.return_value = Mock(status=200)
         page.content.return_value = (
             Path(__file__).parent / "fixtures/flow/article.html"
@@ -231,6 +233,7 @@ def test_browser_error_does_not_expose_cookie_or_fall_back_to_adapters(
     path = tmp_path / "state"
     path.write_text("example.com\tTRUE\t/\tTRUE\t0\tsession\tprivate-token\n", encoding="utf-8")
     context = browser.new_context.return_value
+    context.new_page.return_value.on = Mock()
     operation = context.add_cookies if during_setup else context.new_page.return_value.goto
     operation.side_effect = PlaywrightError("bad cookie\nprivate-token")
 

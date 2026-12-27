@@ -203,6 +203,9 @@ def test_disconnect_rechecks_the_server_in_the_same_slot(
         args = ["fetch", ARTICLE_URL]
         page.goto.side_effect = PlaywrightError("Browser disconnected")
         second = server.context(ARTICLE_HTML)
+        second.new_page.return_value.evaluate.side_effect = lambda js: (
+            [1000, True] if js.startswith("() => [") else 1000
+        )
     server.connect.side_effect = [server.browser(*initial_contexts), server.browser(second)]
     assert cli.main(args) == 0
     stdout, stderr = capsys.readouterr()

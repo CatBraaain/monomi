@@ -16,11 +16,13 @@ from urllib.parse import urlsplit
 import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext, Page, Route, async_playwright
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from monomi import cli
 from monomi.args import CrawlCommand
 from monomi.browser.camoufox import resolve_executable_path
+from monomi.browser.render import wait_for_scroll
 from monomi.browser.session import SharedBrowserSession
 from monomi.crawl import (
     Candidate,
@@ -32,6 +34,8 @@ from monomi.crawl import (
     execute_crawl,
     validate_options,
 )
+from monomi.fetch.camoufox_backend import fetch_via_camoufox
+from monomi.fetch.types import BackendFailedError
 
 
 class Site:
@@ -100,6 +104,9 @@ class LocalSession:
 
     async def ensure_started(self) -> None:
         pass
+
+    async def new_context(self) -> BrowserContext:
+        return await self.browser.new_context()
 
     async def close(self) -> list[str]:
         return []
@@ -334,7 +341,7 @@ async def test_external_script_resource_can_render_a_link(browser: Any, site: Si
     assert any(path == "/app.js" for _, path in site.requests)
 
 
-async def test_frame_resource_renders_parent_link_and_cannot_auto_navigate(
+async def test_frame_resource_renders_parent_link_and_can_auto_navigate(
     browser: Any, site: Site
 ) -> None:
     site.html(
@@ -343,12 +350,13 @@ async def test_frame_resource_renders_parent_link_and_cannot_auto_navigate(
     )
     site.html(
         "/frame",
-        f"<script>parent.postMessage('ready','*');location.href='{site.external}/forbidden'</script>",
+        f"<script>location.href='{site.external}/next-frame'</script>",
     )
+    site.html("/next-frame", "<script>parent.postMessage('ready','*')</script>")
     urls = await crawl(browser, site.internal, limit="1")
     assert urls == [site.internal + "/ready"]
-    assert any(path == "/frame" for _, path in site.requests)
-    assert all(path != "/forbidden" for _, path in site.requests)
+    assert "/frame" in requested_paths(site)
+    assert "/next-frame" in requested_paths(site)
 
 
 async def test_external_redirect_target_is_not_read_or_a_dom_link(
@@ -382,13 +390,11 @@ async def test_route_continues_allowed_main_frame_navigation_with_the_browser() 
     visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
     crawler.visits[page] = visit
     visit.request_started = asyncio.Event()
-    visit.allow_navigation = True
 
     await crawler.route(cast(Route, route))
 
     route.continue_.assert_awaited_once()
     route.abort.assert_not_awaited()
-    assert visit.allow_navigation is False
     assert visit.request_started.is_set()
 
 
@@ -433,6 +439,54 @@ async def test_redirect_preserves_fragment_when_location_has_none(browser: Any, 
         }
     ]
     assert [path for _, path in site.requests if path != "/favicon.ico"] == ["/", "/final"]
+
+
+@pytest.mark.parametrize(
+    ("first_location", "excluded"),
+    [
+        ("/middle#", "/landing"),
+        ("/middle#", "/middle#"),
+        ("/middle##", "/landing#"),
+        ("/middle##", "/middle##"),
+        ("/landing#", "/landing#"),
+    ],
+)
+async def test_redirect_filter_distinguishes_explicit_and_inherited_empty_fragments(
+    browser: Any, site: Site, first_location: str, excluded: str
+) -> None:
+    site.redirect("/", first_location)
+    site.redirect("/middle", "/landing")
+    site.html("/landing", "<a href='/leak'>leak</a>")
+
+    with pytest.raises(CrawlError, match=f"redirect excluded by URL filter: .*{excluded}$"):
+        await crawl(browser, site.internal, exclude_url_regex=f"{excluded}$")
+
+    assert requested_paths(site) == (
+        ["/", "/middle", "/landing"] if first_location.startswith("/middle") else ["/", "/landing"]
+    )
+
+
+async def test_intermediate_redirects_inherit_fragments_like_the_browser(
+    browser: Any, site: Site
+) -> None:
+    site.redirect("/middle", "/inherited")
+    site.redirect("/inherited", "/next")
+    site.redirect("/next", "/landing#replacement")
+    site.html("/landing", "Landing")
+
+    for fragment, expected in [
+        ("###", "/next#"),
+        ("###section", "/next#section"),
+        ("#part##section", "/next#part##section"),
+        ("#%23section", "/next#%23section"),
+        ("#text with space", "/next#text%20with%20space"),
+        ("#a\tb", "/next#a%09b"),
+        ("#\xe9", "/next#%E9"),
+    ]:
+        site.redirect("/", "/middle" + fragment)
+        pattern = re.escape(expected) + "$"
+        with pytest.raises(CrawlError, match="redirect excluded by URL filter: .*" + pattern):
+            await crawl(browser, site.internal, exclude_url_regex=pattern)
 
 
 @pytest.mark.parametrize(
@@ -498,12 +552,22 @@ async def test_scroll_wait_uses_last_height_change(
     page = MagicMock()
     page.evaluate = AsyncMock(side_effect=height)
     page.wait_for_load_state = wait_for_load_state
-    options = validate_options(CrawlCommand(url="https://example.com"))
-    crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
-    visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
-
-    await visit.wait_for_scroll(2000)
+    await wait_for_scroll(page, 2000, None)
     assert expected_sec <= now <= min(expected_sec + 0.051, 5)
+
+
+async def test_scroll_wait_survives_a_document_change_during_height_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("monomi.browser.render.SCROLL_STEP_WAIT_SEC", 0)
+    page = MagicMock(spec=Page)
+    page.evaluate.side_effect = [
+        PlaywrightError("Execution context was destroyed, most likely because of a navigation"),
+        2000,
+    ]
+    await wait_for_scroll(page, 2000, None)
+    assert page.evaluate.await_count == 2
+    page.goto.assert_not_called()
 
 
 async def test_scroll_collects_new_links_and_limit_stops_new_visits(
@@ -552,43 +616,319 @@ async def test_scroll_waits_for_slow_lazy_load_at_page_bottom(browser: Any, site
     assert [path for _, path in site.requests].count("/") == 1
 
 
-@pytest.mark.parametrize("transition", ["location.href={target}", "window.open({target})"])
-async def test_script_document_navigation_is_blocked(
-    browser: Any, site: Site, transition: str
+@pytest.mark.parametrize("html", [True, False])
+async def test_browser_fetch_scrolls_the_new_document(browser: Any, site: Site, html: bool) -> None:
+    site.html("/", "<script>location.href='/article'</script>")
+    site.html(
+        "/article",
+        """<div style="height: 200vh"></div>
+        <script>
+        addEventListener('scroll', () => {
+            history.replaceState({}, '', '/rendered');
+            const paragraph = document.createElement('p');
+            paragraph.textContent = 'The article was loaded ' + 'after scrolling the page.';
+            document.body.append(paragraph);
+        }, {once: true});
+        </script>""",
+    )
+
+    outcome = await fetch_via_camoufox(LocalSession(browser), site.internal, html=html)
+
+    assert outcome.url == site.internal + "/rendered"
+    assert "The article was loaded after scrolling the page." in outcome.body
+    assert requested_paths(site) == ["/", "/article"]
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+async def test_automatic_navigation_to_an_http_error_fails_without_retry(
+    browser: Any, site: Site, command: str
 ) -> None:
-    target = site.external + "/forbidden"
-    script = transition.format(target=json.dumps(target))
-    site.html("/", f"<a href='/link'>link</a><script>{script}</script>")
-    urls = await crawl(browser, site.internal, limit="1")
-    assert site.internal + "/link" in urls
-    assert target not in urls
-    assert all(path != "/forbidden" for _, path in site.requests)
+    site.html("/", "<script>location.replace('/missing')</script>")
+    site.pages["/missing"] = (404, {"Content-Type": "text/html"}, "<a href='/leak'>leak</a>")
+
+    if command == "fetch":
+        with pytest.raises(BackendFailedError, match="http 404"):
+            await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+    else:
+        with pytest.raises(CrawlError, match="http 404"):
+            await crawl(browser, site.internal)
+    assert requested_paths(site) == ["/", "/missing"]
 
 
-async def test_about_blank_navigation_is_blocked_without_losing_original_links(
+async def test_automatic_navigation_checks_intermediate_http_redirects(
     browser: Any, site: Site
 ) -> None:
-    site.html("/", "<a href='/link'>link</a><script>location.href='about:blank'</script>")
-    urls = await crawl(browser, site.internal, limit="1")
-    assert urls == [site.internal + "/link"]
+    site.html("/", "<script>location.href='/alias'</script>")
+    site.redirect("/alias", "/excluded")
+    site.redirect("/excluded", "/landing")
+    site.html("/landing", "<a href='/leak'>leak</a>")
+
+    with pytest.raises(CrawlError, match="redirect excluded by URL filter"):
+        await crawl(browser, site.internal, exclude_url_regex="/excluded")
+    assert requested_paths(site) == ["/", "/alias", "/excluded", "/landing"]
 
 
-async def test_window_open_does_not_create_blank_popup(browser: Any, site: Site) -> None:
+@pytest.mark.parametrize("excluded_fragment", ["A", "B"])
+async def test_automatic_redirect_inherits_the_fragment_until_location_replaces_it(
+    browser: Any, site: Site, excluded_fragment: str
+) -> None:
+    site.html("/", "<script>location.href='/alias#A'</script>")
+    site.redirect("/alias", "/middle")
+    site.redirect("/middle", "/landing#B")
+    site.html("/landing", "<a href='/alias#A'>alias</a>")
+    excluded = f"/middle#{excluded_fragment}$"
+
+    if excluded_fragment == "A":
+        with pytest.raises(CrawlError, match="redirect excluded by URL filter: .*/middle#A"):
+            await crawl(browser, site.internal, exclude_url_regex=excluded)
+    else:
+        result = await crawl_result(
+            browser, site.internal, exclude_url_regex=excluded, format="html"
+        )
+        assert [page["url"] for page in result.pages] == [site.internal + "/landing#B"]
+        assert result.link_records() == [
+            {
+                "url": site.internal + "/alias#A",
+                "text": "alias",
+                "found_on": site.internal + "/landing#B",
+            }
+        ]
+    assert requested_paths(site) == ["/", "/alias", "/middle", "/landing"]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_redirect_filter_uses_the_browser_encoded_location_fragment(
+    browser: Any, site: Site, automatic: bool
+) -> None:
+    site.html("/", "<script>location.href='/alias'</script>")
+    site.redirect("/alias", "/middle#text with space")
+    site.redirect("/middle", "/landing#final")
+    site.html("/landing", "<a href='/leak'>leak</a>")
+    start = site.internal if automatic else site.internal + "/alias"
+
+    with pytest.raises(
+        CrawlError, match="redirect excluded by URL filter: .*/middle#text%20with%20space"
+    ):
+        await crawl(browser, start, exclude_url_regex="/middle#text%20with%20space$")
+    assert requested_paths(site)[-3:] == ["/alias", "/middle", "/landing"]
+
+
+async def test_automatic_redirect_marks_its_source_and_landing_page_visited(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", "<script>location.href='/alias'</script>")
+    site.redirect("/alias", "/landing")
+    site.html("/landing", "<a href='/alias'>alias</a><a href='/landing'>landing</a>")
+
+    urls = await crawl(browser, site.internal)
+
+    assert urls == [site.internal + "/alias", site.internal + "/landing"]
+    assert requested_paths(site) == ["/", "/alias", "/landing"]
+
+
+@pytest.mark.parametrize("respect_robots", [False, True])
+async def test_automatic_navigation_observes_page_request_spacing(
+    browser: Any, site: Site, respect_robots: bool
+) -> None:
+    site.html("/robots.txt", "User-agent: monomi\nCrawl-delay: 0.4")
+    site.html("/", "<script>location.href='/article'</script>")
+    site.html("/article", "<a href='/child'>child</a>")
+
+    urls = await crawl(
+        browser,
+        site.internal,
+        respect_robots=respect_robots,
+        interval="0.1" if respect_robots else "0.4",
+        limit="1",
+    )
+
+    assert site.started["/article"] - site.started["/"] >= 0.4
+    assert urls == [site.internal + "/child"]
+
+
+@pytest.mark.parametrize("format", ["links", "html"])
+async def test_scroll_does_not_publish_links_from_a_challenge(
+    browser: Any, site: Site, capsys: Any, format: str
+) -> None:
+    site.html("/", "<a href='/article'>article</a>")
+    site.html(
+        "/article",
+        """<div style="height: 200vh"></div>
+        <script>onscroll = () => location.href = '/challenge'</script>""",
+    )
+    site.html("/challenge", "<title>Just a moment...</title><a href='/leak'>leak</a>")
+
+    result = await crawl_result(browser, site.internal, format=format)
+
+    assert "captcha" in capsys.readouterr().err
+    assert requested_paths(site) == ["/", "/article", "/challenge"]
+    assert [link["url"] for link in result.link_records()] == [site.internal + "/article"]
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+async def test_popup_loads_but_only_the_original_tab_is_read(
+    browser: Any, site: Site, command: str
+) -> None:
+    site.html("/", """<button onclick="window.open('/popup')">Open</button>""")
+    site.html(
+        "/popup",
+        """<a href="/popup-link">Popup link</a>
+        <script>window.opener.document.querySelector('button').textContent = 'Loaded'</script>""",
+    )
+
+    async def click(page: Page) -> None:
+        await page.click("button")
+
+    class ClickBrowser:
+        async def new_context(self, **kwargs: Any) -> BrowserContext:
+            context = await browser.new_context(**kwargs)
+            context.once("page", lambda page: page.once("domcontentloaded", click))
+            return context
+
+    if command == "fetch":
+        outcome = await fetch_via_camoufox(LocalSession(ClickBrowser()), site.internal, html=True)
+        assert outcome.url == site.internal + "/"
+        body = outcome.body
+    else:
+        result = await crawl_result(ClickBrowser(), site.internal, format="html")
+        assert result.link_records() == []
+        (page,) = result.pages
+        assert page["url"] == site.internal + "/"
+        body = page["body"]
+
+    assert ">Loaded</button>" in body
+    assert "/popup-link" not in body
+    assert requested_paths(site) == ["/", "/popup"]
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+@pytest.mark.parametrize("from_iframe", [False, True])
+async def test_window_open_can_navigate_the_current_named_tab(
+    browser: Any, site: Site, command: str, from_iframe: bool
+) -> None:
+    script = "<script>window.open('/article', 'report')</script>"
+    source = "<iframe src='/frame'></iframe>" if from_iframe else script
+    site.html("/", "<script>window.name='report'</script>" + source)
+    site.html("/frame", script)
+    site.html("/article", "<p>Article</p>")
+
+    if command == "fetch":
+        outcome = await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+        assert outcome.url == site.internal + "/article"
+    else:
+        result = await crawl_result(browser, site.internal, format="html")
+        assert [page["url"] for page in result.pages] == [site.internal + "/article"]
+    assert requested_paths(site) == (
+        ["/", "/frame", "/article"] if from_iframe else ["/", "/article"]
+    )
+
+
+async def test_window_open_can_navigate_an_existing_child_frame(browser: Any, site: Site) -> None:
     site.html(
         "/",
-        "<script>if (window.open('about:blank')) document.write('<a href=\"/opened\">opened</a>')</script><a href='/link'>link</a>",
+        """<iframe name="report"></iframe>
+        <script>window.open('/article', 'report')</script>""",
     )
-    urls = await crawl(browser, site.internal, limit="1")
-    assert urls == [site.internal + "/link"]
+    site.html("/article", "<script>parent.document.title = 'Loaded in frame'</script>")
+
+    result = await crawl_result(browser, site.internal, format="html")
+
+    assert requested_paths(site) == ["/", "/article"]
+    assert result.pages[0]["url"] == site.internal + "/"
+    assert "<title>Loaded in frame</title>" in result.pages[0]["body"]
 
 
-async def test_meta_refresh_is_blocked_without_failing_page(browser: Any, site: Site) -> None:
-    target = site.external + "/forbidden"
-    site.html("/", f"<meta http-equiv='refresh' content='0;url={target}'><a href='/link'>link</a>")
-    urls = await crawl(browser, site.internal, limit="1")
-    assert site.internal + "/link" in urls
-    assert target not in urls
-    assert all(path != "/forbidden" for _, path in site.requests)
+async def test_browser_fetch_reuses_cached_resources(browser: Any, site: Site) -> None:
+    site.html(
+        "/",
+        """<body><script>
+        (async () => {
+            for (let i = 0; i < 5; i++) {
+                const response = await fetch('/cached');
+                document.body.append(await response.text());
+            }
+        })();
+        </script></body>""",
+    )
+    site.pages["/cached"] = (200, {"Cache-Control": "public, max-age=3600"}, "cached.")
+
+    outcome = await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+
+    assert "cached." * 5 in outcome.body
+    assert requested_paths(site) == ["/", "/cached"]
+
+
+async def test_script_navigation_follows_links_from_the_new_document(
+    browser: Any, site: Site
+) -> None:
+    site.html("/", "<script>location.href='/article'</script>")
+    site.html("/article", "<a href='/child'>child</a>")
+    site.html("/child", "<p>Child</p>")
+
+    result = await crawl_result(browser, site.internal, format="html")
+
+    assert requested_paths(site) == ["/", "/article", "/child"]
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": site.internal + "/article"}
+    ]
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/article",
+        site.internal + "/child",
+    ]
+
+
+async def test_about_blank_navigation_replaces_the_document(browser: Any, site: Site) -> None:
+    site.html("/", "<a href='/link'>link</a><script>location.href='about:blank'</script>")
+    result = await crawl_result(browser, site.internal, format="html")
+    assert result.link_records() == []
+    assert [page["url"] for page in result.pages] == ["about:blank"]
+
+
+async def test_meta_refresh_collects_but_does_not_follow_links_from_external_document(
+    browser: Any, site: Site
+) -> None:
+    target = site.external + "/outside"
+    site.html("/", f"<meta http-equiv='refresh' content='0;url={target}'>")
+    site.html("/outside", f"<a href='{site.internal}/child'>child</a>")
+    result = await crawl_result(browser, site.internal, format="html")
+    assert requested_paths(site) == ["/", "/outside"]
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": target}
+    ]
+    assert [page["url"] for page in result.pages] == [target]
+
+
+async def test_scroll_checks_each_document_before_queuing_its_links(
+    browser: Any, site: Site
+) -> None:
+    site.html(
+        "/",
+        """<a href="/first">first</a><div style="height: 300vh"></div>
+        <script>onscroll = () => location.replace('/excluded')</script>""",
+    )
+    site.html(
+        "/excluded",
+        """<a href="/skip">skip</a><div style="height: 300vh"></div>
+        <script>
+        history.replaceState({}, '', '/visible');
+        onscroll = () => location.replace('/last');
+        </script>""",
+    )
+    site.html("/last", "<a href='/follow'>follow</a>")
+    site.html("/first", "First")
+    site.html("/follow", "Follow")
+
+    result = await crawl_result(
+        browser, site.internal, exclude_url_regex="/excluded", format="html"
+    )
+
+    assert requested_paths(site) == ["/", "/excluded", "/last", "/first", "/follow"]
+    assert result.link_records() == [
+        {"url": site.internal + "/first", "text": "first", "found_on": site.internal + "/"},
+        {"url": site.internal + "/skip", "text": "skip", "found_on": site.internal + "/excluded"},
+        {"url": site.internal + "/follow", "text": "follow", "found_on": site.internal + "/last"},
+    ]
+    assert result.pages[0]["url"] == site.internal + "/last"
 
 
 async def test_external_links_are_collected_without_visiting(browser: Any, site: Site) -> None:
@@ -648,10 +988,10 @@ async def test_collected_url_can_become_visitable_via_another_route(
 async def test_repeated_links_queue_once_and_keep_the_first_visitable_route() -> None:
     url = "https://example.com/target"
     page = MagicMock()
-    page.evaluate = AsyncMock(return_value=[(url, "first"), (url, "second")])
     options = validate_options(
         CrawlCommand(url="https://example.com", depth="1", external_depth="1")
     )
+    page.evaluate = AsyncMock(return_value=(options.url, "", [(url, "first"), (url, "second")]))
     crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
     visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
 
@@ -681,7 +1021,7 @@ async def test_repeated_filtered_links_are_checked_once_per_visit() -> None:
     with patch.object(crawler, "passes_url_filter", wraps=crawler.passes_url_filter) as matches:
         for source in sources:
             page = MagicMock()
-            page.evaluate = AsyncMock(return_value=[(url, "first"), (url, "second")])
+            page.evaluate = AsyncMock(return_value=(source, "", [(url, "first"), (url, "second")]))
             visit = _PageVisit(crawler, page, Candidate(source, Depth(), None))
             await visit.collect_links(Depth(), source)
             await visit.collect_links(Depth(), source)
