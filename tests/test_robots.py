@@ -107,8 +107,9 @@ async def test_wait_includes_connection_setup_but_not_response_latency(
     assert now == 101.25
 
 
+@pytest.mark.parametrize("cancel_middle", [False, True])
 async def test_page_waits_for_the_previous_page_request_of_the_origin_to_start(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cancel_middle: bool
 ) -> None:
     rules = "User-agent: *\nCrawl-delay: 1"
     monkeypatch.setattr(
@@ -118,17 +119,23 @@ async def test_page_waits_for_the_previous_page_request_of_the_origin_to_start(
     await robots.allows(ORIGIN + "/start")
     monkeypatch.setattr("monomi.robots.now_monotonic", lambda: 100.0)
     first_started = await robots.reserve_page_start(ORIGIN + "/first")
-    second = asyncio.create_task(robots.reserve_page_start(ORIGIN + "/second"))
+    if cancel_middle:
+        middle = asyncio.create_task(robots.reserve_page_start(ORIGIN + "/middle"))
+    following = asyncio.create_task(robots.reserve_page_start(ORIGIN + "/following"))
     await asyncio.sleep(0)
+    if cancel_middle:
+        middle.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await middle
     await asyncio.sleep(0)
-    assert not second.done()
+    assert not following.done()
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
 
     robots.record_page_start(ORIGIN + "/first")
     first_started.set()
 
-    await second
+    await asyncio.wait_for(following, timeout=5)
     sleep.assert_awaited_once_with(1)
 
 

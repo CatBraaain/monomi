@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -21,6 +22,7 @@ class Robots:
         self._rules_lock = asyncio.Lock()
         self._next_start: dict[str, float] = {}
         self._interval_sec = interval_sec
+        self._reservation_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._pending_starts: dict[str, asyncio.Event] = {}
 
     async def load_rules(self, url: str) -> None:
@@ -46,9 +48,8 @@ class Robots:
         started = asyncio.Event()
         if not self._delay_sec(origin):
             return started
-        previous = self._pending_starts.get(origin)
-        self._pending_starts[origin] = started
-        try:
+        async with self._reservation_locks[origin]:
+            previous = self._pending_starts.get(origin)
             if previous is not None:
                 await previous.wait()
             next_start = self._next_start.get(origin)
@@ -60,9 +61,7 @@ class Robots:
                 if self._next_start[origin] == next_start:
                     break
                 next_start = self._next_start[origin]
-        except BaseException:
-            started.set()
-            raise
+            self._pending_starts[origin] = started
         return started
 
     def record_page_start(self, url: str, *, elapsed_sec: float = 0) -> None:
