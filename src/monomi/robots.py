@@ -24,6 +24,8 @@ class Robots:
         self._interval_sec = interval_sec
         self._reservation_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._pending_starts: dict[str, asyncio.Event] = {}
+        self._open_locks: dict[str, asyncio.Lock] = {}
+        self._next_open: dict[str, tuple[float, asyncio.Event]] = {}
 
     async def load_rules(self, url: str) -> None:
         origin = _origin(url)
@@ -43,6 +45,25 @@ class Robots:
             path += "?" + parsed.query
         return rules.allows(_normalize(path.replace("*", "%2A").replace("$", "%24")))
 
+    async def reserve_open(self, url: str) -> asyncio.Event:
+        origin = _origin(url)
+        delay = self._delay_sec(origin)
+        skipped = asyncio.Event()
+        if not delay:
+            return skipped
+        async with self._open_locks.setdefault(origin, asyncio.Lock()):
+            previous = self._next_open.get(origin)
+            if previous is not None:
+                earliest, previous_skipped = previous
+                try:
+                    async with asyncio.timeout_at(earliest):
+                        await previous_skipped.wait()
+                except TimeoutError:
+                    pass
+            await self._wait_for_page_start(origin)
+            self._next_open[origin] = (asyncio.get_running_loop().time() + delay, skipped)
+        return skipped
+
     async def reserve_page_start(self, url: str) -> asyncio.Event:
         origin = _origin(url)
         started = asyncio.Event()
@@ -52,17 +73,20 @@ class Robots:
             previous = self._pending_starts.get(origin)
             if previous is not None:
                 await previous.wait()
-            next_start = self._next_start.get(origin)
-            while next_start is not None:
-                remaining = next_start - now_monotonic()
-                if remaining <= 0:
-                    break
-                await asyncio.sleep(remaining)
-                if self._next_start[origin] == next_start:
-                    break
-                next_start = self._next_start[origin]
+            await self._wait_for_page_start(origin)
             self._pending_starts[origin] = started
         return started
+
+    async def _wait_for_page_start(self, origin: str) -> None:
+        next_start = self._next_start.get(origin)
+        while next_start is not None:
+            remaining = next_start - now_monotonic()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(remaining)
+            if self._next_start[origin] == next_start:
+                break
+            next_start = self._next_start[origin]
 
     def record_page_start(self, url: str, *, elapsed_sec: float = 0) -> None:
         origin = _origin(url)

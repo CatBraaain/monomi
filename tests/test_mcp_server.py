@@ -552,8 +552,7 @@ class _FakeCrawlBrowser:
         self.context = context
         self.new_context_calls = 0
 
-    async def new_context(self, **kwargs: Any) -> _FakeCrawlContext:
-        assert kwargs["service_workers"] == "block"
+    async def new_context(self) -> _FakeCrawlContext:
         self.new_context_calls += 1
         return self.context
 

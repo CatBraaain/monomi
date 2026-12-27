@@ -391,13 +391,13 @@ async def test_route_continues_allowed_main_frame_navigation_with_the_browser() 
     options = validate_options(CrawlCommand(url="https://example.com"))
     crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
     visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
-    visit.request_started = asyncio.Event()
+    visit.record_initial_request(route.request)
 
     await crawler.route(cast(Route, route))
 
     route.continue_.assert_awaited_once()
     route.abort.assert_not_awaited()
-    assert visit.request_started.is_set()
+    assert visit.navigation_urls[route.request] == options.url
 
 
 async def test_redirect_chain_visits_in_range(browser: Any, site: Site) -> None:
@@ -1881,6 +1881,123 @@ async def test_interval_spaces_page_requests_of_one_origin(browser: Any, site: S
     starts = sorted(site.started[path] for path in ("/", "/a", "/b"))
     assert starts[1] - starts[0] >= 0.2
     assert starts[2] - starts[1] >= 0.2
+
+
+@pytest.fixture
+def worker_opens(site: Site, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    site.html(
+        "/",
+        """<body><script type="module">
+        await navigator.serviceWorker.register('/worker.js');
+        const registration = await navigator.serviceWorker.ready;
+        if (registration.active) {
+            document.body.innerHTML = "<a href='/a'>a</a><a href='/b'>b</a>";
+        }
+        </script>""",
+    )
+    starts: list[float] = []
+    goto = Page.goto
+
+    async def record_open(page: Page, url: str, **kwargs: Any) -> Any:
+        starts.append(time.monotonic())
+        return await goto(page, url, **kwargs)
+
+    monkeypatch.setattr(Page, "goto", record_open)
+    return starts
+
+
+@pytest.mark.parametrize("respect_robots", [False, True])
+async def test_service_worker_opens_are_spaced_without_waiting_for_the_first_response(
+    browser: Any, site: Site, respect_robots: bool, worker_opens: list[float]
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nCrawl-delay: 0.4")
+    site.pages["/worker.js"] = (
+        200,
+        {"Content-Type": "text/javascript"},
+        """const secondVisit = Promise.withResolvers();
+        let visits = 0;
+        self.addEventListener('fetch', event => {
+            if (event.request.mode !== 'navigate') return;
+            const response = fetch(event.request.url + '?worker');
+            if (++visits === 2) secondVisit.resolve();
+            event.respondWith(secondVisit.promise.then(() => response));
+        });""",
+    )
+    site.html("/a?worker", "a")
+    site.html("/b?worker", "b")
+
+    result = await crawl_result(
+        browser,
+        site.internal,
+        depth="1",
+        concurrency="2",
+        format="html",
+        respect_robots=respect_robots,
+        interval="0.1" if respect_robots else "0.4",
+    )
+
+    urls = [link["url"] for link in result.link_records()]
+    assert urls == [site.internal + "/a", site.internal + "/b"]
+    assert {"/a?worker", "/b?worker"} <= site.started.keys()
+    assert len(result.pages) == 3
+    assert worker_opens[2] - worker_opens[1] >= 0.4
+
+
+async def test_worker_open_timeout_does_not_shorten_the_interval(
+    browser: Any,
+    site: Site,
+    worker_opens: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: Any,
+) -> None:
+    monkeypatch.setattr("monomi.crawl._OPEN_TIMEOUT_SEC", 1.5)
+    site.pages["/worker.js"] = (
+        200,
+        {"Content-Type": "text/javascript"},
+        """self.addEventListener('fetch', event => {
+            if (new URL(event.request.url).pathname === '/a') {
+                event.respondWith(new Promise(() => {}));
+            }
+        });""",
+    )
+    site.html("/b", "b")
+
+    result = await crawl_result(browser, site.internal, depth="1", concurrency="2", interval="2")
+
+    assert "timeout" in capsys.readouterr().err
+    assert [page["url"] for page in result.pages] == [site.internal + "/", site.internal + "/b"]
+    assert len(worker_opens) == 4
+    assert worker_opens[2] - worker_opens[1] >= 2
+    assert worker_opens[3] - worker_opens[2] >= 2
+
+
+async def test_worker_fallback_route_wait_is_excluded_from_the_open_timeout(
+    browser: Any, site: Site, worker_opens: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("monomi.crawl._OPEN_TIMEOUT_SEC", 2.5)
+    site.pages["/worker.js"] = (
+        200,
+        {"Content-Type": "text/javascript"},
+        """const secondPage = Promise.withResolvers();
+        self.onmessage = () => secondPage.resolve();
+        self.addEventListener('fetch', event => {
+            if (new URL(event.request.url).pathname === '/a') {
+                event.respondWith(secondPage.promise.then(() => Response.error()));
+            }
+        });""",
+    )
+    site.html("/a", "a")
+    site.html(
+        "/b",
+        "<script>navigator.serviceWorker.ready.then(r => r.active.postMessage('release'))</script>",
+    )
+
+    result = await crawl_result(browser, site.internal, depth="1", concurrency="2", interval="1.6")
+
+    assert len(result.pages) == 3
+    assert len(worker_opens) == 3
+    assert worker_opens[2] - worker_opens[1] >= 1.6
+    assert site.started["/a"] - site.started["/b"] >= 1.6
 
 
 @pytest.mark.parametrize(("crawl_delay", "interval"), [("0.3", "0.1"), ("0.1", "0.3")])

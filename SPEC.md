@@ -113,7 +113,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 
 `search` と `fetch` の切断後の再試行では、手順2をもう一度行う。server の起動または再接続に失敗したら、その再試行の失敗とし、追加の再試行は行わない。失敗理由はタイムアウトなら `timeout`、それ以外なら `error: <メッセージ>` とする。
 
-`fetch` の Camoucat 経路と `crawl` は、JavaScript や meta refresh などによる同じタブ内の自動遷移を許可する。ポップアップはブラウザの既定設定に従う。ポップアップが開いても、取得・巡回の対象は元のタブだけとする。Service Worker は `fetch` の Camoucat 経路ではブラウザの既定設定に従い、`crawl` ではブロックする。
+`fetch` の Camoucat 経路と `crawl` は、JavaScript や meta refresh などによる同じタブ内の自動遷移を許可する。ポップアップはブラウザの既定設定に従う。ポップアップが開いても、取得・巡回の対象は元のタブだけとする。Service Worker はブラウザの既定設定に従う。
 
 ### タイムアウト
 

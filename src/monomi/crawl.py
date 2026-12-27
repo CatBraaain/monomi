@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
 
 MAX_CONCURRENCY = 4
+_OPEN_TIMEOUT_SEC = 30.0
 _NUMBER_PATTERN = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 
 
@@ -193,7 +194,7 @@ async def execute_crawl(
     check_deadline(deadline)
     if session.browser is None:
         raise CrawlError("Shared browser disconnected")
-    context = await session.browser.new_context(service_workers="block")
+    context = await session.browser.new_context()
     try:
         # Keep the document URL before scripts can change it with history or a fragment.
         await context.add_init_script("""Object.defineProperty(document, Symbol.for('monomi.url'), {
@@ -358,17 +359,14 @@ class _Crawler:
             await route.continue_()
             return
         visit = self.visits[frame.page]
-        started = visit.request_started
-        if started.is_set():
+        if request is not visit.initial_request:
             # HTTP requests omit the fragment, and a later Location may replace it.
             destination = await frame.evaluate("document[Symbol.for('monomi.destination')]")
             if destination and destination.partition("#")[0] == request.url:
                 visit.navigation_urls[request] = destination
-            if self.options.respect_robots:
-                await self.robots.load_rules(request.url)
-            started = await self.robots.reserve_page_start(request.url)
         else:
             visit.navigation_urls[request] = visit.candidate.url
+        started = await visit.reserve_route(request)
         try:
             if frame.page not in self.visits:
                 await route.abort()
@@ -477,7 +475,6 @@ class _PageVisit:
     def __init__(self, crawler: _Crawler, page: Page, candidate: Candidate) -> None:
         self.crawler = crawler
         self.candidate = candidate
-        self.request_started: asyncio.Event
         self.document: tuple[str, str] | None = None
         self.discovered: list[tuple[tuple[str, str, str], Candidate | None]] = []
         self.previous_redirects: set[str] = set()
@@ -490,7 +487,29 @@ class _PageVisit:
         self.redirects: set[str] = set()
         self.responses = watch_documents(page)
         self.http_error: Response | None = None
+        self.initial_request: Request | None = None
+        self.open_timeout: asyncio.Timeout | None = None
+        page.on("request", self.record_initial_request)
         page.on("response", self.record_response)
+
+    def record_initial_request(self, request: Request) -> None:
+        if self.initial_request is None and request.is_navigation_request():
+            self.initial_request = request
+
+    async def reserve_route(self, request: Request) -> asyncio.Event:
+        timeout = self.open_timeout
+        deadline = timeout.when() if timeout is not None and not timeout.expired() else None
+        loop = asyncio.get_running_loop()
+        wait_started = loop.time()
+        if timeout is not None and deadline is not None:
+            timeout.reschedule(None)
+        try:
+            if request is not self.initial_request and self.crawler.options.respect_robots:
+                await self.crawler.robots.load_rules(request.url)
+            return await self.crawler.robots.reserve_page_start(request.url)
+        finally:
+            if timeout is not None and deadline is not None and self.open_timeout is timeout:
+                timeout.reschedule(deadline + (loop.time() - wait_started))
 
     def record_response(self, response: Response) -> None:
         request = response.request
@@ -499,6 +518,8 @@ class _PageVisit:
         if 400 <= response.status <= 599:
             self.http_error = response
         if request.redirected_from is not None:
+            return
+        if request is self.initial_request and request not in self.navigation_urls:
             return
         # A cold connection can delay the actual request after route.continue_().
         # Account for that delay without counting time spent waiting for the response.
@@ -561,12 +582,13 @@ class _PageVisit:
     async def open_page(self) -> tuple[str, Depth]:
         crawler = self.crawler
         url = self.candidate.url
-        request_started = await crawler.robots.reserve_page_start(url)
+        skipped = await crawler.robots.reserve_open(url)
+        dispatched = asyncio.Event()
         try:
             check_deadline(crawler.deadline)
-            self.request_started = request_started
-            async with asyncio.timeout(30.0):
-                response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            async with asyncio.timeout(_OPEN_TIMEOUT_SEC) as self.open_timeout:
+                asyncio.get_running_loop().call_soon(dispatched.set)
+                response = await self.page.goto(url, wait_until="domcontentloaded", timeout=0)
         except PAGE_OPERATION_ERRORS as exc:
             if is_browser_disconnect_error(exc):
                 raise
@@ -574,7 +596,9 @@ class _PageVisit:
             reason = "timeout" if isinstance(exc, TimeoutError) else f"{url}: {exc}"
             raise _PageOpenError(reason) from exc
         finally:
-            request_started.set()
+            self.open_timeout = None
+            if not dispatched.is_set() and self.initial_request is None:
+                skipped.set()
         if response is None:
             return url, self.candidate.depth
         if self.responses and self.responses[0][1] is response:
