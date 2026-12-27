@@ -29,6 +29,9 @@ CHALLENGE_HTML = (
     "<html><head><title>Just a moment...</title></head>"
     '<body><form id="challenge-form"></form></body></html>'
 )
+AKAMAI_INTERSTITIAL_HTML = (
+    Path(__file__).resolve().parent / "fixtures" / "detect" / "akamai-interstitial.html"
+).read_text(encoding="utf-8")
 EMPTY_HTML = "<html><head></head><body></body></html>"
 ARTICLE_WITH_MATCHING_H1_HTML = (
     "<html><head><title>Example Field Guide</title></head><body><article>"
@@ -359,6 +362,123 @@ async def test_fetch_via_camoufox_fails_with_both_stage_failures_when_retry_also
     assert session.new_context_calls == 2
     assert first_context.close_calls == 1
     assert second_context.close_calls == 1
+
+
+@pytest.mark.parametrize("html", [False, True])
+async def test_fetch_via_camoufox_waits_for_akamai_interstitial_to_clear_then_extracts(
+    monkeypatch: pytest.MonkeyPatch,
+    html: bool,
+) -> None:
+    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    interstitial_until = time.monotonic() + 0.15
+
+    def interstitial_then_article(_page: FakePage) -> str:
+        if time.monotonic() < interstitial_until:
+            return AKAMAI_INTERSTITIAL_HTML
+        return ARTICLE_HTML
+
+    page = FakePage(url="https://example.com/hotel", content_impl=interstitial_then_article)
+    context = FakeContext(page)
+    session = FakeSession(context)
+
+    outcome = await fetch_via_camoufox(session, "https://example.com/hotel", html=html)
+
+    assert outcome.url == "https://example.com/hotel"
+    assert outcome.stage_failures == ()
+    assert "northern visitors arrive in early spring" in outcome.body
+    assert "sec-if-cpt-container" not in outcome.body
+    assert [call["state"] for call in page.wait_calls] == [
+        "load",
+        "networkidle",
+        "load",
+        "networkidle",
+    ]
+    assert session.new_context_calls == 1
+    assert context.close_calls == 1
+
+
+async def test_fetch_via_camoufox_rewaits_load_states_when_interstitial_clears_during_stage_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+
+    def article_once_networkidle_is_awaited(
+        page: FakePage, state: str, _timeout: float | None
+    ) -> None:
+        if state == "networkidle":
+            page.set_html(ARTICLE_HTML)
+
+    page = FakePage(
+        html=AKAMAI_INTERSTITIAL_HTML,
+        url="https://example.com/hotel",
+        wait_for_load_state_impl=article_once_networkidle_is_awaited,
+    )
+    session = FakeSession(FakeContext(page))
+
+    outcome = await fetch_via_camoufox(session, "https://example.com/hotel")
+
+    assert outcome.stage_failures == ()
+    assert "northern visitors arrive in early spring" in outcome.body
+    assert [call["state"] for call in page.wait_calls] == [
+        "load",
+        "networkidle",
+        "load",
+        "networkidle",
+    ]
+
+
+async def test_fetch_via_camoufox_fails_with_captcha_when_akamai_interstitial_never_clears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(camoufox_backend, "INTERSTITIAL_WAIT_SEC", 0.05)
+    contexts = [
+        FakeContext(FakePage(html=AKAMAI_INTERSTITIAL_HTML, url="https://example.com/hotel"))
+        for _ in range(2)
+    ]
+    session = FakeSession(*contexts)
+
+    started_at = time.monotonic()
+    with pytest.raises(BackendFailedError) as exc_info:
+        await fetch_via_camoufox(session, "https://example.com/hotel")
+    elapsed_sec = time.monotonic() - started_at
+
+    assert exc_info.value.error == "captcha"
+    assert exc_info.value.stage_failures == ("captcha", "captcha")
+    assert session.new_context_calls == 2
+    assert all(context.close_calls == 1 for context in contexts)
+    assert elapsed_sec < 1.0
+
+
+async def test_fetch_via_camoufox_fails_with_captcha_when_interstitial_read_never_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(camoufox_backend, "CHALLENGE_POLL_INTERVAL_SEC", 0.02)
+    monkeypatch.setattr(camoufox_backend, "INTERSTITIAL_WAIT_SEC", 0.05)
+    reads_during_stage_waits = 4
+
+    async def interstitial_then_hang(page: FakePage) -> str:
+        if page.content_calls > reads_during_stage_waits:
+            await asyncio.Event().wait()
+        return AKAMAI_INTERSTITIAL_HTML
+
+    contexts = [
+        FakeContext(FakePage(url="https://example.com/hotel", content_impl=interstitial_then_hang))
+        for _ in range(2)
+    ]
+    session = FakeSession(*contexts)
+
+    started_at = time.monotonic()
+    async with asyncio.timeout(2):
+        with pytest.raises(BackendFailedError) as exc_info:
+            await fetch_via_camoufox(session, "https://example.com/hotel")
+    elapsed_sec = time.monotonic() - started_at
+
+    assert exc_info.value.error == "captcha"
+    assert exc_info.value.stage_failures == ("captcha", "captcha")
+    assert session.new_context_calls == 2
+    assert all(context.close_calls == 1 for context in contexts)
+    assert elapsed_sec < 1.0
 
 
 async def test_fetch_via_camoufox_keeps_prior_stage_failure_when_retry_hits_http_error() -> None:

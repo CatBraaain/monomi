@@ -8,6 +8,7 @@ import sys
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -25,7 +26,7 @@ from monomi.serve.playwright_node import resolve_node_executable
 from monomi.signals import DeadlineExceededError, check_deadline
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Frame, Page, Route
+    from playwright.async_api import BrowserContext, Frame, Page, Request, Response, Route
 
     from monomi.args import CrawlCommand
     from monomi.browser.session import SharedBrowserSession
@@ -216,6 +217,24 @@ def _extract_markdown(html: str, url: str) -> tuple[str | None, str | None]:
     return extract_html_markdown(html, url)
 
 
+async def _redirect_targets(response: Response, start_url: str) -> list[str]:
+    requests: list[Request] = []
+    request: Request | None = response.request
+    while request is not None:
+        requests.append(request)
+        request = request.redirected_from
+    requests.reverse()
+    hash_suffix = "#" + urlsplit(start_url).fragment if "#" in start_url else ""
+    targets: list[str] = []
+    for source, target in pairwise(requests):
+        redirect = await source.response()
+        location = redirect.headers.get("location", "") if redirect is not None else ""
+        if "#" in location:
+            hash_suffix = "#" + urlsplit(location).fragment
+        targets.append(target.url + hash_suffix)
+    return targets
+
+
 class _Crawler:
     def __init__(
         self,
@@ -293,7 +312,9 @@ class _Crawler:
             await visit.continue_iframe_navigation(route, frame)
         elif visit.allow_navigation:
             visit.allow_navigation = False
-            await visit.fetch_document(route)
+            self.robots.record_page_start(route.request.url)
+            visit.request_started.set()
+            await route.continue_()
         else:
             await route.abort()
 
@@ -381,8 +402,6 @@ class _PageVisit:
         self.candidate = candidate
         self.started_frames: set[Frame] = set()
         self.allow_navigation = False
-        self.redirect: str | None = None
-        self.route_error: Exception | None = None
         self.request_started: asyncio.Event
         self.document: tuple[str, str] | None = None
         self.discovered: list[tuple[str, str, Candidate]] = []
@@ -476,24 +495,20 @@ class _PageVisit:
 
     async def open_page(self) -> tuple[str, Depth] | None:
         candidate = self.candidate
+        crawler = self.crawler
         url = candidate.url
         depth = candidate.depth
-        crawler = self.crawler
-        loop = asyncio.get_running_loop()
-        remaining_sec = 30.0
-        while True:
-            request_started = await crawler.robots.reserve_page_start(url)
-            try:
-                check_deadline(crawler.deadline)
-                self.request_started = request_started
-                navigation_started_at = loop.time()
-                async with asyncio.timeout(remaining_sec):
-                    target = await self.navigate(url)
-            finally:
-                request_started.set()
-            remaining_sec -= loop.time() - navigation_started_at
-            if target is None:
-                return url, depth
+        request_started = await crawler.robots.reserve_page_start(url)
+        try:
+            check_deadline(crawler.deadline)
+            self.request_started = request_started
+            async with asyncio.timeout(30.0):
+                response = await self.navigate(url)
+        finally:
+            request_started.set()
+        if response is None:
+            return url, depth
+        for target in await _redirect_targets(response, url):
             parsed = urlsplit(target)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 raise CrawlError(f"redirect to invalid URL: {target}")
@@ -502,40 +517,26 @@ class _PageVisit:
                 candidate.parent_depth or Depth(),
                 root_redirect=self.is_start,
             )
-            allowed = await crawler.is_allowed(target)
             if not crawler.is_within_depth(target, depth):
                 raise CrawlError(f"redirect outside crawl range: {target}")
             if not crawler.passes_url_filter(target):
                 raise CrawlError(f"redirect excluded by URL filter: {target}")
-            if not allowed or target in crawler.visited:
+            if target in crawler.visited:
                 return None
             crawler.visited.add(target)
             url = target
+        if 400 <= response.status <= 599:
+            raise CrawlError(f"{url}: http {response.status}")
+        return url, depth
 
-    async def navigate(self, url: str) -> str | None:
-        self.redirect = None
-        self.route_error = None
+    async def navigate(self, url: str) -> Response | None:
         self.allow_navigation = True
-        response = None
         try:
-            response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            return await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
         except PlaywrightError as exc:
-            if self.redirect is None:
-                raise CrawlError(f"{url}: {self.route_error or exc}") from exc
+            raise CrawlError(f"{url}: {exc}") from exc
         finally:
             self.allow_navigation = False
-        if self.redirect is not None:
-            return await self.page.evaluate(
-                """([location, base]) => {
-                    const target = new URL(location, base);
-                    if (!location.includes('#')) target.hash = new URL(base).hash;
-                    return target.href;
-                }""",
-                [self.redirect, url],
-            )
-        if response is not None and 400 <= response.status <= 599:
-            raise CrawlError(f"{url}: http {response.status}")
-        return None
 
     async def collect_links(self, parent: Depth, found_on: str) -> None:
         links: list[tuple[str, str]] = await self.page.evaluate(
@@ -583,24 +584,3 @@ class _PageVisit:
             return
         self.started_frames.add(frame)
         await route.continue_()
-
-    async def fetch_document(self, route: Route) -> None:
-        try:
-            self.crawler.robots.record_page_start(route.request.url)
-            self.request_started.set()
-            response = await route.fetch(max_redirects=0, timeout=30000)
-            try:
-                location = response.headers.get("location")
-                if response.status in (301, 302, 303, 307, 308) and location is not None:
-                    self.redirect = location
-                    await route.abort()
-                else:
-                    await route.fulfill(response=response)
-            finally:
-                await response.dispose()
-        except PlaywrightError as exc:
-            self.route_error = exc
-            try:
-                await route.abort()
-            except PlaywrightError:
-                pass

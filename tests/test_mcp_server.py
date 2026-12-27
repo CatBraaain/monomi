@@ -379,8 +379,13 @@ class _FakePage:
         return self.html
 
 
+class _FakeRequest:
+    redirected_from = None
+
+
 class _FakeResponse:
     status = 200
+    request = _FakeRequest()
 
 
 class _FakeFetchPage:

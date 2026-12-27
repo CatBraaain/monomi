@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext, Page, Route, async_playwright
-from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from monomi import cli
@@ -130,7 +129,37 @@ async def test_cli_omits_forbidden_start_without_a_failure(
     assert [path for _, path in site.requests] == ["/robots.txt"]
 
 
-async def test_robots_filters_link_only_origins_and_blocked_redirects_before_requests(
+async def test_cli_reads_a_start_redirect_to_a_robots_disallowed_url(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nDisallow: /private")
+    site.redirect("/", "/private/landing")
+    site.html(
+        "/private/landing",
+        "<title>Landing</title><a href='/private/hidden'>hidden</a><a href='/visible'>visible</a>",
+    )
+    monkeypatch.setattr(
+        "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+    )
+    command = CrawlCommand(url=site.internal, respect_robots=True, limit="1")
+    assert await cli._run_crawl(command) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    landing = site.internal + "/private/landing"
+    result = json.loads(output.out)
+    assert result["links"] == [
+        {"url": site.internal + "/visible", "text": "visible", "found_on": landing}
+    ]
+    assert [page["url"] for page in result["pages"]] == [landing]
+    assert result["pages"][0]["body"].startswith(f"# Landing\n\n- URL: {landing}")
+    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
+        "/robots.txt",
+        "/",
+        "/private/landing",
+    ]
+
+
+async def test_robots_filters_link_only_origins_and_reads_blocked_redirect_targets(
     browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
     site.html("/robots.txt", "User-agent: *\nDisallow: /private")
@@ -142,6 +171,9 @@ async def test_robots_filters_link_only_origins_and_blocked_redirects_before_req
     )
     site.redirect("/alias", "/first")
     site.redirect("/first", "/private/redirect")
+    site.html(
+        "/private/redirect", "<a href='/private/hidden'>hidden</a><a href='/landed'>landed</a>"
+    )
     site.html("/next", "<a href='/private/deep'>deep</a><a href='/ok'>ok</a>")
     monkeypatch.setattr(
         "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
@@ -161,6 +193,11 @@ async def test_robots_filters_link_only_origins_and_blocked_redirects_before_req
             {"url": site.internal + "/alias", "text": "alias", "found_on": site.internal + "/"},
             {"url": site.external + "/public", "text": "external", "found_on": site.internal + "/"},
             {"url": site.internal + "/next", "text": "next", "found_on": site.internal + "/"},
+            {
+                "url": site.internal + "/landed",
+                "text": "landed",
+                "found_on": site.internal + "/private/redirect",
+            },
             {"url": site.internal + "/ok", "text": "ok", "found_on": site.internal + "/next"},
         ]
     }
@@ -170,6 +207,7 @@ async def test_robots_filters_link_only_origins_and_blocked_redirects_before_req
         "/robots.txt",
         "/alias",
         "/first",
+        "/private/redirect",
         "/next",
     ]
     assert [host for host, path in site.requests if path == "/robots.txt"] == [
@@ -177,7 +215,32 @@ async def test_robots_filters_link_only_origins_and_blocked_redirects_before_req
     ]
 
 
-async def test_crawl_delay_applies_to_each_redirect_request(browser: Any, site: Site) -> None:
+async def test_external_redirect_to_a_robots_disallowed_url_reads_the_landing_page(
+    browser: Any, site: Site
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nDisallow: /forbidden\nDisallow: /hidden")
+    site.redirect("/", site.external + "/forbidden")
+    site.html(
+        "/forbidden",
+        "<title>Landing</title><a href='/hidden'>hidden</a><a href='/visible'>visible</a>",
+    )
+
+    result = await crawl_result(browser, site.internal, respect_robots=True, external_depth="1")
+
+    landing = site.external + "/forbidden"
+    assert [page["url"] for page in result.pages] == [landing]
+    assert result.pages[0]["body"].startswith(f"# Landing\n\n- URL: {landing}")
+    assert result.link_records() == [
+        {"url": site.external + "/visible", "text": "visible", "found_on": landing}
+    ]
+    assert [host for host, path in site.requests if path == "/robots.txt"] == [
+        urlsplit(url).netloc for url in (site.internal, site.external)
+    ]
+
+
+async def test_crawl_delay_applies_between_navigations_not_redirect_hops(
+    browser: Any, site: Site
+) -> None:
     site.html(
         "/robots.txt",
         """User-agent: monomi
@@ -186,19 +249,26 @@ async def test_crawl_delay_applies_to_each_redirect_request(browser: Any, site: 
         User-agent: monomi
         Crawl-delay: invalid""",
     )
-    site.redirect("/", "/second")
+    site.html("/", "<a href='/alias'>alias</a><a href='/next'>next</a>")
+    site.redirect("/alias", "/second")
     site.redirect("/second", "/final")
-    site.html("/final", "done")
-    urls = await crawl(browser, site.internal, respect_robots=True)
-    assert urls == []
-    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
-        "/robots.txt",
+    site.html("/final", "final")
+    site.html("/next", "next")
+    urls = await crawl(
+        browser, site.internal, respect_robots=True, depth="1", limit="3", concurrency="2"
+    )
+    assert urls == [site.internal + "/alias", site.internal + "/next"]
+    assert sorted(path for _, path in site.requests if path != "/favicon.ico") == [
         "/",
-        "/second",
+        "/alias",
         "/final",
+        "/next",
+        "/robots.txt",
+        "/second",
     ]
-    assert site.started["/second"] - site.started["/"] >= 0.25
-    assert site.started["/final"] - site.started["/second"] >= 0.25
+    assert site.started["/final"] - site.started["/alias"] < 0.25
+    starts = sorted(site.started[path] for path in ("/alias", "/next"))
+    assert starts[1] - starts[0] >= 0.25
 
 
 async def crawl(browser: Any, url: str, **kwargs: Any) -> list[str]:
@@ -281,37 +351,32 @@ async def test_frame_resource_renders_parent_link_and_cannot_auto_navigate(
     assert all(path != "/forbidden" for _, path in site.requests)
 
 
-async def test_external_redirect_target_is_neither_a_dom_link_nor_requested(
-    browser: Any, site: Site
+async def test_external_redirect_target_is_not_read_or_a_dom_link(
+    browser: Any, site: Site, capsys: Any
 ) -> None:
     site.html("/", "<a href='/redirect'>redirect</a>")
     site.redirect("/redirect", site.external + "/forbidden")
+    site.html("/forbidden", "<a href='/leak'>leak</a>")
     urls = await crawl(browser, site.internal)
     assert urls == [site.internal + "/redirect"]
-    assert [path for _, path in site.requests if path != "/favicon.ico"] == ["/", "/redirect"]
+    assert requested_paths(site) == ["/", "/redirect", "/forbidden"]
+    assert (
+        f"Warning: {site.internal}/redirect: "
+        f"redirect outside crawl range: {site.external}/forbidden"
+    ) in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("outcome", ["success", "redirect", "error", "cancelled"])
-async def test_route_disposes_each_fetched_response(outcome: str) -> None:
+async def test_route_continues_allowed_main_frame_navigation_with_the_browser() -> None:
     page = MagicMock()
     frame = page.main_frame
     frame.page = page
     frame.parent_frame = None
-    response = MagicMock()
-    response.status = 302 if outcome == "redirect" else 200
-    response.headers = {"location": "/next"} if outcome == "redirect" else {}
-    response.dispose = AsyncMock()
     route = MagicMock()
     route.request.url = "https://example.com/"
     route.request.is_navigation_request.return_value = True
     route.request.frame = frame
-    route.fetch = AsyncMock(return_value=response)
-    route.fulfill = AsyncMock()
+    route.continue_ = AsyncMock()
     route.abort = AsyncMock()
-    if outcome == "error":
-        route.fulfill.side_effect = PlaywrightError("fulfill failed")
-    if outcome == "cancelled":
-        route.fulfill.side_effect = asyncio.CancelledError()
     options = validate_options(CrawlCommand(url="https://example.com"))
     crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
     visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
@@ -319,24 +384,15 @@ async def test_route_disposes_each_fetched_response(outcome: str) -> None:
     visit.request_started = asyncio.Event()
     visit.allow_navigation = True
 
-    if outcome == "cancelled":
-        with pytest.raises(asyncio.CancelledError):
-            await crawler.route(cast(Route, route))
-    else:
-        await crawler.route(cast(Route, route))
+    await crawler.route(cast(Route, route))
 
-    response.dispose.assert_awaited_once()
-    if outcome == "redirect":
-        assert visit.redirect == "/next"
-        route.abort.assert_awaited_once()
-    if outcome == "error":
-        assert str(visit.route_error) == "fulfill failed"
-        route.abort.assert_awaited_once()
+    route.continue_.assert_awaited_once()
+    route.abort.assert_not_awaited()
+    assert visit.allow_navigation is False
+    assert visit.request_started.is_set()
 
 
-async def test_redirect_chain_visits_in_range_without_automatic_redirect(
-    browser: Any, site: Site
-) -> None:
+async def test_redirect_chain_visits_in_range(browser: Any, site: Site) -> None:
     site.redirect("/", "/second")
     site.redirect("/second", "/final")
     site.html("/final", "<a href='/child'>child</a>")
@@ -377,6 +433,23 @@ async def test_redirect_preserves_fragment_when_location_has_none(browser: Any, 
         }
     ]
     assert [path for _, path in site.requests if path != "/favicon.ico"] == ["/", "/final"]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [pytest.param("/final#section", id="section"), pytest.param("/final#", id="empty")],
+)
+async def test_redirect_replaces_the_start_fragment_with_the_location_fragment(
+    browser: Any, site: Site, location: str
+) -> None:
+    site.redirect("/", location)
+    site.html("/final", "<a href='/child'>child</a>")
+
+    result = await crawl_result(browser, site.internal + "/#spa", limit="1", format="links")
+
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": site.internal + location}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -763,7 +836,7 @@ async def test_redirect_target_failing_the_url_filter_fails_only_that_visit(
     assert (
         f"Warning: {site.internal}/alias: redirect excluded by URL filter: {site.internal}/filtered"
     ) in capsys.readouterr().err
-    assert all(path not in ("/filtered", "/never") for _, path in site.requests)
+    assert requested_paths(site) == ["/", "/alias", "/filtered", "/good"]
 
 
 async def test_start_redirect_target_failing_the_url_filter_is_fatal(
@@ -774,7 +847,7 @@ async def test_start_redirect_target_failing_the_url_filter_is_fatal(
 
     with pytest.raises(CrawlError, match="redirect excluded by URL filter"):
         await crawl(browser, site.internal, exclude_url_regex=r"/filtered")
-    assert all(path != "/filtered" for _, path in site.requests)
+    assert requested_paths(site) == ["/", "/filtered"]
 
 
 async def test_robots_still_checks_links_kept_collect_only_by_the_url_filter(
@@ -1061,7 +1134,7 @@ async def test_start_redirect_outside_scope_is_fatal(browser: Any, site: Site) -
     site.redirect("/", site.external + "/forbidden")
     with pytest.raises(CrawlError, match="outside crawl range"):
         await crawl(browser, site.internal)
-    assert all(path != "/forbidden" for _, path in site.requests)
+    assert requested_paths(site) == ["/", "/forbidden"]
 
 
 def requested_paths(site: Site) -> list[str]:
@@ -1111,9 +1184,7 @@ async def test_parallel_visit_failure_warns_and_the_others_continue(
     assert "http 404" in capsys.readouterr().err
 
 
-async def test_parallel_redirect_to_a_wave_sibling_does_not_request_it_twice(
-    browser: Any, site: Site
-) -> None:
+async def test_parallel_redirect_to_a_wave_sibling_reads_it_once(browser: Any, site: Site) -> None:
     site.html("/", "<a href='/alias'>alias</a><a href='/final'>final</a>")
     site.redirect("/alias", "/final")
     site.html("/final", "<title>Final</title>")
@@ -1121,7 +1192,7 @@ async def test_parallel_redirect_to_a_wave_sibling_does_not_request_it_twice(
     result = await crawl_result(browser, site.internal, concurrency="2", depth="1")
 
     assert [page["url"] for page in result.pages] == [site.internal + "/", site.internal + "/final"]
-    assert sorted(requested_paths(site)) == ["/", "/alias", "/final"]
+    assert sorted(requested_paths(site)) == ["/", "/alias", "/final", "/final"]
 
 
 async def test_parallel_visits_publish_links_in_completion_order_and_use_that_depth(

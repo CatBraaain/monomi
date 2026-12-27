@@ -34,6 +34,8 @@ _BING_CAPTCHA_SELECTOR = "div[class~='captcha' i], div[class~='captcha_header' i
 _STARTPAGE_CAPTCHA_PATH_PREFIX = "/sp/captcha"
 _BRAVE_CAPTCHA_PATH_PREFIX = "/captcha"
 _BRAVE_TEXT_MARKERS = ("verifying you're not a bot", "switch to traditional captcha")
+_AKAMAI_INTERSTITIAL_ID = 'id="sec-if-cpt-container"'
+_AKAMAI_BRANDING_MARKERS = ("powered and protected by", "akamai.com/privacy")
 
 
 def is_cloudflare_challenge(html: str) -> bool:
@@ -93,6 +95,13 @@ def is_brave_challenge(url: str, html: str | SearchHtml) -> bool:
     return all(marker in text for marker in _BRAVE_TEXT_MARKERS)
 
 
+def is_akamai_challenge(html: str) -> bool:
+    lowered = html.lower()
+    if _AKAMAI_INTERSTITIAL_ID not in lowered:
+        return False
+    return any(marker in lowered for marker in _AKAMAI_BRANDING_MARKERS)
+
+
 def is_search_challenge(engine: EngineName, url: str, html: str | SearchHtml) -> bool:
     document = as_search_html(html)
     if is_cloudflare_challenge(document.source):
@@ -101,7 +110,9 @@ def is_search_challenge(engine: EngineName, url: str, html: str | SearchHtml) ->
 
 
 def is_fetch_challenge(html: str) -> bool:
-    return is_cloudflare_challenge(html) or is_google_challenge_html(html)
+    return (
+        is_cloudflare_challenge(html) or is_google_challenge_html(html) or is_akamai_challenge(html)
+    )
 
 
 _ENGINE_RULES: dict[EngineName, Callable[[str, SearchHtml], bool]] = {

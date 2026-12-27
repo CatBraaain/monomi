@@ -21,7 +21,7 @@ from monomi.browser.session import (
     protect_cookie_values,
     redact_browser_secrets,
 )
-from monomi.detect import is_fetch_challenge
+from monomi.detect import is_akamai_challenge, is_fetch_challenge
 from monomi.fetch.format import format_camoufox_markdown, format_error_reason
 from monomi.fetch.types import BackendFailedError, BackendOutcome
 from monomi.signals import DeadlineExceededError, check_deadline, current_deadline
@@ -30,6 +30,7 @@ PAGE_OPEN_TIMEOUT_MS = int(PAGE_OPEN_TIMEOUT_SEC * 1000)
 PAGE_LOAD_WAIT_SEC = 5.0
 NETWORKIDLE_WAIT_SEC = 5.0
 CHALLENGE_POLL_INTERVAL_SEC = 0.25
+INTERSTITIAL_WAIT_SEC = 10.0
 
 _MS_PER_SEC = 1000.0
 _MAX_ATTEMPTS = 2
@@ -79,6 +80,7 @@ class _StageResult:
     snapshot: tuple[str, str] | None
     failure: _CamoufoxFailure | None = None
     last_read_error: Exception | None = None
+    saw_interstitial: bool = False
 
 
 def extract_html_markdown(html: str, url: str) -> tuple[str | None, str | None]:
@@ -210,16 +212,11 @@ async def _wait_and_extract(
     extractor: Callable[[str, str], tuple[str | None, str | None]],
     html: bool,
 ) -> _AttemptOutcome:
-    loaded = await _wait_for_stage(page, "load", PAGE_LOAD_WAIT_SEC, challenge_checker)
-    if loaded.failure is not None:
-        return loaded.failure
-    idle = await _wait_for_stage(page, "networkidle", NETWORKIDLE_WAIT_SEC, challenge_checker)
-    if idle.failure is not None:
-        return idle.failure
-    if idle.snapshot is None:
-        return _open_failure(idle.last_read_error or TimeoutError())
+    settled = await _wait_for_settled_snapshot(page, challenge_checker)
+    if isinstance(settled, _CamoufoxFailure):
+        return settled
 
-    final_url, final_html = idle.snapshot
+    final_url, final_html = settled
     if html:
         return _CamoufoxSuccess(kind="success", url=final_url, body=final_html)
 
@@ -237,6 +234,59 @@ async def _wait_and_extract(
 
     markdown = format_camoufox_markdown(final_url, body, title)
     return _CamoufoxSuccess(kind="success", url=final_url, body=markdown)
+
+
+async def _wait_for_settled_snapshot(
+    page: Any,
+    challenge_checker: Callable[[str], bool],
+) -> tuple[str, str] | _CamoufoxFailure:
+    interstitial_deadline: float | None = None
+    while True:
+        loaded = await _wait_for_stage(page, "load", PAGE_LOAD_WAIT_SEC, challenge_checker)
+        if loaded.failure is not None:
+            return loaded.failure
+        idle = await _wait_for_stage(page, "networkidle", NETWORKIDLE_WAIT_SEC, challenge_checker)
+        if idle.failure is not None:
+            return idle.failure
+
+        saw_interstitial = loaded.saw_interstitial or idle.saw_interstitial
+        if not saw_interstitial:
+            if idle.snapshot is None:
+                return _open_failure(idle.last_read_error or TimeoutError())
+            return idle.snapshot
+
+        if interstitial_deadline is None:
+            interstitial_deadline = time.monotonic() + INTERSTITIAL_WAIT_SEC
+        cleared = await _wait_for_interstitial_to_clear(page, interstitial_deadline)
+        if cleared.failure is not None:
+            return cleared.failure
+        if cleared.snapshot is None:
+            return _CamoufoxFailure(kind="failure", reason="captcha", retryable=True)
+
+
+async def _wait_for_interstitial_to_clear(page: Any, deadline: float) -> _StageResult:
+    read: asyncio.Task[tuple[str, str] | None] | None = None
+    try:
+        while (now := time.monotonic()) < deadline:
+            read = asyncio.create_task(_read_snapshot(page, deadline))
+            done, _ = await asyncio.wait({read}, timeout=deadline - now)
+            if not done:
+                break
+            try:
+                snapshot = read.result()
+            except PAGE_OPERATION_ERRORS as exc:
+                if is_browser_disconnect_error(exc):
+                    return _StageResult(snapshot=None, failure=_open_failure(exc))
+                snapshot = None
+            if snapshot is not None and not is_akamai_challenge(snapshot[1]):
+                return _StageResult(snapshot=snapshot)
+            remaining_sec = deadline - time.monotonic()
+            await asyncio.sleep(max(0.0, min(CHALLENGE_POLL_INTERVAL_SEC, remaining_sec)))
+    finally:
+        if read is not None:
+            read.cancel()
+            await asyncio.gather(read, return_exceptions=True)
+    return _StageResult(snapshot=None)
 
 
 async def _wait_for_stage(
@@ -291,13 +341,17 @@ async def _wait_for_stage(
                 if snapshot is None or read_tick <= latest_tick or time.monotonic() >= deadline:
                     continue
                 latest_tick = read_tick
-                is_challenge = challenge_checker(snapshot[1])
+                is_interstitial = is_akamai_challenge(snapshot[1])
+                is_challenge = not is_interstitial and challenge_checker(snapshot[1])
                 if time.monotonic() >= deadline:
                     break
                 if is_challenge:
                     failure = _CamoufoxFailure(kind="failure", reason="captcha", retryable=True)
                     return _StageResult(snapshot=None, failure=failure)
-                result = _StageResult(snapshot=snapshot)
+                result = _StageResult(
+                    snapshot=snapshot,
+                    saw_interstitial=result.saw_interstitial or is_interstitial,
+                )
             if final_read in done:
                 break
     finally:

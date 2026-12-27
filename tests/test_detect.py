@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from monomi.detect import (
+    is_akamai_challenge,
     is_bing_challenge,
     is_cloudflare_challenge,
     is_duck_challenge,
@@ -32,6 +33,7 @@ def test_normal_fixture_is_not_detected_by_any_detector() -> None:
     assert not is_google_challenge(url, html)
     assert not is_duck_challenge(url, html)
     assert not is_bing_challenge(url, html)
+    assert not is_akamai_challenge(html)
     assert not is_fetch_challenge(html)
     for engine in ENGINE_ORDER:
         assert not is_search_challenge(engine, url, html), f"engine={engine!r}"
@@ -41,6 +43,54 @@ def test_cloudflare_fixture_is_detected() -> None:
     html = _load_fixture("cloudflare")
 
     assert is_cloudflare_challenge(html)
+
+
+def test_akamai_interstitial_fixture_is_detected() -> None:
+    html = _load_fixture("akamai-interstitial")
+
+    assert is_akamai_challenge(html)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<div id="sec-if-cpt-container"><p>Powered and protected by</p></div>',
+        '<div id="sec-if-cpt-container"><a href="https://www.akamai.com/privacy">Privacy</a></div>',
+        '<DIV ID="SEC-IF-CPT-CONTAINER"><P>POWERED AND PROTECTED BY</P></DIV>',
+        (
+            '<div class="behavioral-content"><p class="scf-akamai-protected-by">'
+            "Powered and protected by</p></div>"
+            '<div id="sec-if-cpt-container" role="main" style="display: none"></div>'
+        ),
+    ],
+)
+def test_akamai_challenge_requires_interstitial_id_and_branding(html: str) -> None:
+    assert is_akamai_challenge(html), f"html={html!r}"
+    assert is_fetch_challenge(html)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p>Powered and protected by</p>",
+        '<a href="https://www.akamai.com/privacy">Privacy</a>',
+        '<p>Powered and protected by</p><a href="https://www.akamai.com/privacy">Privacy</a>',
+        '<div id="sec-if-cpt-container"></div>',
+        '<div id="sec-if-cpt-container" role="main" style="display: none"></div>',
+        '<div id="sec-cpt-container"><p>Powered and protected by</p></div>',
+        '<div class="sec-if-cpt-container"><p>Powered and protected by</p></div>',
+        "<div id='sec-if-cpt-container'><p>Powered and protected by</p></div>",
+        (
+            '<script src="/.well-known/sbsd/8bc546?v=f2eb3a13&amp;t=838980076"></script>'
+            '<link rel="stylesheet" href="/BLWLO/b8/xM/fKia/Tr_v_UL/rk/Nzs8bBo5DBA/E1ogV0/JObStX">'
+            '<div id="sec-overlay" style="display:none;"><div id="sec-container"></div></div>'
+            "<title>Hotels by Hilton</title><main><h1>Hotels by Hilton</h1><p>Book direct.</p></main>"
+        ),
+    ],
+)
+def test_akamai_challenge_rejects_branding_or_sensor_without_interstitial_id(html: str) -> None:
+    assert not is_akamai_challenge(html), f"html={html!r}"
+    assert not is_fetch_challenge(html)
 
 
 @pytest.mark.parametrize(
@@ -370,8 +420,8 @@ def test_search_challenge_isolates_engine_specific_rules(
         )
 
 
-@pytest.mark.parametrize("fixture_name", ["cloudflare", "google-captcha"])
-def test_fetch_challenge_detects_cloudflare_and_google_html(fixture_name: str) -> None:
+@pytest.mark.parametrize("fixture_name", ["cloudflare", "google-captcha", "akamai-interstitial"])
+def test_fetch_challenge_detects_cloudflare_google_and_akamai_html(fixture_name: str) -> None:
     html = _load_fixture(fixture_name)
 
     assert is_fetch_challenge(html), f"fixture={fixture_name}"
