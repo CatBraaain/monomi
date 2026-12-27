@@ -3,16 +3,16 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import secrets
 import subprocess
 import sys
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
-from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
 
@@ -22,6 +22,7 @@ from monomi.browser.render import (
     ScrollNavigationTimeout,
     check_challenge,
     wait_for_settled_snapshot,
+    watch_documents,
 )
 from monomi.browser.session import (
     PAGE_OPERATION_ERRORS,
@@ -35,7 +36,7 @@ from monomi.serve.playwright_node import resolve_node_executable
 from monomi.signals import DeadlineExceededError, check_deadline
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Page, Request, Response, Route
+    from playwright.async_api import BrowserContext, ConsoleMessage, Page, Request, Response, Route
 
     from monomi.args import CrawlCommand
     from monomi.browser.session import SharedBrowserSession
@@ -196,15 +197,6 @@ async def execute_crawl(
         raise CrawlError("Shared browser disconnected")
     context = await session.browser.new_context()
     try:
-        # Keep the document URL before scripts can change it with history or a fragment.
-        await context.add_init_script("""Object.defineProperty(document, Symbol.for('monomi.url'), {
-            value: location.href
-        });
-        window.navigation?.addEventListener('navigate', event => {
-            if (!event.destination.sameDocument) {
-                document[Symbol.for('monomi.destination')] = event.destination.url;
-            }
-        });""")
         page = await context.new_page()
         start_url: str = await page.evaluate("url => new URL(url).href", options.url)
         check_deadline(deadline)
@@ -215,11 +207,44 @@ async def execute_crawl(
         crawler = _Crawler(context, options, host_pattern, deadline=deadline, progress=progress)
         if not await crawler.is_allowed(start_url):
             return crawler.progress
+        await context.add_init_script(_navigation_script(crawler.navigation_prefix))
         await context.route("**/*", crawler.route)
         await crawler.run(page, start_url, directory)
         return crawler.progress
     finally:
         await close_context_safely(context)
+
+
+def _navigation_script(prefix: str) -> str:
+    return """(() => {
+        if (window !== top) return;
+        Object.defineProperty(document, Symbol.for('monomi.url'), {value: location.href});
+        const notify = console.debug.bind(console);
+        if (performance.getEntriesByType('navigation')[0]?.redirectCount > 0) {
+            notify('PREFIXredirect');
+        }
+        if (!window.navigation) return;
+
+        const listen = window.addEventListener.bind(window);
+        function getter(prototype, name) {
+            return Function.call.bind(Object.getOwnPropertyDescriptor(prototype, name).get);
+        }
+        const destination = getter(NavigateEvent.prototype, 'destination');
+        const sameDocument = getter(NavigationDestination.prototype, 'sameDocument');
+        const url = getter(NavigationDestination.prototype, 'url');
+        let directURL;
+        function reportDestination(event) {
+            if (event.isTrusted && directURL) notify('PREFIX' + directURL);
+        }
+        listen('pagehide', reportDestination, true);
+        navigation.addEventListener('navigate', event => {
+            if (!event.isTrusted) return;
+            const target = destination(event);
+            if (sameDocument(target)) return;
+            directURL = url(target);
+            listen('pagehide', reportDestination, true);
+        }, true);
+    })();""".replace("PREFIX", prefix)
 
 
 def _extract_markdown(html: str, url: str) -> tuple[str | None, str | None]:
@@ -237,32 +262,6 @@ async def _read_document_snapshot(page: Page) -> tuple[str, str] | None:
         return page.url, html
     finally:
         await document.dispose()
-
-
-async def _redirect_chain(
-    response: Response, navigation_urls: dict[Request, str], landing_url: str
-) -> list[str]:
-    requests: list[Request] = []
-    request: Request | None = response.request
-    while request is not None:
-        requests.append(request)
-        request = request.redirected_from
-    if len(requests) < 2:
-        return []
-    requests.reverse()
-    chain = [navigation_urls.get(requests[0], requests[0].url)]
-    for source, target in pairwise(requests[:-1]):
-        redirect = await source.response()
-        location = redirect.headers.get("location", "") if redirect is not None else ""
-        _, delimiter, fragment = location.partition("#")
-        if delimiter:
-            encoded = quote(fragment, safe="!#$%&'()*+,-./:;=?@[\\]^_{|}", encoding="latin-1")
-            suffix = "#" + encoded
-        else:
-            inherited = urlsplit(chain[-1]).fragment
-            suffix = "#" + inherited.removeprefix("#") if inherited else ""
-        chain.append(target.url.partition("#")[0] + suffix)
-    return [*chain, landing_url]
 
 
 class _Crawler:
@@ -286,6 +285,7 @@ class _Crawler:
         self.pending: deque[Candidate] = deque()
         self.queued: set[str] = set()
         self.visits: dict[Page, _PageVisit] = {}
+        self.navigation_prefix = secrets.token_hex(32) + ":"
 
     def is_internal(self, url: str) -> bool:
         host = urlsplit(url).hostname or ""
@@ -339,12 +339,7 @@ class _Crawler:
             await route.continue_()
             return
         visit = self.visits[frame.page]
-        if request is not visit.initial_request:
-            # HTTP requests omit the fragment, and a later Location may replace it.
-            destination = await frame.evaluate("document[Symbol.for('monomi.destination')]")
-            if destination and destination.partition("#")[0] == request.url:
-                visit.navigation_urls[request] = destination
-        else:
+        if request is visit.initial_request:
             visit.navigation_urls[request] = visit.candidate.url
         started = await visit.reserve_route(request)
         try:
@@ -464,15 +459,23 @@ class _PageVisit:
         self.page = page
         self.crawler.visits[page] = self
         self.navigation_urls: dict[Request, str] = {}
+        self.redirected_requests: set[Request] = set()
+        self.automatic_destinations: dict[str, str] = {}
         self.redirects: set[str] = set()
         self.documents = PageDocuments(page)
+        self.responses = watch_documents(page)
         self.initial_request: Request | None = None
+        self.pending_document: Request | None = None
         self.open_timeout: asyncio.Timeout | None = None
-        page.on("request", self.record_initial_request)
+        page.on("request", self.record_request)
         page.on("response", self.record_response)
+        page.on("console", self.record_navigation)
 
-    def record_initial_request(self, request: Request) -> None:
-        if self.initial_request is None and request.is_navigation_request():
+    def record_request(self, request: Request) -> None:
+        if not request.is_navigation_request() or request.frame != self.page.main_frame:
+            return
+        self.pending_document = request
+        if self.initial_request is None:
             self.initial_request = request
 
     async def reserve_route(self, request: Request) -> asyncio.Event:
@@ -505,6 +508,30 @@ class _PageVisit:
             elapsed_sec = (timing["responseStart"] - timing["requestStart"]) / 1000
             self.crawler.robots.record_page_start(request.url, elapsed_sec=elapsed_sec)
 
+    def record_navigation(self, message: ConsoleMessage) -> None:
+        prefix = self.crawler.navigation_prefix
+        request = self.pending_document
+        if (
+            request is None
+            or message.page != self.page
+            or message.worker is not None
+            or message.type != "debug"
+            or not message.text.startswith(prefix)
+        ):
+            return
+        if message.text == prefix + "redirect":
+            self.pending_document = None
+            if request is self.initial_request or request in self.navigation_urls:
+                self.redirected_requests.add(request)
+            return
+        direct_url = message.text[len(prefix) :]
+        try:
+            parsed = urlsplit(direct_url)
+        except ValueError:
+            return
+        if parsed.scheme in ("http", "https") and parsed.hostname:
+            self.navigation_urls[request] = direct_url
+
     def take_document(self) -> tuple[str, str] | None:
         document, self.document = self.document, None
         return document
@@ -536,13 +563,13 @@ class _PageVisit:
                 await self.page.close()
 
     async def read(self) -> tuple[str, str] | None:
-        found_on, depth = await self.open_page()
+        found_on = await self.open_page()
         try:
             url, html = await wait_for_settled_snapshot(
                 self.documents,
                 self.crawler.deadline,
                 read_snapshot=_read_document_snapshot,
-                collect_links=partial(self.collect_links, depth, found_on),
+                collect_links=partial(self.collect_links, self.candidate.depth, found_on),
             )
         except ScrollNavigationTimeout as exc:
             await self.check_navigations()
@@ -550,6 +577,7 @@ class _PageVisit:
         except PageChallenge:
             await self.check_navigations()
             raise
+
         await self.check_navigations()
         if self.crawler.options.format == "links":
             return None
@@ -559,7 +587,7 @@ class _PageVisit:
         title, body = await asyncio.to_thread(_extract_markdown, html, url)
         return url, format_camoufox_markdown(url, body or "", title)
 
-    async def open_page(self) -> tuple[str, Depth]:
+    async def open_page(self) -> str:
         crawler = self.crawler
         url = self.candidate.url
         skipped = await crawler.robots.reserve_open(url)
@@ -580,49 +608,47 @@ class _PageVisit:
             if not dispatched.is_set() and self.initial_request is None:
                 skipped.set()
         if response is None:
-            return url, self.candidate.depth
-        responses = self.documents.committed
-        if responses and responses[0][1] is response:
-            url, _ = responses.popleft()
-        return await self.check_response(response, url)
+            return url
+        if self.responses and await self.responses[0][1] is response:
+            url, _ = self.responses.popleft()
+        self.check_response(response, url)
+        return url
 
     async def check_navigations(self) -> None:
-        while self.documents.committed:
-            url, response = self.documents.committed.popleft()
-            await self.check_response(response, url)
+        for _ in range(len(self.responses)):
+            url, navigation = self.responses.popleft()
+            response = await navigation
+            if response is not None:
+                self.automatic_destinations[url] = self.check_response(response, url)
         error = self.documents.http_error
         if error is not None:
             raise CrawlError(f"{error.url}: http {error.status}")
 
-    async def check_response(self, response: Response, url: str) -> tuple[str, Depth]:
-        crawler = self.crawler
-        candidate = self.candidate
-        depth = candidate.depth
-        chain = await _redirect_chain(response, self.navigation_urls, url)
-        if chain:
-            crawler.visited.add(chain[0])
-        for target in chain[1:]:
-            parsed = urlsplit(target)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname:
-                raise CrawlError(f"redirect to invalid URL: {target}")
-            depth = crawler.classify(
-                target,
-                candidate.parent_depth or Depth(),
-                root_redirect=self.is_start,
+    def check_response(self, response: Response, url: str) -> str:
+        request = response.request
+        source = request
+        while source.redirected_from is not None:
+            source = source.redirected_from
+        if source is self.initial_request:
+            source_url = self.candidate.url
+        else:
+            source_url = self.navigation_urls.get(
+                request, source.url if source is not request else url
             )
-            if not crawler.is_within_depth(target, depth):
-                raise CrawlError(f"redirect outside crawl range: {target}")
-            if not crawler.passes_url_filter(target):
-                raise CrawlError(f"redirect excluded by URL filter: {target}")
-            if target in crawler.visited and target not in self.previous_redirects:
+        if source is not request or source_url != url or request in self.redirected_requests:
+            visited = self.crawler.visited
+            visited.add(source_url)
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise CrawlError(f"redirect to invalid URL: {url}")
+            if url in visited and url not in self.previous_redirects:
                 raise _AlreadyVisited
-            self.previous_redirects.discard(target)
-            self.redirects.add(target)
-            crawler.visited.add(target)
-            url = target
+            self.previous_redirects.discard(url)
+            self.redirects.add(url)
+            visited.add(url)
         if 400 <= response.status <= 599:
             raise CrawlError(f"{url}: http {response.status}")
-        return url, depth
+        return source_url
 
     async def collect_links(self, parent: Depth, initial_url: str) -> None:
         await self.check_navigations()
@@ -651,12 +677,13 @@ class _PageVisit:
         found_on, html, links = snapshot
         check_challenge(found_on, html)
         follow_links = True
-        if found_on != initial_url:
+        if found_on in self.automatic_destinations or found_on != initial_url:
+            direct_url = self.automatic_destinations.get(found_on, found_on)
             parent = self.crawler.classify(
-                found_on, self.candidate.parent_depth or Depth(), root_redirect=self.is_start
+                direct_url, self.candidate.parent_depth or Depth(), root_redirect=self.is_start
             )
-            is_http = urlsplit(found_on).scheme in ("http", "https")
-            follow_links = is_http and self.crawler.may_visit(found_on, parent)
+            is_http = urlsplit(direct_url).scheme in ("http", "https")
+            follow_links = is_http and self.crawler.may_visit(direct_url, parent)
         for url, text in links:
             if not await self.crawler.is_allowed(url):
                 continue

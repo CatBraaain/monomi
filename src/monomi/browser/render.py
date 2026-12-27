@@ -39,7 +39,6 @@ class ScrollNavigationTimeout(TimeoutError):
 class PageDocuments:
     def __init__(self, page: Page) -> None:
         self.page = page
-        self.committed: deque[tuple[str, Response]] = deque()
         self.http_error: Response | None = None
         self._pending: Response | None = None
         self._awaiting_commit: Request | None = None
@@ -77,6 +76,13 @@ class PageDocuments:
 
     def _on_response(self, response: Response) -> None:
         if response.request.is_navigation_request() and response.frame == self.page.main_frame:
+            if response.status in (204, 205):
+                if self._scroll_scope is not None and response.request is self._awaiting_commit:
+                    self._awaiting_commit = None
+                    self._unconfirmed_at = anyio.current_time()
+                    self._scroll_scope.deadline = float("inf")
+                    self._ready.set()
+                return
             self._pending = response
             if 400 <= response.status <= 599 and self.http_error is None:
                 self.http_error = response
@@ -87,7 +93,6 @@ class PageDocuments:
         previous_scheme = self._scheme
         self._scheme = frame.url.partition(":")[0]
         if self._pending is not None:
-            self.committed.append((frame.url, self._pending))
             if self._pending.request is self._awaiting_commit:
                 self._awaiting_commit = None
             self._pending = None
@@ -154,6 +159,42 @@ class PageDocuments:
             await self._wait_for_document()
             if document_number == self._document_number:
                 return result
+
+
+def watch_documents(page: Page) -> deque[tuple[str, asyncio.Task[Response | None]]]:
+    documents: deque[tuple[str, asyncio.Task[Response | None]]] = deque()
+    pending: asyncio.Task[Response | None] | None = None
+
+    def watch_next_navigation() -> None:
+        nonlocal pending
+
+        def record(url: str) -> bool:
+            documents.append((url, task))
+            watch_next_navigation()
+            return True
+
+        navigation = page.main_frame.expect_navigation(url=record, wait_until="commit", timeout=0)
+
+        async def committed_response() -> Response | None:
+            try:
+                async with navigation as event:
+                    return await event.value
+            except PlaywrightError:
+                if pending is task:
+                    return None
+                raise
+
+        task = asyncio.create_task(committed_response())
+        pending = task
+
+    def on_response(response: Response) -> None:
+        if not response.request.is_navigation_request() or response.frame != page.main_frame:
+            return
+        if pending is None or pending.done():
+            watch_next_navigation()
+
+    page.on("response", on_response)
+    return documents
 
 
 async def retry_on_navigation[**P, T](

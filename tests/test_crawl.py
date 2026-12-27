@@ -6,7 +6,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
@@ -30,6 +31,7 @@ from monomi.crawl import (
     CrawlError,
     CrawlProgress,
     Depth,
+    _AlreadyVisited,
     _Crawler,
     _PageVisit,
     execute_crawl,
@@ -38,10 +40,12 @@ from monomi.crawl import (
 from monomi.fetch.camoufox_backend import fetch_via_camoufox
 from monomi.fetch.types import BackendFailedError
 
+type SiteResponse = tuple[int, dict[str, str], str]
+
 
 class Site:
     def __init__(self) -> None:
-        self.pages: dict[str, tuple[int, dict[str, str], str]] = {}
+        self.pages: dict[str, SiteResponse | Callable[[Message], SiteResponse]] = {}
         self.requests: list[tuple[str, str]] = []
         self.started: dict[str, float] = {}
         self.first_started: dict[str, float] = {}
@@ -55,7 +59,11 @@ class Site:
                 site.first_started.setdefault(self.path, site.started[self.path])
                 site.requests.append((self.headers.get("Host", ""), self.path))
                 time.sleep(site.delays.get(self.path, 0))
-                status, headers, body = site.pages.get(self.path, (200, {}, ""))
+                page = site.pages.get(self.path, (200, {}, ""))
+                if isinstance(page, tuple):
+                    status, headers, body = page
+                else:
+                    status, headers, body = page(self.headers)
                 self.send_response(status)
                 for name, value in headers.items():
                     self.send_header(name, value)
@@ -242,7 +250,7 @@ async def test_external_redirect_to_a_robots_disallowed_url_reads_the_landing_pa
     result = await crawl_result(browser, site.internal, respect_robots=True, external_depth="1")
 
     landing = site.external + "/forbidden"
-    assert [page["url"] for page in result.pages] == [landing]
+    assert [page["url"] for page in result.pages] == [landing, site.external + "/visible"]
     assert result.pages[0]["body"].startswith(f"# Landing\n\n- URL: {landing}")
     assert result.link_records() == [
         {"url": site.external + "/visible", "text": "visible", "found_on": landing}
@@ -366,19 +374,28 @@ async def test_frame_resource_renders_parent_link_and_can_auto_navigate(
     assert "/next-frame" in requested_paths(site)
 
 
-async def test_external_redirect_target_is_not_read_or_a_dom_link(
+async def test_external_redirect_is_read_without_following_external_links(
     browser: Any, site: Site, capsys: Any
 ) -> None:
     site.html("/", "<a href='/redirect'>redirect</a>")
-    site.redirect("/redirect", site.external + "/forbidden")
-    site.html("/forbidden", "<a href='/leak'>leak</a>")
-    urls = await crawl(browser, site.internal)
-    assert urls == [site.internal + "/redirect"]
-    assert requested_paths(site) == ["/", "/redirect", "/forbidden"]
-    assert (
-        f"Warning: {site.internal}/redirect: "
-        f"redirect outside crawl range: {site.external}/forbidden"
-    ) in capsys.readouterr().err
+    site.redirect("/redirect", site.external + "/middle")
+    site.redirect("/middle", "/landing")
+    site.html("/landing", f"<a href='/outside'>out</a><a href='{site.internal}/inside'>in</a>")
+
+    result = await crawl_result(browser, site.internal, format="html")
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/",
+        site.external + "/landing",
+        site.internal + "/inside",
+    ]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + "/redirect",
+        site.external + "/outside",
+        site.internal + "/inside",
+    ]
+    assert requested_paths(site) == ["/", "/redirect", "/middle", "/landing", "/inside"]
+    assert capsys.readouterr().err == ""
 
 
 async def test_route_continues_allowed_main_frame_navigation_with_the_browser() -> None:
@@ -395,7 +412,7 @@ async def test_route_continues_allowed_main_frame_navigation_with_the_browser() 
     options = validate_options(CrawlCommand(url="https://example.com"))
     crawler = _Crawler(cast(BrowserContext, MagicMock()), options, re.compile(r"^example\.com$"))
     visit = _PageVisit(crawler, cast(Page, page), Candidate(options.url, Depth(), None))
-    visit.record_initial_request(route.request)
+    visit.record_request(route.request)
 
     await crawler.route(cast(Route, route))
 
@@ -404,30 +421,34 @@ async def test_route_continues_allowed_main_frame_navigation_with_the_browser() 
     assert visit.navigation_urls[route.request] == options.url
 
 
-async def test_redirect_chain_visits_in_range(browser: Any, site: Site) -> None:
+async def test_redirect_chain_counts_as_one_visit(browser: Any, site: Site) -> None:
     site.redirect("/", "/second")
     site.redirect("/second", "/final")
-    site.html("/final", "<a href='/child'>child</a>")
-    urls = await crawl(browser, site.internal, depth="1", limit="1")
-    assert urls == [site.internal + "/child"]
-    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
-        "/",
-        "/second",
-        "/final",
-    ]
+    site.html("/final", "<a href='/child'>child</a><a href='/other'>other</a>")
+
+    urls = await crawl(browser, site.internal, depth="1", limit="2")
+
+    assert urls == [site.internal + "/child", site.internal + "/other"]
+    assert requested_paths(site) == ["/", "/second", "/final", "/child"]
 
 
-async def test_candidate_redirect_uses_discovering_page_depth(browser: Any, site: Site) -> None:
+async def test_redirects_preserve_both_depths_across_hosts(browser: Any, site: Site) -> None:
     site.html("/", "<a href='/redirect'>redirect</a>")
-    site.redirect("/redirect", "/target")
-    site.html("/target", "<a href='/deep'>deep</a>")
-    urls = await crawl(browser, site.internal, depth="1")
-    assert urls == [site.internal + "/redirect", site.internal + "/deep"]
-    assert [path for _, path in site.requests if path != "/favicon.ico"] == [
-        "/",
-        "/redirect",
-        "/target",
+    site.redirect("/redirect", site.external + "/target")
+    site.html("/target", f"<a href='{site.internal}/deep'>deep</a><a href='/next'>next</a>")
+    site.redirect("/next", site.internal + "/back")
+    site.html("/back", f"<a href='/internal'>in</a><a href='{site.external}/external'>out</a>")
+
+    urls = await crawl(browser, site.internal, depth="1", external_depth="1")
+
+    assert urls == [
+        site.internal + "/redirect",
+        site.internal + "/deep",
+        site.external + "/next",
+        site.internal + "/internal",
+        site.external + "/external",
     ]
+    assert requested_paths(site) == ["/", "/redirect", "/target", "/next", "/back"]
 
 
 async def test_redirect_preserves_fragment_when_location_has_none(browser: Any, site: Site) -> None:
@@ -447,52 +468,53 @@ async def test_redirect_preserves_fragment_when_location_has_none(browser: Any, 
     assert [path for _, path in site.requests if path != "/favicon.ico"] == ["/", "/final"]
 
 
-@pytest.mark.parametrize(
-    ("first_location", "excluded"),
-    [
-        ("/middle#", "/landing"),
-        ("/middle#", "/middle#"),
-        ("/middle##", "/landing#"),
-        ("/middle##", "/middle##"),
-        ("/landing#", "/landing#"),
-    ],
-)
-async def test_redirect_filter_distinguishes_explicit_and_inherited_empty_fragments(
-    browser: Any, site: Site, first_location: str, excluded: str
-) -> None:
-    site.redirect("/", first_location)
-    site.redirect("/middle", "/landing")
-    site.html("/landing", "<a href='/leak'>leak</a>")
-
-    with pytest.raises(CrawlError, match=f"redirect excluded by URL filter: .*{excluded}$"):
-        await crawl(browser, site.internal, exclude_url_regex=f"{excluded}$")
-
-    assert requested_paths(site) == (
-        ["/", "/middle", "/landing"] if first_location.startswith("/middle") else ["/", "/landing"]
-    )
-
-
-async def test_intermediate_redirects_inherit_fragments_like_the_browser(
+async def test_redirect_ignores_an_excluded_intermediate_fragment_with_raw_header_bytes(
     browser: Any, site: Site
 ) -> None:
-    site.redirect("/middle", "/inherited")
-    site.redirect("/inherited", "/next")
-    site.redirect("/next", "/landing#replacement")
-    site.html("/landing", "Landing")
+    site.redirect("/", "/middle#x\xa0")
+    site.redirect("/middle", "/landing")
+    site.html("/landing", "<a href='/middle#x'>shorter fragment</a>")
 
-    for fragment, expected in [
-        ("###", "/next#"),
-        ("###section", "/next#section"),
-        ("#part##section", "/next#part##section"),
-        ("#%23section", "/next#%23section"),
-        ("#text with space", "/next#text%20with%20space"),
-        ("#a\tb", "/next#a%09b"),
-        ("#\xe9", "/next#%E9"),
-    ]:
-        site.redirect("/", "/middle" + fragment)
-        pattern = re.escape(expected) + "$"
-        with pytest.raises(CrawlError, match="redirect excluded by URL filter: .*" + pattern):
-            await crawl(browser, site.internal, exclude_url_regex=pattern)
+    result = await crawl_result(
+        browser, site.internal, exclude_url_regex=r"/middle#x%A0$", format="html"
+    )
+
+    landings = [site.internal + "/landing#x%A0", site.internal + "/landing#x"]
+    assert [page["url"] for page in result.pages] == landings
+    assert result.link_records() == [
+        {"url": site.internal + "/middle#x", "text": "shorter fragment", "found_on": landing}
+        for landing in landings
+    ]
+    assert requested_paths(site) == ["/", "/middle", "/landing", "/middle", "/landing"]
+
+
+async def test_only_redirect_endpoints_count_as_visited(browser: Any, site: Site) -> None:
+    site.redirect("/", "/middle")
+    site.redirect("/middle", "/landing")
+    site.html(
+        "/landing",
+        "<a href='/'>start</a><a href='/middle'>middle</a><a href='/landing'>landing</a>",
+    )
+
+    result = await crawl_result(browser, site.internal, format="html")
+
+    assert [page["url"] for page in result.pages] == [site.internal + "/landing"]
+    assert requested_paths(site) == ["/", "/middle", "/landing", "/middle", "/landing"]
+
+
+def test_a_visited_intermediate_url_does_not_hide_a_new_landing() -> None:
+    options = validate_options(CrawlCommand(url="https://example.com/"))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    visit = _PageVisit(crawler, MagicMock(), Candidate(options.url, Depth(), None))
+    source = MagicMock(url=options.url, redirected_from=None)
+    middle = MagicMock(url=options.url + "middle", redirected_from=source)
+    landing = options.url + "landing"
+    response = MagicMock(request=MagicMock(url=landing, redirected_from=middle), status=200)
+    crawler.visited.update([options.url, middle.url])
+
+    visit.check_response(response, landing)
+
+    assert landing in crawler.visited
 
 
 @pytest.mark.parametrize(
@@ -806,7 +828,7 @@ async def test_scroll_aborting_a_request_does_not_restore_the_old_document(
 
 @pytest.mark.parametrize(
     ("status", "excluded", "reason", "attempts"),
-    [(200, None, "timeout", 2), (503, None, "http 503", 1), (200, "/middle#tag$", "excluded", 1)],
+    [(200, None, "timeout", 2), (503, None, "http 503", 1), (200, "/middle#tag$", "timeout", 2)],
 )
 async def test_scroll_timeout_checks_redirects_without_running_script_on_the_stalled_page(
     browser: Any,
@@ -1001,75 +1023,248 @@ async def test_automatic_navigation_to_an_http_error_fails_without_retry(
     assert requested_paths(site) == ["/", "/missing"]
 
 
-async def test_automatic_navigation_checks_intermediate_http_redirects(
-    browser: Any, site: Site
-) -> None:
-    site.html("/", "<script>location.href='/alias'</script>")
-    site.redirect("/alias", "/excluded")
-    site.redirect("/excluded", "/landing")
-    site.html("/landing", "<a href='/leak'>leak</a>")
-
-    with pytest.raises(CrawlError, match="redirect excluded by URL filter"):
-        await crawl(browser, site.internal, exclude_url_regex="/excluded")
-    assert requested_paths(site) == ["/", "/alias", "/excluded", "/landing"]
-
-
-@pytest.mark.parametrize("excluded_fragment", ["A", "B"])
-async def test_automatic_redirect_inherits_the_fragment_until_location_replaces_it(
-    browser: Any, site: Site, excluded_fragment: str
+@pytest.mark.parametrize(
+    ("excluded", "follow_child"),
+    [("/alias#A$", False), ("/middle#A$", True), ("/landing#B$", True)],
+)
+async def test_automatic_navigation_filters_the_direct_url_before_http_redirects(
+    browser: Any, site: Site, excluded: str, follow_child: bool
 ) -> None:
     site.html("/", "<script>location.href='/alias#A'</script>")
     site.redirect("/alias", "/middle")
     site.redirect("/middle", "/landing#B")
-    site.html("/landing", "<a href='/alias#A'>alias</a>")
-    excluded = f"/middle#{excluded_fragment}$"
+    site.html(
+        "/landing",
+        "<a href='/alias#A'>alias</a><a href='/landing#B'>landing</a><a href='/child'>child</a>",
+    )
 
-    if excluded_fragment == "A":
-        with pytest.raises(CrawlError, match="redirect excluded by URL filter: .*/middle#A"):
-            await crawl(browser, site.internal, exclude_url_regex=excluded)
-    else:
-        result = await crawl_result(
-            browser, site.internal, exclude_url_regex=excluded, format="html"
-        )
-        assert [page["url"] for page in result.pages] == [site.internal + "/landing#B"]
-        assert result.link_records() == [
-            {
-                "url": site.internal + "/alias#A",
-                "text": "alias",
-                "found_on": site.internal + "/landing#B",
-            }
-        ]
-    assert requested_paths(site) == ["/", "/alias", "/middle", "/landing"]
+    result = await crawl_result(browser, site.internal, exclude_url_regex=excluded, format="html")
+
+    landing = site.internal + "/landing#B"
+    child = site.internal + "/child"
+    expected_pages = [landing, child] if follow_child else [landing]
+    assert [page["url"] for page in result.pages] == expected_pages
+    assert result.link_records() == [
+        {"url": site.internal + "/alias#A", "text": "alias", "found_on": landing},
+        {"url": landing, "text": "landing", "found_on": landing},
+        {"url": child, "text": "child", "found_on": landing},
+    ]
+    expected_requests = ["/", "/alias", "/middle", "/landing"] + (
+        ["/child"] if follow_child else []
+    )
+    assert requested_paths(site) == expected_requests
 
 
-@pytest.mark.parametrize("automatic", [False, True])
-async def test_redirect_filter_uses_the_browser_encoded_location_fragment(
-    browser: Any, site: Site, automatic: bool
+@pytest.mark.parametrize(
+    ("direct_host", "external_depth", "followed"),
+    [
+        ("internal", None, ["/inside"]),
+        ("external", None, []),
+        ("internal", "1", ["/inside", "/outside"]),
+        ("external", "1", ["/inside"]),
+    ],
+)
+async def test_automatic_navigation_uses_the_direct_host_for_start_depth(
+    browser: Any, site: Site, direct_host: str, external_depth: str | None, followed: list[str]
 ) -> None:
-    site.html("/", "<script>location.href='/alias'</script>")
-    site.redirect("/alias", "/middle#text with space")
-    site.redirect("/middle", "/landing#final")
-    site.html("/landing", "<a href='/leak'>leak</a>")
-    start = site.internal if automatic else site.internal + "/alias"
+    direct, target = (
+        (site.internal, site.external)
+        if direct_host == "internal"
+        else (site.external, site.internal)
+    )
+    site.html("/", f"<script>location.href='{direct}/alias'</script>")
+    site.redirect("/alias", target + "/landing")
+    site.html(
+        "/landing",
+        f"<a href='{site.internal}/inside'>in</a><a href='{site.external}/outside'>out</a>",
+    )
 
-    with pytest.raises(
-        CrawlError, match="redirect excluded by URL filter: .*/middle#text%20with%20space"
-    ):
-        await crawl(browser, start, exclude_url_regex="/middle#text%20with%20space$")
-    assert requested_paths(site)[-3:] == ["/alias", "/middle", "/landing"]
+    urls = await crawl(browser, site.internal, depth="1", external_depth=external_depth)
+
+    assert urls == [site.internal + "/inside", site.external + "/outside"]
+    assert requested_paths(site) == ["/", "/alias", "/landing", *followed]
 
 
-async def test_automatic_redirect_marks_its_source_and_landing_page_visited(
+@pytest.mark.parametrize("direct_host", ["internal", "external"])
+async def test_automatic_navigation_counts_from_the_page_that_discovered_the_candidate(
+    browser: Any, site: Site, direct_host: str
+) -> None:
+    if direct_host == "internal":
+        direct, target = site.internal, site.external
+        depth, external_depth = "2", "1"
+    else:
+        direct, target = site.external, site.internal
+        depth, external_depth = "1", "2"
+    site.html("/", f"<a href='{direct}/parent'>parent</a>")
+    site.html("/parent", f"<a href='{target}/script'>script</a>")
+    site.html("/script", f"<script>location.href='{direct}/alias'</script>")
+    site.redirect("/alias", target + "/landing")
+    site.html("/landing", f"<a href='{direct}/deep'>deep</a><a href='/child'>child</a>")
+
+    urls = await crawl(browser, site.internal, depth=depth, external_depth=external_depth)
+
+    assert urls == [direct + "/parent", target + "/script", direct + "/deep", target + "/child"]
+    assert requested_paths(site) == ["/", "/parent", "/script", "/alias", "/landing", "/child"]
+
+
+async def test_automatic_navigation_skips_an_already_visited_http_landing(
     browser: Any, site: Site
 ) -> None:
-    site.html("/", "<script>location.href='/alias'</script>")
+    site.html("/", "<a href='/landing'>landing</a><a href='/script'>script</a>")
+    site.html("/landing", "<title>Landing</title>")
+    site.html("/script", "<script>location.href='/alias'</script>")
     site.redirect("/alias", "/landing")
-    site.html("/landing", "<a href='/alias'>alias</a><a href='/landing'>landing</a>")
 
-    urls = await crawl(browser, site.internal)
+    result = await crawl_result(browser, site.internal, format="html")
 
-    assert urls == [site.internal + "/alias", site.internal + "/landing"]
-    assert requested_paths(site) == ["/", "/alias", "/landing"]
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/",
+        site.internal + "/landing",
+    ]
+    assert requested_paths(site) == ["/", "/landing", "/script", "/alias", "/landing"]
+
+
+@pytest.mark.parametrize("scope", ["external", "excluded"])
+async def test_automatic_navigation_back_to_the_initial_landing_rechecks_its_scope(
+    browser: Any, site: Site, scope: str
+) -> None:
+    if scope == "external":
+        landing = site.external + "/landing"
+        destination = "/landing"
+        excluded = None
+        expected_requests = ["/", "/landing", "/landing"]
+    else:
+        landing = site.internal + "/landing"
+        destination = "/other"
+        excluded = "/landing$"
+        site.html("/other", "<script>location.replace('/landing')</script>")
+        expected_requests = ["/", "/landing", "/other", "/landing"]
+    site.redirect("/", landing)
+    site.html(
+        "/landing",
+        f"""<script>
+        if (!sessionStorage.returned) {{
+            sessionStorage.returned = 'yes';
+            location.replace('{destination}');
+        }} else {{
+            document.write('<a href="{site.internal}/child">child</a>');
+        }}
+        </script>""",
+    )
+
+    result = await crawl_result(browser, site.internal, exclude_url_regex=excluded, format="html")
+
+    assert [page["url"] for page in result.pages] == [landing]
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": landing}
+    ]
+    assert requested_paths(site) == expected_requests
+
+
+async def test_same_document_changes_keep_the_initial_http_landing_in_scope(
+    browser: Any, site: Site
+) -> None:
+    landing = site.external + "/landing"
+    site.redirect("/", landing)
+    site.html(
+        "/landing",
+        f"""<script>history.replaceState({{}}, '', '/visible'); location.hash = 'section';</script>
+        <a href="{site.internal}/child">child</a>""",
+    )
+
+    result = await crawl_result(browser, site.internal, format="html")
+
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": landing}
+    ]
+    assert requested_paths(site) == ["/", "/landing", "/child"]
+
+
+@pytest.mark.parametrize("status", [204, 205, 302])
+async def test_history_change_before_document_commit_keeps_the_current_document_in_scope(
+    browser: Any, site: Site, status: int
+) -> None:
+    site.redirect("/", "/blocked")
+    site.html(
+        "/blocked",
+        """<div style="height: 500vh"></div>
+        <script>
+        onscroll = () => {
+            onscroll = null;
+            location.replace('/alias');
+            const timer = setInterval(() => {
+                if (!document.cookie.includes('redirected=1')) return;
+                clearInterval(timer);
+                history.replaceState({}, '', '/blocked');
+                document.body.insertAdjacentHTML('beforeend', '<a href="/child">child</a>');
+            }, 20);
+        };
+        </script>""",
+    )
+    headers = {"Set-Cookie": "redirected=1; Path=/"}
+    expected_requests = ["/", "/blocked", "/alias"]
+    expected_document = "/blocked"
+    if status == 302:
+        headers["Location"] = "/end"
+        site.delays["/end"] = 1.15
+        site.pages["/end"] = (204, {}, "")
+        expected_requests.append("/end")
+    site.pages["/alias"] = (status, headers, "")
+
+    result = await crawl_result(
+        browser, site.internal, exclude_url_regex="/blocked$", format="html"
+    )
+
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": site.internal + "/blocked"}
+    ]
+    assert [page["url"] for page in result.pages] == [
+        site.internal + expected_document,
+        site.internal + "/child",
+    ]
+    assert requested_paths(site) == [*expected_requests, "/child"]
+
+
+async def test_history_change_on_pagehide_does_not_consume_the_next_document_response(
+    browser: Any, site: Site
+) -> None:
+    site.redirect("/", "/blocked")
+    site.html(
+        "/blocked",
+        """<div style="height: 500vh"></div>
+        <script>
+        onpagehide = () => history.replaceState({}, '', '/blocked');
+        onscroll = () => location.replace('/alias');
+        </script>""",
+    )
+    site.redirect("/alias", "/end#final")
+    site.html("/end", "<a href='/child'>child</a>")
+
+    result = await crawl_result(
+        browser, site.internal, exclude_url_regex="/blocked$", format="html"
+    )
+
+    landing = site.internal + "/end#final"
+    assert [page["url"] for page in result.pages] == [landing, site.internal + "/child"]
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": landing}
+    ]
+    assert requested_paths(site) == ["/", "/blocked", "/alias", "/end", "/child"]
+
+
+async def test_redirect_status_without_location_can_be_the_landing_document(
+    browser: Any, site: Site
+) -> None:
+    site.redirect("/", "/landing#section")
+    site.pages["/landing"] = (302, {"Content-Type": "text/html"}, "<a href='/child'>child</a>")
+
+    result = await crawl_result(browser, site.internal, limit="1", format="html")
+
+    landing = site.internal + "/landing#section"
+    assert [page["url"] for page in result.pages] == [landing]
+    assert result.link_records() == [
+        {"url": site.internal + "/child", "text": "child", "found_on": landing}
+    ]
 
 
 @pytest.mark.parametrize("respect_robots", [False, True])
@@ -1692,35 +1887,35 @@ async def test_url_filters_do_not_apply_to_the_start_url(browser: Any, site: Sit
     ]
 
 
-async def test_redirect_target_failing_the_url_filter_fails_only_that_visit(
+async def test_url_filters_apply_to_links_but_not_redirect_destinations(
     browser: Any, site: Site, capsys: Any
 ) -> None:
-    site.html("/", "<a href='/alias'>alias</a><a href='/good'>good</a>")
-    site.redirect("/alias", "/filtered")
-    site.html("/filtered", "<a href='/never'>never</a>")
-    site.html("/good", "<a href='/found'>found</a>")
+    site.html("/", "<a href='/alias'>alias</a>")
+    site.redirect("/alias", "/middle")
+    site.redirect("/middle", "/landing")
+    site.html(
+        "/landing",
+        "<a href='/child'>child</a><a href='/child-blocked'>blocked</a><a href='/other'>other</a>",
+    )
 
-    result = await crawl_result(browser, site.internal, depth="1", exclude_url_regex=r"/filtered")
+    result = await crawl_result(
+        browser,
+        site.internal,
+        include_url_regex=r"/(alias|child)",
+        exclude_url_regex=r"/(middle|landing|child-blocked)",
+        format="html",
+    )
 
     assert [page["url"] for page in result.pages] == [
         site.internal + "/",
-        site.internal + "/good",
+        site.internal + "/landing",
+        site.internal + "/child",
     ]
-    assert (
-        f"Warning: {site.internal}/alias: redirect excluded by URL filter: {site.internal}/filtered"
-    ) in capsys.readouterr().err
-    assert requested_paths(site) == ["/", "/alias", "/filtered", "/good"]
-
-
-async def test_start_redirect_target_failing_the_url_filter_is_fatal(
-    browser: Any, site: Site
-) -> None:
-    site.redirect("/", "/filtered")
-    site.html("/filtered", "<a href='/never'>never</a>")
-
-    with pytest.raises(CrawlError, match="redirect excluded by URL filter"):
-        await crawl(browser, site.internal, exclude_url_regex=r"/filtered")
-    assert requested_paths(site) == ["/", "/filtered"]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + path for path in ("/alias", "/child", "/child-blocked", "/other")
+    ]
+    assert requested_paths(site) == ["/", "/alias", "/middle", "/landing", "/child"]
+    assert capsys.readouterr().err == ""
 
 
 async def test_robots_still_checks_links_kept_collect_only_by_the_url_filter(
@@ -2087,11 +2282,26 @@ async def test_cli_json_preserves_rendered_link_text_and_visited_sources(
     ]
 
 
-async def test_start_redirect_outside_scope_is_fatal(browser: Any, site: Site) -> None:
-    site.redirect("/", site.external + "/forbidden")
-    with pytest.raises(CrawlError, match="outside crawl range"):
-        await crawl(browser, site.internal)
-    assert requested_paths(site) == ["/", "/forbidden"]
+async def test_start_redirect_keeps_the_start_depth_and_bypasses_filters(
+    browser: Any, site: Site
+) -> None:
+    site.redirect("/", site.external + "/landing")
+    site.html("/landing", "<a href='/child'>child</a>")
+
+    result = await crawl_result(
+        browser,
+        site.internal,
+        external_depth="1",
+        include_url_regex="/child",
+        exclude_url_regex="/landing",
+        format="html",
+    )
+
+    assert [page["url"] for page in result.pages] == [
+        site.external + "/landing",
+        site.external + "/child",
+    ]
+    assert requested_paths(site) == ["/", "/landing", "/child"]
 
 
 def requested_paths(site: Site) -> list[str]:
@@ -2248,6 +2458,164 @@ def worker_opens(site: Site, monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
     monkeypatch.setattr(Page, "goto", record_open)
     return starts
+
+
+@pytest.fixture
+def forwarding_worker(site: Site) -> None:
+    site.pages["/worker.js"] = (
+        200,
+        {"Content-Type": "text/javascript"},
+        "self.addEventListener('fetch', event => event.respondWith(fetch(event.request)));",
+    )
+
+
+@pytest.mark.parametrize("with_worker", [False, True])
+async def test_document_open_preserves_the_direct_url_before_a_redirect(
+    browser: Any, site: Site, forwarding_worker: None, with_worker: bool
+) -> None:
+    register = ""
+    if with_worker:
+        register = """await navigator.serviceWorker.register('/worker.js');
+                      await navigator.serviceWorker.ready;"""
+    site.html(
+        "/",
+        f"""<script>onload = async () => {{
+            {register}
+            document.open();
+            document.write('<title>Rewritten</title>');
+            document.close();
+            location.replace('/alias#A');
+        }}</script>""",
+    )
+    site.redirect("/alias", "/landing#B")
+    site.html("/landing", "<a href='/alias#A'>alias</a><a href='/next'>next</a>")
+
+    result = await crawl_result(browser, site.internal, limit="2", format="html")
+
+    assert [page["url"] for page in result.pages] == [
+        site.internal + "/landing#B",
+        site.internal + "/next",
+    ]
+    assert [path for path in requested_paths(site) if path != "/worker.js"] == [
+        "/",
+        "/alias",
+        "/landing",
+        "/next",
+    ]
+
+
+def test_worker_self_redirect_is_skipped_when_pagehide_precedes_the_response() -> None:
+    options = validate_options(CrawlCommand(url="https://example.com/"))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    page = MagicMock()
+    visit = _PageVisit(crawler, page, Candidate(options.url, Depth(), None))
+    alias = options.url + "alias"
+    initial = MagicMock(url=options.url, frame=page.main_frame, redirected_from=None)
+    initial.is_navigation_request.return_value = True
+    landing = MagicMock(url=alias, frame=page.main_frame, redirected_from=None)
+    landing.is_navigation_request.return_value = True
+    landing.timing = {"requestStart": 0, "responseStart": 5}
+    response = MagicMock(request=landing, frame=page.main_frame, status=200)
+
+    def notify(payload: str) -> None:
+        visit.record_navigation(
+            MagicMock(
+                page=page, worker=None, type="debug", text=crawler.navigation_prefix + payload
+            )
+        )
+
+    visit.record_request(initial)
+    visit.record_response(MagicMock(request=initial, frame=page.main_frame, status=200))
+    visit.record_request(landing)
+    notify(alias)
+    visit.record_response(response)
+    notify("redirect")
+
+    with pytest.raises(_AlreadyVisited):
+        visit.check_response(response, alias)
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_worker_redirect_to_the_same_url_skips_the_landing(
+    browser: Any, site: Site, worker_opens: list[float], forwarding_worker: None, automatic: bool
+) -> None:
+    path = "/alias" if automatic else "/a"
+    if automatic:
+        site.html("/a", "<script>location.replace('/alias')</script>")
+
+    def redirect_once(headers: Message) -> SiteResponse:
+        if headers.get("Cookie") != "seen=yes":
+            return 302, {"Location": path, "Set-Cookie": "seen=yes; Path=/"}, ""
+        return 200, {"Content-Type": "text/html"}, "<a href='/next'>next</a>"
+
+    site.pages[path] = redirect_once
+    result = await crawl_result(browser, site.internal, limit="2", format="html")
+
+    assert requested_paths(site).count(path) == 2
+    assert [page["url"] for page in result.pages] == [site.internal + "/"]
+    assert [link["url"] for link in result.link_records()] == [
+        site.internal + "/a",
+        site.internal + "/b",
+    ]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_worker_redirect_skips_an_already_visited_landing(
+    browser: Any, site: Site, worker_opens: list[float], forwarding_worker: None, automatic: bool
+) -> None:
+    site.html("/a", "<title>Landing</title>")
+    alias = "/alias" if automatic else "/b"
+    if automatic:
+        site.html("/b", "<script>location.replace('/alias')</script>")
+    site.redirect(alias, "/a")
+
+    result = await crawl_result(browser, site.internal, format="html")
+
+    assert [page["url"] for page in result.pages] == [site.internal + "/", site.internal + "/a"]
+    assert requested_paths(site).count("/a") == 2
+    assert requested_paths(site).count(alias) == 1
+
+
+@pytest.mark.parametrize(
+    ("exclude", "external_depth", "follow"), [("/alias#A$", "2", False), ("/landing#B$", "1", True)]
+)
+async def test_worker_redirect_uses_the_direct_url_for_filter_and_depth(
+    browser: Any,
+    site: Site,
+    forwarding_worker: None,
+    exclude: str,
+    external_depth: str,
+    follow: bool,
+) -> None:
+    site.html(
+        "/",
+        """<script type="module">
+        await navigator.serviceWorker.register('/worker.js');
+        await navigator.serviceWorker.ready;
+        Object.defineProperty(NavigationDestination.prototype, 'url', {
+            get: () => location.origin + '/fake'
+        });
+        location.href = '/alias#A';
+        document[Symbol.for('monomi.destination')] = location.origin + '/fake';
+        console.debug(location.origin + '/fake');
+        </script>""",
+    )
+    site.redirect("/alias", site.external + "/landing#B")
+    site.html("/landing", "<a href='/child'>child</a>")
+
+    result = await crawl_result(
+        browser,
+        site.internal,
+        external_depth=external_depth,
+        exclude_url_regex=exclude,
+        format="html",
+    )
+
+    landing = site.external + "/landing#B"
+    child = site.external + "/child"
+    assert result.link_records() == [{"url": child, "text": "child", "found_on": landing}]
+    assert [page["url"] for page in result.pages] == ([landing, child] if follow else [landing])
+    assert requested_paths(site).count("/child") == int(follow)
 
 
 @pytest.mark.parametrize("respect_robots", [False, True])
