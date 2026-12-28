@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext, Page, Route, async_playwright
+from playwright.async_api import BrowserContext, Frame, Page, Route, async_playwright
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -46,6 +46,7 @@ class Site:
         self.started: dict[str, float] = {}
         self.first_started: dict[str, float] = {}
         self.delays: dict[str, float] = {}
+        self.body_delays: dict[str, float] = {}
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -59,6 +60,9 @@ class Site:
                 for name, value in headers.items():
                     self.send_header(name, value)
                 self.end_headers()
+                if self.path in site.body_delays:
+                    self.wfile.write(b" ")
+                    time.sleep(site.body_delays[self.path])
                 self.wfile.write(body.encode())
 
             def log_message(self, format: str, *args: Any) -> None:
@@ -513,6 +517,8 @@ async def test_redirect_replaces_the_start_fragment_with_the_location_fragment(
     [
         pytest.param([], [0], 0.5, id="already-idle"),
         pytest.param([], [], 2, id="busy"),
+        pytest.param([(0.3, None)], [], 2, id="missing-root-while-busy"),
+        pytest.param([(0.3, None), (1.2, 2000)], [0, 1.3], 1.7, id="new-root-same-height"),
         pytest.param([(0.3, 3000), (0.7, 2500)], [0, 0, 0], 1.2, id="grow-then-shrink"),
         pytest.param([(0.3, 3000)], [0, 1.4], 1.4, id="recheck-idle-after-change"),
         pytest.param([(1.8, 3000)], [2.6], 2.6, id="idle-after-original-timeout"),
@@ -523,7 +529,7 @@ async def test_redirect_replaces_the_start_fragment_with_the_location_fragment(
 )
 async def test_scroll_wait_uses_last_height_change(
     monkeypatch: pytest.MonkeyPatch,
-    changes: list[tuple[float, int]],
+    changes: list[tuple[float, int | None]],
     idle_at: list[float],
     expected_sec: float,
 ) -> None:
@@ -545,8 +551,8 @@ async def test_scroll_wait_uses_last_height_change(
         await sleep(timeout / 1000)
         raise PlaywrightTimeoutError("still busy")
 
-    def height(expression: str) -> int:
-        assert expression == "document.documentElement.scrollHeight"
+    def height(expression: str) -> int | None:
+        assert expression == "document.documentElement?.scrollHeight"
         return next((h for at, h in reversed(changes) if at <= now), 2000)
 
     monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
@@ -616,6 +622,344 @@ async def test_scroll_waits_for_slow_lazy_load_at_page_bottom(browser: Any, site
     assert '<a id="late" href="/late-link">late</a>' in page["body"]
     assert result.as_json() == {"links": result.link_records(), "pages": [page]}
     assert [path for _, path in site.requests].count("/") == 1
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+async def test_scroll_navigation_waits_for_the_new_document_root(
+    browser: Any, site: Site, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evaluate = Page.evaluate
+    saw_missing_root = False
+
+    async def observe_height(page: Page, expression: str, arg: Any = None) -> Any:
+        nonlocal saw_missing_root
+        result = await evaluate(page, expression, arg)
+        if expression == "document.documentElement?.scrollHeight" and result is None:
+            saw_missing_root = True
+        return result
+
+    monkeypatch.setattr(Page, "evaluate", observe_height)
+    site.html(
+        "/",
+        """<div style='height: 200vh'></div>
+        <script>onscroll = () => location.replace('/article')</script>""",
+    )
+    site.html("/article", "<a href='/next'>Next article</a>")
+    site.body_delays["/article"] = 1.15
+
+    if command == "fetch":
+        outcome = await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+        assert outcome.url == site.internal + "/article"
+        assert "Next article" in outcome.body
+    else:
+        result = await crawl_result(browser, site.internal, limit="1", format="html")
+        (page,) = result.pages
+        assert page["url"] == site.internal + "/article"
+        assert "Next article" in page["body"]
+        assert result.link_records() == [
+            {"url": site.internal + "/next", "text": "Next article", "found_on": page["url"]}
+        ]
+    assert saw_missing_root
+    assert requested_paths(site) == ["/", "/article"]
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+async def test_scroll_waits_past_the_step_limit_for_response_and_dom_content_loaded(
+    browser: Any, site: Site, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_MAX_WAIT_SEC", 0.2)
+    site.html(
+        "/",
+        """<div style='height: 200vh'></div>
+        <script>onscroll = () => location.replace('/article')</script>""",
+    )
+    site.delays["/article"] = 0.9
+    site.html("/article", "<a href='/partial'>Partial</a><script defer src='/finish.js'></script>")
+    site.pages["/finish.js"] = (
+        200,
+        {"Content-Type": "application/javascript"},
+        """document.addEventListener('DOMContentLoaded', () => {
+            document.body.innerHTML = '<a href="/next">Ready</a>';
+        });""",
+    )
+    site.delays["/finish.js"] = 0.9
+
+    if command == "fetch":
+        outcome = await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+        assert outcome.url == site.internal + "/article"
+        assert "Ready" in outcome.body
+    else:
+        result = await crawl_result(browser, site.internal, limit="1", format="html")
+        (page,) = result.pages
+        assert page["url"] == site.internal + "/article"
+        assert "Ready" in page["body"]
+        assert [link["url"] for link in result.link_records()] == [site.internal + "/next"]
+    assert requested_paths(site) == ["/", "/article", "/finish.js"]
+
+
+async def test_scroll_waits_for_a_new_document_without_a_network_request(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_MAX_WAIT_SEC", 0.2)
+    site.html(
+        "/",
+        f"""<div style='height: 200vh'></div><script>
+        const html = `<a href="{site.internal}/partial">Partial</a>
+            <script defer src="{site.internal}/finish.js"><\\/script>`;
+        const article = new Blob([html], {{type: 'text/html'}});
+        onscroll = () => location.replace(URL.createObjectURL(article));
+        </script>""",
+    )
+    site.pages["/finish.js"] = (
+        200,
+        {"Content-Type": "application/javascript"},
+        f"""document.body.innerHTML = '<a href="{site.internal}/next">Ready</a>';""",
+    )
+    site.delays["/finish.js"] = 1
+
+    assert await crawl(browser, site.internal, limit="1") == [site.internal + "/next"]
+    assert requested_paths(site) == ["/", "/finish.js"]
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+async def test_scroll_hash_change_does_not_extend_the_blob_deadline(
+    browser: Any, site: Site, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_NAVIGATION_TIMEOUT_SEC", 1.0)
+    site.html(
+        "/",
+        f"""<div style='height: 200vh'></div><script>
+        const html = `<script>setTimeout(() => location.hash = 'later', 400)<\\/script>
+            <script defer src="{site.internal}/finish.js"><\\/script>`;
+        const article = new Blob([html], {{type: 'text/html'}});
+        onscroll = () => location.replace(URL.createObjectURL(article));
+        </script>""",
+    )
+    site.pages["/finish.js"] = (200, {"Content-Type": "application/javascript"}, "")
+    site.delays["/finish.js"] = 1.2
+
+    if command == "fetch":
+        with pytest.raises(BackendFailedError, match="timeout"):
+            await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+    else:
+        with pytest.raises(CrawlError, match="timeout"):
+            await crawl(browser, site.internal)
+    assert requested_paths(site) == ["/", "/finish.js"] * 2
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+@pytest.mark.parametrize("destination", ["/slow", "/alias"])
+async def test_scroll_blob_replaces_an_uncommitted_request(
+    browser: Any, site: Site, command: str, destination: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_MAX_WAIT_SEC", 0.15)
+    monkeypatch.setattr(render, "SCROLL_NAVIGATION_TIMEOUT_SEC", 1.5)
+    site.redirect("/alias", "/slow")
+    site.html(
+        "/",
+        f"""<div style='height: 200vh'></div><script>
+        const html = `<script defer src="{site.internal}/finish.js"><\\/script>`;
+        const article = new Blob([html], {{type: 'text/html'}});
+        onscroll = () => {{
+            location.replace('{destination}');
+            setTimeout(() => location.replace(URL.createObjectURL(article)), 350);
+        }};
+        </script>""",
+    )
+    site.delays["/slow"] = 2
+    site.pages["/finish.js"] = (
+        200,
+        {"Content-Type": "application/javascript"},
+        f"""document.body.innerHTML = '<a href="{site.internal}/next">Ready</a>';""",
+    )
+    site.delays["/finish.js"] = 0.4
+
+    if command == "fetch":
+        outcome = await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+        assert outcome.url and outcome.url.startswith("blob:")
+        assert "Ready" in outcome.body
+    else:
+        assert await crawl(browser, site.internal, limit="1") == [site.internal + "/next"]
+    redirects = ["/alias"] if destination == "/alias" else []
+    assert requested_paths(site) == ["/", *redirects, "/slow", "/finish.js"]
+
+
+async def test_scroll_aborting_a_request_does_not_restore_the_old_document(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_MAX_WAIT_SEC", 0.15)
+    monkeypatch.setattr(render, "SCROLL_NAVIGATION_TIMEOUT_SEC", 0.8)
+    site.html(
+        "/",
+        """<div style='height: 200vh'></div><script>
+        onscroll = () => {
+            location.replace('/slow');
+            setTimeout(() => window.stop(), 300);
+        };
+        </script>""",
+    )
+    site.delays["/slow"] = 1.5
+    with pytest.raises(BackendFailedError, match="timeout"):
+        await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+    assert requested_paths(site) == ["/", "/slow"] * 2
+
+
+@pytest.mark.parametrize(
+    ("status", "excluded", "reason", "attempts"),
+    [(200, None, "timeout", 2), (503, None, "http 503", 1), (200, "/middle#tag$", "excluded", 1)],
+)
+async def test_scroll_timeout_checks_redirects_without_running_script_on_the_stalled_page(
+    browser: Any,
+    site: Site,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    excluded: str | None,
+    reason: str,
+    attempts: int,
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_NAVIGATION_TIMEOUT_SEC", 0.5)
+    site.html(
+        "/",
+        """<div style='height: 200vh'></div>
+        <script>onscroll = () => location.replace('/alias#tag')</script>""",
+    )
+    site.redirect("/alias", "/middle")
+    site.redirect("/middle", "/stalled")
+    site.pages["/stalled"] = (
+        status,
+        {"Content-Type": "text/html"},
+        "<script defer src='/blocked.js'></script>",
+    )
+    site.pages["/blocked.js"] = (200, {"Content-Type": "application/javascript"}, "")
+    site.delays["/blocked.js"] = 1.5
+    evaluate = Frame.evaluate
+
+    async def reject_stalled_script(frame: Frame, expression: str, arg: Any = None) -> Any:
+        assert "/stalled" not in frame.url, "the stalled document cannot execute script"
+        return await evaluate(frame, expression, arg)
+
+    monkeypatch.setattr(Frame, "evaluate", reject_stalled_script)
+    with pytest.raises(CrawlError, match=reason):
+        await crawl(browser, site.internal, exclude_url_regex=excluded)
+    assert requested_paths(site) == ["/", "/alias", "/middle", "/stalled", "/blocked.js"] * attempts
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+@pytest.mark.parametrize("recovers", [False, True])
+async def test_scroll_navigation_deadline_spans_documents_and_restarts_only_on_retry(
+    browser: Any, site: Site, command: str, recovers: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_MAX_WAIT_SEC", 0.2)
+    monkeypatch.setattr(render, "SCROLL_NAVIGATION_TIMEOUT_SEC", 1.3)
+    site.html(
+        "/",
+        """<a href='/first'>First</a><div style='height: 200vh'></div>
+        <script>onscroll = () => location.replace('/middle')</script>""",
+    )
+    site.html(
+        "/middle",
+        """<div style='height: 200vh'></div>
+        <script>onscroll = () => location.replace('/article')</script>""",
+    )
+    site.delays["/middle"] = 0.8
+    site.html("/article", "<a href='/next'>Ready</a><script defer src='/finish.js'></script>")
+    site.pages["/finish.js"] = (200, {"Content-Type": "application/javascript"}, "")
+    site.delays["/finish.js"] = 0.9
+    opened: list[Page] = []
+    goto = Page.goto
+
+    async def open_attempt(page: Page, url: str, **kwargs: Any) -> Any:
+        if opened and recovers:
+            site.delays.clear()
+        opened.append(page)
+        return await goto(page, url, **kwargs)
+
+    monkeypatch.setattr(Page, "goto", open_attempt)
+    if command == "fetch":
+        fetch = fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+        if recovers:
+            outcome = await fetch
+            assert outcome.url == site.internal + "/article"
+            assert outcome.stage_failures == ("timeout",)
+        else:
+            with pytest.raises(BackendFailedError, match="timeout") as failure:
+                await fetch
+            assert failure.value.stage_failures == ("timeout", "timeout")
+    else:
+        progress = CrawlProgress(format="html")
+        visit = crawl_result(browser, site.internal, limit="1", format="html", progress=progress)
+        if recovers:
+            result = await visit
+            assert [page["url"] for page in result.pages] == [site.internal + "/article"]
+        else:
+            with pytest.raises(CrawlError, match="timeout"):
+                await visit
+            assert progress.pages == []
+            assert [link["url"] for link in progress.link_records()] == [site.internal + "/first"]
+    first, retry = opened
+    assert first is not retry
+    assert (first.context is retry.context) == (command == "crawl")
+    assert requested_paths(site) == ["/", "/middle", "/article", "/finish.js"] * 2
+
+
+@pytest.mark.parametrize("command", ["fetch", "crawl"])
+@pytest.mark.parametrize("destination", ["/missing", "/alias"])
+async def test_scroll_http_error_takes_priority_over_navigation_timeout(
+    browser: Any, site: Site, command: str, destination: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_NAVIGATION_TIMEOUT_SEC", 0.4)
+    site.redirect("/alias", "/missing")
+    site.html(
+        "/",
+        f"""<div style='height: 200vh'></div>
+        <script>onscroll = () => location.replace('{destination}')</script>""",
+    )
+    site.pages["/missing"] = (503, {"Content-Type": "text/html"}, "Unavailable")
+    site.body_delays["/missing"] = 1
+
+    if command == "fetch":
+        with pytest.raises(BackendFailedError, match="http 503"):
+            await fetch_via_camoufox(LocalSession(browser), site.internal, html=True)
+    else:
+        with pytest.raises(CrawlError, match="http 503"):
+            await crawl(browser, site.internal)
+    redirects = ["/alias"] if destination == "/alias" else []
+    assert requested_paths(site) == ["/", *redirects, "/missing"]
+
+
+async def test_scroll_ignores_same_document_and_subframe_navigation(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_NAVIGATION_TIMEOUT_SEC", 0.1)
+    site.html(
+        "/",
+        """<div style='height: 200vh'></div>
+        <script>addEventListener('scroll', () => {
+            history.pushState({}, '', '/same#fragment');
+            const frame = document.createElement('iframe');
+            frame.src = '/frame';
+            document.body.append(frame);
+            document.body.insertAdjacentHTML('beforeend', '<a href="/next">Next</a>');
+        }, {once: true})</script>""",
+    )
+    site.delays["/frame"] = 0.5
+
+    assert await crawl(browser, site.internal, limit="1") == [site.internal + "/next"]
+    assert requested_paths(site) == ["/", "/frame"]
+
+
+async def test_crawl_stops_at_the_scroll_limit_without_a_document_root(
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(render, "SCROLL_NETWORKIDLE_WAIT_SEC", 0)
+    site.html("/", "<script>onload = () => document.documentElement.remove()</script>")
+
+    async with asyncio.timeout(10):
+        with patch.object(render, "wait_for_scroll", wraps=wait_for_scroll) as wait:
+            result = await crawl_result(browser, site.internal, format="html")
+    assert wait.await_count == 20
+    assert result.pages == [{"url": site.internal + "/", "body": ""}]
+    assert result.link_records() == []
 
 
 @pytest.mark.parametrize("html", [True, False])

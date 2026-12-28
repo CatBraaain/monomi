@@ -65,6 +65,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | ブラウザ（仮想ディスプレイを含む）の起動（Camoucat 本体の導入を除く） | 60秒 |
 | `search`・`fetch`・`crawl` の常駐ブラウザへの接続 | 60秒 |
 | 検索ページ・取得対象ページ・`crawl` の訪問ページの open（`DOMContentLoaded` まで） | 30秒。`crawl` の `robots.txt` の取得と `Crawl-delay`・`--interval` の待機を除く |
+| `fetch` と `crawl` のスクロール中にページ側が別文書へ自動遷移したときの `DOMContentLoaded` 待ち | ページごとに、初回と再試行でそれぞれ最初の別文書への遷移開始から通算 15秒。途中の文書が `DOMContentLoaded` に達しても、後続の遷移には同じ期限を適用する |
 | CLI の `search`・`fetch`・`crawl` の枠の空き待ち | 上限なし。空くまで待つ |
 
 ## challenge / captcha の検出

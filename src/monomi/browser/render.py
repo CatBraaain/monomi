@@ -1,13 +1,14 @@
 import asyncio
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import anyio
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Frame, Page, Response
+from playwright.async_api import Frame, Page, Request, Response
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from monomi.browser.session import PAGE_OPERATION_ERRORS, is_browser_disconnect_error
@@ -20,34 +21,139 @@ CHALLENGE_POLL_INTERVAL_SEC = 0.25
 INTERSTITIAL_WAIT_SEC = 10.0
 
 _SCROLL_STEPS = range(20)
+_SCROLL_HEIGHT = "document.documentElement?.scrollHeight"
 SCROLL_STEP_WAIT_SEC = 0.5
 SCROLL_NETWORKIDLE_WAIT_SEC = 2.0
 SCROLL_MAX_WAIT_SEC = 5.0
+SCROLL_NAVIGATION_TIMEOUT_SEC = 15.0
 SCROLL_HEIGHT_POLL_SEC = 0.05
 
 
 type _SnapshotReader = Callable[[Page], Awaitable[tuple[str, str] | None]]
 
 
-def watch_documents(page: Page) -> deque[tuple[str, Response]]:
-    documents: deque[tuple[str, Response]] = deque()
-    pending: Response | None = None
+class ScrollNavigationTimeout(TimeoutError):
+    pass
 
-    def on_response(response: Response) -> None:
-        nonlocal pending
-        if response.request.is_navigation_request() and response.frame == page.main_frame:
-            pending = response
 
-    def on_navigation(frame: Frame) -> None:
-        nonlocal pending
-        if frame == page.main_frame and pending is not None:
-            # HTTP redirects share one commit. Same-document changes have no response.
-            documents.append((frame.url, pending))
-            pending = None
+class PageDocuments:
+    def __init__(self, page: Page) -> None:
+        self.page = page
+        self.committed: deque[tuple[str, Response]] = deque()
+        self.http_error: Response | None = None
+        self._pending: Response | None = None
+        self._awaiting_commit: Request | None = None
+        self._scheme: str | None = None
+        self._unconfirmed_at: float | None = None
+        self._document_number = 0
+        self._deadline: float | None = None
+        self._scroll_scope: anyio.CancelScope | None = None
+        self._ready = asyncio.Event()
+        self._ready.set()
+        page.on("request", self._on_request)
+        page.on("response", self._on_response)
+        page.on("framenavigated", self._on_navigation)
+        page.on("domcontentloaded", self._on_loaded)
+        page.on("close", lambda _: self._ready.set())
+        page.on("crash", lambda _: self._ready.set())
 
-    page.on("response", on_response)
-    page.on("framenavigated", on_navigation)
-    return documents
+    def _on_request(self, request: Request) -> None:
+        if self._pending is not None and request.redirected_from is self._pending.request:
+            self._pending = None
+        if self._scroll_scope is None or not request.is_navigation_request():
+            return
+        if request.frame == self.page.main_frame:
+            self._start_navigation(request)
+
+    def _start_navigation(self, request: Request | None) -> None:
+        if self._scroll_scope is None:
+            return
+        if self._deadline is None:
+            self._deadline = anyio.current_time() + SCROLL_NAVIGATION_TIMEOUT_SEC
+        self._awaiting_commit = request
+        self._unconfirmed_at = None
+        self._ready.clear()
+        self._scroll_scope.deadline = self._deadline
+
+    def _on_response(self, response: Response) -> None:
+        if response.request.is_navigation_request() and response.frame == self.page.main_frame:
+            self._pending = response
+            if 400 <= response.status <= 599 and self.http_error is None:
+                self.http_error = response
+
+    def _on_navigation(self, frame: Frame) -> None:
+        if frame != self.page.main_frame:
+            return
+        previous_scheme = self._scheme
+        self._scheme = frame.url.partition(":")[0]
+        if self._pending is not None:
+            self.committed.append((frame.url, self._pending))
+            if self._pending.request is self._awaiting_commit:
+                self._awaiting_commit = None
+            self._pending = None
+        elif previous_scheme is not None and self._scheme != previous_scheme:
+            self._start_navigation(None)
+        elif self._awaiting_commit is not None and self._awaiting_commit.failure is not None:
+            self._awaiting_commit = None
+        elif (
+            self._scroll_scope is not None and self._ready.is_set() and self._unconfirmed_at is None
+        ):
+            self._unconfirmed_at = anyio.current_time()
+
+    def _on_loaded(self, _page: Page) -> None:
+        if self._scroll_scope is None or self._awaiting_commit is not None:
+            return
+        if self._unconfirmed_at is not None and self._deadline is None:
+            self._deadline = self._unconfirmed_at + SCROLL_NAVIGATION_TIMEOUT_SEC
+        self._unconfirmed_at = None
+        self._document_number += 1
+        if self._deadline is not None and anyio.current_time() > self._deadline:
+            self._scroll_scope.cancel()
+            return
+        self._scroll_scope.deadline = float("inf")
+        self._ready.set()
+
+    @contextmanager
+    def scrolling(self) -> Generator[None, None, None]:
+        with anyio.CancelScope() as scope:
+            self._scroll_scope = scope
+            try:
+                yield
+            finally:
+                self._scroll_scope = None
+                self._awaiting_commit = None
+                self._unconfirmed_at = None
+                self._ready.set()
+        if scope.cancel_called:
+            raise ScrollNavigationTimeout
+
+    async def _wait_for_document(self) -> None:
+        while True:
+            if not self._ready.is_set():
+                await self._ready.wait()
+                continue
+            started_at = self._unconfirmed_at
+            if started_at is None:
+                return
+            deadline = self._deadline or started_at + SCROLL_NAVIGATION_TIMEOUT_SEC
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self.page.wait_for_load_state("domcontentloaded", timeout=0)
+            except TimeoutError as exc:
+                raise ScrollNavigationTimeout from exc
+            if self._unconfirmed_at == started_at:
+                self._unconfirmed_at = None
+
+    async def read[**P, T](
+        self, operation: Callable[P, Awaitable[T]], *args: P.args, **kwargs: P.kwargs
+    ) -> T:
+        await self._wait_for_document()
+        while True:
+            document_number = self._document_number
+            result = await retry_on_navigation(operation, *args, **kwargs)
+            await self._wait_for_document()
+            if document_number == self._document_number:
+                return result
 
 
 async def retry_on_navigation[**P, T](
@@ -100,13 +206,14 @@ async def _read_url_snapshot(page: Page) -> tuple[str, str] | None:
 
 
 async def wait_for_settled_snapshot(
-    page: Page,
+    documents: PageDocuments,
     deadline: float | None,
     *,
     challenge_checker: Callable[[str], bool] = is_fetch_challenge,
     read_snapshot: _SnapshotReader = _read_url_snapshot,
     collect_links: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[str, str]:
+    page = documents.page
     interstitial_deadline: float | None = None
     remaining_steps = iter(_SCROLL_STEPS)
     while True:
@@ -122,12 +229,15 @@ async def wait_for_settled_snapshot(
                 raise _AkamaiInterstitial
             if idle.snapshot is None:
                 raise idle.last_read_error or TimeoutError()
-            await scroll_page(page, deadline, steps=remaining_steps, collect_links=collect_links)
-            check_deadline(deadline)
-            snapshot = await retry_on_navigation(read_snapshot, page)
-            if snapshot is None:
+            with documents.scrolling():
+                await scroll_page(
+                    documents, deadline, steps=remaining_steps, collect_links=collect_links
+                )
                 check_deadline(deadline)
-                snapshot = await retry_on_navigation(read_snapshot, page)
+                snapshot = await documents.read(read_snapshot, page)
+                if snapshot is None:
+                    check_deadline(deadline)
+                    snapshot = await documents.read(read_snapshot, page)
             if snapshot is None:
                 raise RuntimeError("URL changed while reading the page")
             check_challenge(*snapshot, challenge_checker)
@@ -252,26 +362,31 @@ async def _read_before_deadline(
 
 
 async def scroll_page(
-    page: Page,
+    documents: PageDocuments,
     deadline: float | None,
     *,
     steps: Iterable[int] = _SCROLL_STEPS,
     collect_links: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
+    page = documents.page
+
+    async def collect_and_measure(expression: str) -> Any:
+        if collect_links is not None:
+            await collect_links()
+        return await page.evaluate(expression)
+
     check_deadline(deadline)
-    if collect_links is not None:
-        await collect_links()
-    last_height = await retry_on_navigation(page.evaluate, "document.documentElement.scrollHeight")
+    last_height = await documents.read(collect_and_measure, _SCROLL_HEIGHT)
     stable_at_bottom = 0
     for _ in steps:
         check_deadline(deadline)
         await retry_on_navigation(page.evaluate, "window.scrollBy(0, window.innerHeight)")
         await wait_for_scroll(page, last_height, deadline)
-        if collect_links is not None:
-            await collect_links()
-        height, bottom = await retry_on_navigation(
-            page.evaluate,
-            "() => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight >= document.documentElement.scrollHeight]",
+        height, bottom = await documents.read(
+            collect_and_measure,
+            """() => [document.documentElement?.scrollHeight,
+                document.documentElement !== null &&
+                window.scrollY + window.innerHeight >= document.documentElement.scrollHeight]""",
         )
         stable_at_bottom = stable_at_bottom + 1 if bottom and height == last_height else 0
         last_height = height
@@ -279,7 +394,7 @@ async def scroll_page(
             break
 
 
-async def wait_for_scroll(page: Page, last_height: int, deadline: float | None) -> None:
+async def wait_for_scroll(page: Page, last_height: int | None, deadline: float | None) -> None:
     with anyio.move_on_after(SCROLL_MAX_WAIT_SEC) as wait:
         stable_since = anyio.current_time()
         is_idle = False
@@ -300,10 +415,9 @@ async def wait_for_scroll(page: Page, last_height: int, deadline: float | None) 
                 except PlaywrightTimeoutError:
                     pass
 
-            height = await retry_on_navigation(
-                page.evaluate, "document.documentElement.scrollHeight"
-            )
+            height = await retry_on_navigation(page.evaluate, _SCROLL_HEIGHT)
             if height != last_height:
                 last_height = height
-                stable_since = anyio.current_time()
                 is_idle = False
+                if height is not None:
+                    stable_since = anyio.current_time()

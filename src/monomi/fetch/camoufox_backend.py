@@ -11,9 +11,9 @@ from playwright.async_api import BrowserContext, StorageStateCookie
 from monomi.browser.camoufox import PAGE_OPEN_TIMEOUT_SEC
 from monomi.browser.render import (
     PageChallenge,
+    PageDocuments,
     is_timeout_error,
     wait_for_settled_snapshot,
-    watch_documents,
 )
 from monomi.browser.session import (
     PAGE_OPERATION_ERRORS,
@@ -159,7 +159,7 @@ async def _run_camoufox_attempt(
                 if cookies:
                     await _apply_cookies(context, cookies)
                 page = await context.new_page()
-                documents = watch_documents(page)
+                documents = PageDocuments(page)
                 response = await page.goto(
                     url,
                     wait_until="domcontentloaded",
@@ -178,17 +178,16 @@ async def _run_camoufox_attempt(
 
         try:
             settled = await wait_for_settled_snapshot(
-                page, current_deadline.get(), challenge_checker=challenge_checker
+                documents, current_deadline.get(), challenge_checker=challenge_checker
             )
         except PageChallenge:
             settled = _CamoufoxFailure(kind="failure", reason="captcha", retryable=True)
         except PAGE_OPERATION_ERRORS as exc:
             settled = _open_failure(exc)
-        for _, document in documents:
-            if _HTTP_ERROR_MIN <= document.status <= _HTTP_ERROR_MAX:
-                return _CamoufoxFailure(
-                    kind="failure", reason=f"http {document.status}", retryable=False
-                )
+        if documents.http_error is not None:
+            return _CamoufoxFailure(
+                kind="failure", reason=f"http {documents.http_error.status}", retryable=False
+            )
         if isinstance(settled, _CamoufoxFailure):
             return settled
         return _extract_snapshot(*settled, extractor, html)

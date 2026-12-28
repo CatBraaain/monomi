@@ -510,7 +510,7 @@ class _FakeCrawlPage:
         if "querySelectorAll('a[href]')" in expression:
             urls = self.links + self.late_links if self.scrolled else self.links
             return self.url, self.html, ((url, "label") for url in urls)
-        if expression.startswith("() => [document.documentElement.scrollHeight"):
+        if expression.startswith("() => [document.documentElement?.scrollHeight"):
             return [2000, True]
         return 2000
 
@@ -2108,7 +2108,7 @@ async def test_crawl_timeout_mid_page_returns_the_links_collected_so_far(
     clock = _install_fake_clock(monkeypatch)
 
     def jump_after_initial_collection(expression: str) -> None:
-        if expression == "document.documentElement.scrollHeight":
+        if expression == "document.documentElement?.scrollHeight":
             clock.jump_past_deadline()
 
     page = _FakeCrawlPage(
@@ -2188,7 +2188,7 @@ async def test_crawl_timeout_between_pages_keeps_the_next_page_unvisited(
 
     def jump_after_the_first_page(expression: str) -> None:
         nonlocal height_reads
-        if expression.startswith("() => [document.documentElement.scrollHeight"):
+        if expression.startswith("() => [document.documentElement?.scrollHeight"):
             height_reads += 1
             if height_reads == 2:
                 clock.jump_past_deadline()

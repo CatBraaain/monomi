@@ -12,16 +12,16 @@ from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from playwright.async_api import Error as PlaywrightError
 
 from monomi.browser.render import (
     PageChallenge,
+    PageDocuments,
+    ScrollNavigationTimeout,
     check_challenge,
-    retry_on_navigation,
     wait_for_settled_snapshot,
-    watch_documents,
 )
 from monomi.browser.session import (
     PAGE_OPERATION_ERRORS,
@@ -250,39 +250,19 @@ async def _redirect_chain(
     if len(requests) < 2:
         return []
     requests.reverse()
-    start_url = navigation_urls.get(requests[0], requests[0].url)
-    if len(requests) == 2:
-        return [start_url, landing_url]
-
-    # Only intermediate destinations need reconstruction. The final URL comes
-    # from the browser's navigation event, before any same-document changes.
-    hops: list[tuple[str, str | None]] = []
+    chain = [navigation_urls.get(requests[0], requests[0].url)]
     for source, target in pairwise(requests[:-1]):
         redirect = await source.response()
         location = redirect.headers.get("location", "") if redirect is not None else ""
-        suffix = location[location.index("#") :] if "#" in location else None
-        hops.append((target.url, suffix))
-
-    return await retry_on_navigation(
-        response.frame.evaluate,
-        r"""([start, hops, landing]) => {
-            const chain = [start];
-            let previous = new URL(start);
-            for (const [url, suffix] of hops) {
-                const target = new URL(url);
-                // Camoucat assigns the fragment without its delimiter on inheritance.
-                // An explicit Location keeps its delimiter and original header bytes.
-                target.hash = suffix === null
-                    ? previous.hash.slice(1)
-                    : suffix.replace(/[^\x20-\x7e]/g, c =>
-                        '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
-                chain.push(target.href);
-                previous = target;
-            }
-            return [...chain, landing];
-        }""",
-        [start_url, hops, landing_url],
-    )
+        _, delimiter, fragment = location.partition("#")
+        if delimiter:
+            encoded = quote(fragment, safe="!#$%&'()*+,-./:;=?@[\\]^_{|}", encoding="latin-1")
+            suffix = "#" + encoded
+        else:
+            inherited = urlsplit(chain[-1]).fragment
+            suffix = "#" + inherited.removeprefix("#") if inherited else ""
+        chain.append(target.url.partition("#")[0] + suffix)
+    return [*chain, landing_url]
 
 
 class _Crawler:
@@ -485,8 +465,7 @@ class _PageVisit:
         self.crawler.visits[page] = self
         self.navigation_urls: dict[Request, str] = {}
         self.redirects: set[str] = set()
-        self.responses = watch_documents(page)
-        self.http_error: Response | None = None
+        self.documents = PageDocuments(page)
         self.initial_request: Request | None = None
         self.open_timeout: asyncio.Timeout | None = None
         page.on("request", self.record_initial_request)
@@ -515,8 +494,6 @@ class _PageVisit:
         request = response.request
         if not request.is_navigation_request() or response.frame != self.page.main_frame:
             return
-        if 400 <= response.status <= 599:
-            self.http_error = response
         if request.redirected_from is not None:
             return
         if request is self.initial_request and request not in self.navigation_urls:
@@ -562,11 +539,14 @@ class _PageVisit:
         found_on, depth = await self.open_page()
         try:
             url, html = await wait_for_settled_snapshot(
-                self.page,
+                self.documents,
                 self.crawler.deadline,
                 read_snapshot=_read_document_snapshot,
                 collect_links=partial(self.collect_links, depth, found_on),
             )
+        except ScrollNavigationTimeout as exc:
+            await self.check_navigations()
+            raise _PageOpenError("timeout") from exc
         except PageChallenge:
             await self.check_navigations()
             raise
@@ -601,16 +581,18 @@ class _PageVisit:
                 skipped.set()
         if response is None:
             return url, self.candidate.depth
-        if self.responses and self.responses[0][1] is response:
-            url, _ = self.responses.popleft()
+        responses = self.documents.committed
+        if responses and responses[0][1] is response:
+            url, _ = responses.popleft()
         return await self.check_response(response, url)
 
     async def check_navigations(self) -> None:
-        while self.responses:
-            url, response = self.responses.popleft()
+        while self.documents.committed:
+            url, response = self.documents.committed.popleft()
             await self.check_response(response, url)
-        if self.http_error is not None:
-            raise CrawlError(f"{self.http_error.url}: http {self.http_error.status}")
+        error = self.documents.http_error
+        if error is not None:
+            raise CrawlError(f"{error.url}: http {error.status}")
 
     async def check_response(self, response: Response, url: str) -> tuple[str, Depth]:
         crawler = self.crawler
@@ -644,9 +626,10 @@ class _PageVisit:
 
     async def collect_links(self, parent: Depth, initial_url: str) -> None:
         await self.check_navigations()
-        found_on, html, links = await retry_on_navigation(
+        snapshot = await self.documents.read(
             self.page.evaluate,
             """() => {
+                if (!document.documentElement) return null;
                 const links = [];
                 for (const element of document.querySelectorAll('a[href]')) {
                     try {
@@ -663,6 +646,9 @@ class _PageVisit:
             }""",
         )
         await self.check_navigations()
+        if snapshot is None:
+            return
+        found_on, html, links = snapshot
         check_challenge(found_on, html)
         follow_links = True
         if found_on != initial_url:
