@@ -645,6 +645,7 @@ async def test_execute_search_does_not_restart_after_final_engine_disconnect(
     assert session.restart_calls == 1
 
 
+@pytest.mark.usefixtures("clock")
 async def test_execute_search_reports_only_final_failures_alongside_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

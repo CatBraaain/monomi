@@ -246,9 +246,10 @@ Run `monomi setup` to install Camoucat before the first browser launch. On Debia
 
 ## Output and exit codes
 
-- On success, commands exit with code `0` and write only the result to stdout. `display hide` and `server stop` print nothing on success.
-- On failure, commands exit with code `1`, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write the applicable usage to stderr.
-- Progress messages and warnings go to stderr. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
+- Except for `browse`, commands exit with code `0` on success and write only the result to stdout. `display hide` and `server stop` print nothing on success.
+- Except for `browse`, commands exit with code `1` on failure, write nothing to stdout, and write a one-line error message to stderr. For invalid arguments, they write the applicable usage to stderr.
+- `browse` passes through the built-in Playwright CLI's stdout, stderr, and exit code. An operation can fail with `### Error` in stdout even when the exit code is `0`.
+- Except for `browse`, progress messages and warnings go to stderr. Warnings do not change stdout or the exit code. Use only stdout when you redirect or pipe Markdown or JSON to a file or another command.
 - `search`, `fetch`, and `mcp` exit with `129`, `130`, or `143` when they receive `SIGHUP`, `SIGINT`, or `SIGTERM` while running. They disconnect from the shared browser without stopping it. `setup` exits with the same codes and stops the download or the installation. The same applies while `server start` is waiting for startup.
 
 ## License
