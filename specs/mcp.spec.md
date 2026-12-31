@@ -78,7 +78,7 @@ state directory は [常駐ブラウザの用語](browser.spec.md#用語) に従
 | --- | --- | --- |
 | `search` | CLI の `--json` と同じオブジェクト。`query`・`engines`・`tookMs`・`results` は必須、`errors` は任意とする。`outputSchema` は各結果の必須フィールドを含めてこの形を定義する | CLI の `--json` が無いときと同じ Markdown の `type: "text"` のブロック 1個 |
 | `fetch` | CLI の `fetch` と同じオブジェクト。`url`・`backend`・`body`・`tookMs` は必須とし、`title` と `fallbacks` は任意とする。`outputSchema` はこの形を定義する | `structuredContent` と同じオブジェクトを JSON で表した `type: "text"` のブロック 1個 |
-| `crawl` | CLI の `crawl` と同じオブジェクトに、時間切れで終わったときだけ `timedOut: true` を加える。`links` と各リンクの 3項目は必須とし、`format` が `links` 以外では `pages` も必須とする。`outputSchema` はこの形を定義する | `structuredContent` と同じオブジェクトを JSON で表した `type: "text"` のブロック 1個 |
+| `crawl` | CLI の `crawl` と同じオブジェクト。`timedOut` は任意で、値は `true` に限る。`links` と各リンクの 3項目は必須とし、`format` が `links` 以外では `pages` も必須とする。`outputSchema` はこの形を定義する | `structuredContent` と同じオブジェクトを JSON で表した `type: "text"` のブロック 1個 |
 | `browse` | CLI の `stdout`・`stderr`（文字列）と `exitCode`（整数）を必須とする | stdout をテキストブロック 1個で返す。stderr が空でなければ続けて別のテキストブロックで返す |
 
 `browse` は CLI の終了コード 0 を成功とする。CLI が出力内で操作の失敗を報告した場合も、その内容をそのまま返す。スナップショットや画像の出力先は CLI に従う。
@@ -97,7 +97,7 @@ state directory は [常駐ブラウザの用語](browser.spec.md#用語) に従
 | `crawl` 以外のツールで、サーバー側の呼び出し全体の上限（300 秒）に達した | ツールエラーで、呼び出し全体の `timeout` を返す。新しい試行は開始せず、処理を中止する。`search`・`fetch` は呼び出しが使っているブラウザコンテキストを閉じる |
 | `crawl` の保存に失敗した | ツールエラーで保存先と理由を返す。保存済みのファイルは残す |
 | `crawl` の起点の訪問が失敗した | ツールエラーで、CLI が起点の失敗で stderr に出すエラーと同じ内容を返す。結果は返さない |
-| `crawl` の `timeout` の上限に達した | `robots.txt` の取得中や `Crawl-delay`・`interval` の待機中も、ツールエラーにせず `timedOut: true` を付けて途中結果を返す。`links` にはその時点までに収集したリンクを含める。`respectRobots` が `true` なら許可の確認が済んだリンクに限る。`format` が `links` 以外では、取得または保存を終えたページを `pages` に含める。呼び出しが使っているブラウザコンテキストを閉じる |
+| `crawl` の `timeout` の上限に達した | ツールエラーにせず、[巡回全体の時間切れ](crawl.spec.md#タイムアウト) の途中結果を返す。呼び出しが使っているブラウザコンテキストを閉じる |
 | 枠の空き待ち、または処理中の呼び出しへの `notifications/cancelled` を受けた | 該当する呼び出しを中止する。`search`・`fetch`・`crawl` はその呼び出しが使っているブラウザコンテキストを閉じる。応答を送る前に中断を受けた呼び出しには結果を返さない。ほかの呼び出しや MCP セッションは閉じない |
 
 ツールエラーは、`isError: true` と理由を記載した `content` のテキストブロック 1個で返し、`structuredContent` は付けない。

@@ -9,7 +9,7 @@ SPEC_PATH = Path(__file__).resolve().parent.parent / "specs" / "cli.spec.md"
 EXPECTED_FULL_USAGE = (
     'usage: monomi search "<query>" [--lang <code>] [--json]\n'
     "       monomi fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]\n"
-    "       monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]\n"
+    "       monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>] [--timeout <sec>]\n"
     "       monomi display show\n"
     "       monomi display hide\n"
     "       monomi server start [--port <port>]\n"
@@ -50,7 +50,7 @@ def test_crawl_usage_matches_spec() -> None:
     assert usage.CRAWL_USAGE == (
         "usage: monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] "
         "[--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] "
-        "[--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]"
+        "[--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>] [--timeout <sec>]"
     )
 
 

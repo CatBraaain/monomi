@@ -27,6 +27,7 @@ from monomi.browser.render import (
 from monomi.browser.session import (
     PAGE_OPERATION_ERRORS,
     close_context_safely,
+    finish_before_cancelling,
     is_browser_disconnect_error,
 )
 from monomi.crawl_output import CrawlError, CrawlProgress, PageDirectory, prepare_page_directory
@@ -61,6 +62,7 @@ class CrawlOptions:
     output_dir: str | None = None
     include_url_pattern: re.Pattern[str] | None = None
     exclude_url_pattern: re.Pattern[str] | None = None
+    timeout_sec: float | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,11 @@ def validate_options(command: CrawlCommand) -> CrawlOptions:
             command.concurrency, "--concurrency", 1, 1, maximum=MAX_CONCURRENCY
         ),
         interval_sec=_parse_seconds(command.interval, "--interval"),
+        timeout_sec=(
+            crawl_timeout_sec(_parse_number(command.timeout, "--timeout", 1, 0))
+            if command.timeout is not None
+            else None
+        ),
         format=command.format,
         output_dir=command.output_dir,
         include_url_pattern=_compile_option_pattern(command.include_url_regex, "include URL regex"),
@@ -147,6 +154,13 @@ def _parse_number(
     if number < minimum or (maximum is not None and number > maximum):
         raise CrawlError(f"Invalid {name}: expected {expected}")
     return number
+
+
+def crawl_timeout_sec(seconds: int) -> float:
+    try:
+        return float(seconds)
+    except OverflowError:
+        return math.inf
 
 
 def _parse_seconds(raw: str | None, name: str) -> float:
@@ -388,14 +402,20 @@ class _Crawler:
 
     async def run_wave(self, visits: list[_PageVisit], directory: PageDirectory | None) -> None:
         tasks = [asyncio.create_task(visit.run()) for visit in visits]
+
+        async def finish_wave() -> None:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await self.record_remaining_pages(visits, directory)
+
         try:
             for visit, task in zip(visits, tasks):
                 await self.finish_visit(visit, task, directory)
         finally:
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await self.record_remaining_pages(visits, directory)
+            _, cancelled = await finish_before_cancelling(finish_wave())
+            if cancelled is not None:
+                raise cancelled
 
     async def finish_visit(
         self, visit: _PageVisit, task: asyncio.Task[None], directory: PageDirectory | None
@@ -410,9 +430,9 @@ class _Crawler:
                 raise CrawlError(f"Crawl failed: {message}") from exc
             print(f"Warning: {message}", file=sys.stderr)
             return
+        check_deadline(self.deadline)
         document = visit.take_document()
         if document is not None:
-            check_deadline(self.deadline)
             await self.record_page(document, directory)
 
     async def record_page(self, document: tuple[str, str], directory: PageDirectory | None) -> None:
@@ -556,7 +576,9 @@ class _PageVisit:
 
     async def run_attempt(self) -> None:
         try:
-            self.document = await self.read()
+            document = await self.read()
+            check_deadline(self.crawler.deadline)
+            self.document = document
         finally:
             self.crawler.visits.pop(self.page, None)
             with suppress(PlaywrightError):

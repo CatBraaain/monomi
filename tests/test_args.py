@@ -79,6 +79,8 @@ def test_default_serve_port_matches_spec() -> None:
                 "4",
                 "--interval",
                 "0.5",
+                "--timeout",
+                "60",
             ],
             CrawlCommand(
                 url="https://example.com/",
@@ -91,6 +93,7 @@ def test_default_serve_port_matches_spec() -> None:
                 respect_robots=True,
                 concurrency="4",
                 interval="0.5",
+                timeout="60",
             ),
         ),
         (
@@ -205,6 +208,7 @@ def test_parse_args_accepts_valid_commands(argv: list[str], expected: ParsedComm
         (["crawl", "https://example.com", "--limit"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--concurrency"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--interval"], usage.CRAWL_USAGE),
+        (["crawl", "https://example.com", "--timeout"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--depth", "1", "--depth", "2"], usage.CRAWL_USAGE),
         (["crawl", "https://example.com", "--json", "--json"], usage.CRAWL_USAGE),
         (

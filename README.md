@@ -112,7 +112,7 @@ For URLs that do not match a site-specific adapter, `fetch` first checks for an 
 ```sh
 monomi crawl https://example.com/ --depth 1
 monomi crawl https://example.com/ --format html --output-dir pages
-monomi crawl https://example.com/ --depth 1 --format links
+monomi crawl https://example.com/ --depth 1 --format links --timeout 60
 ```
 
 `crawl` returns one JSON object. Each entry in `links` gives the destination URL, the link text, and the page where the link appeared. The starting URL and redirect targets appear in `links` only if a page links to them. `links` always includes external links. Example output:
@@ -130,6 +130,10 @@ monomi crawl https://example.com/ --depth 1 --format links
 ```
 
 Unless you use `--format links`, the result also includes `pages` in visit order. Each page has a `url` and a `body` in Markdown or rendered HTML, as in `fetch`. With `--output-dir`, `crawl` saves each body in a separate `.md` or `.html` file and returns `path` instead of `body`.
+
+Use `--timeout <sec>` to limit the entire crawl to a positive integer number of seconds. By default, there is no overall limit. The timer starts after input validation and includes waiting for a browser slot and starting the browser.
+
+If the crawl times out, it returns the links collected so far and any completed pages, adds `"timedOut": true` to the JSON object, and exits with code 0. A normal result omits `timedOut`. With `--respect-robots`, only links already confirmed as allowed are included. With `--output-dir`, only saved pages are listed. Allow extra time for cleanup before an external deadline.
 
 ### Control the shared browser: `browse`
 

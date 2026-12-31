@@ -20,7 +20,7 @@ from playwright.async_api import BrowserContext, Frame, Page, Route, async_playw
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from monomi import cli
+from monomi import cli, serve
 from monomi.args import CrawlCommand
 from monomi.browser import render
 from monomi.browser.camoufox import resolve_executable_path
@@ -39,6 +39,7 @@ from monomi.crawl import (
 )
 from monomi.fetch.camoufox_backend import fetch_via_camoufox
 from monomi.fetch.types import BackendFailedError
+from monomi.robots import Robots
 
 type SiteResponse = tuple[int, dict[str, str], str]
 
@@ -2102,6 +2103,10 @@ async def test_same_document_hash_and_distinct_hash_routes(browser: Any, site: S
         ["crawl", "http://example.com", "--interval", "abc"],
         ["crawl", "http://example.com", "--interval", "nan"],
         ["crawl", "http://example.com", "--interval", "1e400"],
+        ["crawl", "http://example.com", "--timeout", "0"],
+        ["crawl", "http://example.com", "--timeout", "-1"],
+        ["crawl", "http://example.com", "--timeout", "1.5"],
+        ["crawl", "http://example.com", "--timeout", "abc"],
         ["crawl", "http://example.com", "--internal-host-regex", "["],
         ["crawl", "http://example.com", "--internal-host-regex", "a{4294967296}"],
         ["crawl", "http://example.com", "--internal-host-regex", "(" * 500],
@@ -2126,6 +2131,7 @@ def test_invalid_input_fails_before_session_start(
         ("--internal-host-regex", "Invalid internal host regex"),
         ("--include-url-regex", "Invalid include URL regex"),
         ("--exclude-url-regex", "Invalid exclude URL regex"),
+        ("--timeout", "Invalid --timeout"),
     ):
         if flag in args:
             assert reason in captured.err
@@ -2160,11 +2166,13 @@ def test_cli_outputs_json_and_closes_session(monkeypatch: pytest.MonkeyPatch, ca
             closed.append(True)
             return []
 
-    async def fake_crawl(session: Any, options: Any) -> CrawlProgress:
-        result = CrawlProgress(format=options.format)
+    async def fake_crawl(
+        session: Any, options: Any, *, deadline: float | None, progress: CrawlProgress
+    ) -> CrawlProgress:
+        assert deadline is None
         if options.format != "links":
-            result.pages.append({"url": options.url, "body": f"- URL: {options.url}"})
-        return result
+            progress.pages.append({"url": options.url, "body": f"- URL: {options.url}"})
+        return progress
 
     monkeypatch.setattr("monomi.browser.session.SharedBrowserSession", Session)
     monkeypatch.setattr("monomi.crawl.execute_crawl", fake_crawl)
@@ -2177,6 +2185,161 @@ def test_cli_outputs_json_and_closes_session(monkeypatch: pytest.MonkeyPatch, ca
     assert cli.main(["crawl", url, "--format", "links"]) == 0
     assert json.loads(capsys.readouterr().out) == {"links": []}
     assert closed == [True, True]
+
+
+async def test_cli_timeout_waiting_for_a_slot_returns_empty_links(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: Any
+) -> None:
+    monkeypatch.setattr(
+        "monomi.serve.commands.get_serve_state_path", lambda port: tmp_path / "serve.json"
+    )
+    connect = AsyncMock()
+    monkeypatch.setattr(SharedBrowserSession, "_connect", connect)
+    command = CrawlCommand(url="https://example.com/", format="links", timeout="1")
+    async with (
+        asyncio.timeout(5),
+        serve.browser_slot(),
+        serve.browser_slot(),
+        serve.browser_slot(),
+        serve.browser_slot(),
+    ):
+        assert await cli._run_crawl(command) == 0
+
+    connect.assert_not_awaited()
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert json.loads(output.out) == {"links": [], "timedOut": True}
+
+
+@pytest.mark.parametrize("expires_during", ["read", "close"])
+def test_cli_timeout_keeps_only_pages_read_before_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, expires_during: str
+) -> None:
+    url = "https://example.com/"
+    now = 0.0
+    monkeypatch.setattr("monomi.signals._monotonic_clock", lambda: now)
+
+    async def read(visit: _PageVisit) -> tuple[str, str]:
+        nonlocal now
+        if expires_during == "read":
+            now = 60.0
+        return visit.candidate.url, "body"
+
+    async def close() -> None:
+        nonlocal now
+        now = 60.0
+
+    browser = AsyncMock()
+    page = MagicMock(evaluate=AsyncMock(return_value=url), close=close)
+    browser.new_context.return_value.new_page.return_value = page
+    monkeypatch.setattr(
+        "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+    )
+    monkeypatch.setattr(_PageVisit, "read", read)
+
+    assert cli.main(["crawl", url, "--timeout", "60"]) == 0
+    pages = [{"url": url, "body": "body"}] if expires_during == "close" else []
+    assert json.loads(capsys.readouterr().out) == {"links": [], "pages": pages, "timedOut": True}
+
+
+async def test_timeout_during_parallel_visit_cleanup_preserves_completed_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "https://example.com/"
+    options = validate_options(CrawlCommand(url=url, concurrency="2"))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"), deadline=60.0)
+    now = 0.0
+    monkeypatch.setattr("monomi.signals._monotonic_clock", lambda: now)
+    pending_started = asyncio.Event()
+    pending_closed = asyncio.Event()
+    timeout = asyncio.timeout(None)
+
+    async def close_completed() -> None:
+        nonlocal now
+        await pending_started.wait()
+        now = 60.0
+
+    async def close_pending() -> None:
+        timeout.reschedule(asyncio.get_running_loop().time())
+        await asyncio.sleep(0)
+        pending_closed.set()
+
+    completed = _PageVisit(
+        crawler, MagicMock(close=close_completed), Candidate(url, Depth(1), Depth())
+    )
+    pending = _PageVisit(
+        crawler, MagicMock(close=close_pending), Candidate(url + "pending", Depth(1), Depth())
+    )
+
+    async def read(visit: _PageVisit) -> tuple[str, str]:
+        if visit is pending:
+            pending_started.set()
+            await asyncio.Event().wait()
+        return visit.candidate.url, "body"
+
+    monkeypatch.setattr(_PageVisit, "read", read)
+    with pytest.raises(TimeoutError):
+        async with timeout:
+            await crawler.run_wave([completed, pending], None)
+
+    assert crawler.progress.pages == [{"url": url, "body": "body"}]
+    assert pending_closed.is_set()
+    assert not crawler.visits
+
+
+@pytest.mark.parametrize("save", [False, True])
+async def test_cli_timeout_during_robots_check_keeps_allowed_links_and_completed_pages(
+    browser: Any,
+    site: Site,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: Any,
+    save: bool,
+) -> None:
+    site.html("/robots.txt", "User-agent: *\nDisallow: /private")
+    site.html("/", "<a href='/next'>next</a>")
+    site.html(
+        "/next", "<a href='/private'>private</a><a href='/ok'>ok</a><a href='/pending'>pending</a>"
+    )
+    monkeypatch.setattr(
+        "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
+    )
+    now = 0.0
+    monkeypatch.setattr("monomi.signals._monotonic_clock", lambda: now)
+    allows = Robots.allows
+
+    async def check_link(robots: Robots, url: str) -> bool:
+        nonlocal now
+        if url == site.internal + "/pending":
+            now = 60.0
+        return await allows(robots, url)
+
+    monkeypatch.setattr(Robots, "allows", check_link)
+    command = CrawlCommand(
+        url=site.internal,
+        respect_robots=True,
+        format="html",
+        timeout="60",
+        output_dir=str(tmp_path) if save else None,
+    )
+    assert await cli._run_crawl(command) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    root = site.internal + "/"
+    next_url = site.internal + "/next"
+    result = json.loads(output.out)
+    (page,) = result.pop("pages")
+    assert result == {
+        "links": [
+            {"url": next_url, "text": "next", "found_on": root},
+            {"url": site.internal + "/ok", "text": "ok", "found_on": next_url},
+        ],
+        "timedOut": True,
+    }
+    assert page["url"] == root
+    body = Path(page["path"]).read_text(encoding="utf-8") if save else page["body"]
+    assert 'href="/next"' in body
+    assert not browser.contexts
 
 
 async def test_save_markdown_without_body_or_overwrite(
@@ -2213,8 +2376,13 @@ def test_cli_reports_save_error_before_browser_start(tmp_path: Path, capsys: Any
     [(signal.SIGINT, 130), (signal.SIGTERM, 143)]
     + ([(signal.SIGHUP, 129)] if hasattr(signal, "SIGHUP") else []),
 )
+@pytest.mark.parametrize("timeout_args", [[], ["--timeout", "60"]])
 def test_signal_closes_shared_session(
-    monkeypatch: pytest.MonkeyPatch, signum: int, exit_code: int
+    monkeypatch: pytest.MonkeyPatch,
+    signum: int,
+    exit_code: int,
+    timeout_args: list[str],
+    capsys: Any,
 ) -> None:
     closed = []
 
@@ -2223,19 +2391,21 @@ def test_signal_closes_shared_session(
             closed.append(True)
             return []
 
-    async def interrupted_crawl(session: Any, options: Any) -> CrawlProgress:
+    async def interrupted_crawl(session: Any, options: Any, **kwargs: Any) -> CrawlProgress:
         signal.raise_signal(signum)
         await asyncio.Event().wait()
         return CrawlProgress()
 
     monkeypatch.setattr("monomi.browser.session.SharedBrowserSession", Session)
     monkeypatch.setattr("monomi.crawl.execute_crawl", interrupted_crawl)
-    assert cli.main(["crawl", "https://example.com"]) == exit_code
+    assert cli.main(["crawl", "https://example.com", *timeout_args]) == exit_code
+    assert capsys.readouterr().out == ""
     assert closed == [True]
 
 
+@pytest.mark.parametrize("timeout", [None, "60"])
 async def test_cli_json_preserves_rendered_link_text_and_visited_sources(
-    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any
+    browser: Any, site: Site, monkeypatch: pytest.MonkeyPatch, capsys: Any, timeout: str | None
 ) -> None:
     site.html("/robots.txt", "User-agent: *\nDisallow: /hidden")
     site.redirect("/", "/index")
@@ -2255,7 +2425,7 @@ async def test_cli_json_preserves_rendered_link_text_and_visited_sources(
     monkeypatch.setattr(
         "monomi.browser.session.SharedBrowserSession", lambda: LocalSession(browser)
     )
-    command = CrawlCommand(url=site.internal, respect_robots=True, limit="2")
+    command = CrawlCommand(url=site.internal, respect_robots=True, limit="2", timeout=timeout)
     assert await cli._run_crawl(command) == 0
     root, index, alias, file, final = [
         site.internal + path for path in ("/", "/index", "/alias", "/spa/file", "/final")

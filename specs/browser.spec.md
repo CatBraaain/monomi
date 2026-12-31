@@ -47,7 +47,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 
 `search` と `crawl` は処理の開始時に、`fetch` は最初に Camoucat 経路を試行するときに、次の手順で常駐ブラウザを使う。Camoucat を使わない backend の試行は、この手順を行わず、枠も使わない。
 
-1. `search`・`fetch`・`crawl` の1件ごとに枠を1つ取る。4つすべてが使われていれば、空くまで待つ
+1. `search`・`fetch`・`crawl` の1件ごとに枠を1つ取る。4つすべてが使われていれば、空きを待つ
 2. [`server start` の規定](server.spec.md#monomi-server-start) で server の稼働を確認し、稼働していなければ起動する。記録された ws エンドポイントへ接続する。この間は、進捗や警告は stderr へ出力し、ws エンドポイントと `Log:` の行は出力しない
 3. `search`・`fetch` は試行ごと、`crawl` はコマンドまたはツール呼び出しごとに新しいブラウザコンテキストを使い、完了・失敗・中止時に閉じる
 4. `search`・`fetch`・`crawl` の終了時（成功・失敗・中止のいずれも）に、接続を閉じて枠を放す。server は動き続ける
@@ -66,7 +66,7 @@ server の終了時には、成否にかかわらずブラウザと `Xvfb` を�
 | `search`・`fetch`・`crawl` の常駐ブラウザへの接続 | 60秒 |
 | 検索ページ・取得対象ページ・`crawl` の訪問ページの open（`DOMContentLoaded` まで） | 30秒。`crawl` の `robots.txt` の取得と `Crawl-delay`・`--interval` の待機を除く |
 | `fetch` と `crawl` のスクロール中にページ側が別文書へ自動遷移したときの `DOMContentLoaded` 待ち | ページごとに、初回と再試行でそれぞれ最初の別文書への遷移開始から通算 15秒。途中の文書が `DOMContentLoaded` に達しても、後続の遷移には同じ期限を適用する |
-| CLI の `search`・`fetch`・`crawl` の枠の空き待ち | 上限なし。空くまで待つ |
+| CLI の `search`・`fetch`・`crawl` の枠の空き待ち | 待機自体に上限はない。`crawl` では[巡回全体の上限](crawl.spec.md#タイムアウト)に達したら待機を打ち切る |
 
 ## challenge / captcha の検出
 

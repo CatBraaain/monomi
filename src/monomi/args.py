@@ -51,6 +51,7 @@ class CrawlCommand:
     format: str = "markdown"
     output_dir: str | None = None
     kind: Literal["crawl"] = "crawl"
+    timeout: str | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,7 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
             "--limit",
             "--concurrency",
             "--interval",
+            "--timeout",
             "--format",
             "--output-dir",
         ),
@@ -195,6 +197,7 @@ def _parse_crawl(rest: Sequence[str]) -> CrawlCommand:
         respect_robots="--respect-robots" in tokens.booleans,
         concurrency=tokens.values.get("--concurrency"),
         interval=tokens.values.get("--interval"),
+        timeout=tokens.values.get("--timeout"),
         format=_parse_format(tokens, CRAWL_FORMATS),
         output_dir=tokens.values.get("--output-dir"),
     )

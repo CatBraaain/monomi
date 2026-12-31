@@ -9,7 +9,7 @@ usage:
 ```
 usage: monomi search "<query>" [--lang <code>] [--json]
        monomi fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]
-       monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]
+       monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>] [--timeout <sec>]
        monomi display show
        monomi display hide
        monomi server start [--port <port>]

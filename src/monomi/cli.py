@@ -108,11 +108,18 @@ async def _run_search(query: str, lang: str | None, json_output: bool) -> int:
 
 
 async def _run_crawl(command: CrawlCommand) -> int:
+    import asyncio
     import warnings
 
     from monomi.browser.session import BrowserLaunchError, SharedBrowserSession
     from monomi.crawl import CrawlError, CrawlProgress, execute_crawl, validate_options
-    from monomi.signals import SignalInterrupted, run_with_signal_handling
+    from monomi.signals import (
+        DeadlineExceededError,
+        SignalInterrupted,
+        check_deadline,
+        now_monotonic,
+        run_with_signal_handling,
+    )
 
     try:
         with warnings.catch_warnings(action="ignore", category=FutureWarning):
@@ -121,11 +128,23 @@ async def _run_crawl(command: CrawlCommand) -> int:
         _write_error(sys.stderr, str(exc))
         return _EXIT_FAILURE
 
+    timeout = asyncio.timeout(options.timeout_sec)
+    deadline = None if options.timeout_sec is None else now_monotonic() + options.timeout_sec
     session = SharedBrowserSession()
 
-    async def crawl_then_close() -> CrawlProgress:
+    async def crawl_then_close() -> dict[str, object]:
+        progress = CrawlProgress(format=options.format)
         try:
-            return await execute_crawl(session, options)
+            async with timeout:
+                result = await execute_crawl(session, options, deadline=deadline, progress=progress)
+                check_deadline(deadline)
+                return result.as_json()
+        except DeadlineExceededError:
+            return progress.timeout_json()
+        except TimeoutError:
+            if not timeout.expired():
+                raise
+            return progress.timeout_json()
         finally:
             await _close_session(session)
 
@@ -136,7 +155,7 @@ async def _run_crawl(command: CrawlCommand) -> int:
     except (CrawlError, BrowserLaunchError) as exc:
         _write_error(sys.stderr, str(exc))
         return _EXIT_FAILURE
-    _write_output(json.dumps(result.as_json(), ensure_ascii=False))
+    _write_output(json.dumps(result, ensure_ascii=False))
     return _EXIT_OK
 
 

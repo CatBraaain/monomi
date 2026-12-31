@@ -41,6 +41,7 @@ from monomi.crawl import (
     CrawlError,
     CrawlProgress,
     compile_pattern,
+    crawl_timeout_sec,
     execute_crawl,
     validate_options,
 )
@@ -442,17 +443,14 @@ class McpToolRuntime:
             return self._timeout_sec
         if "timeout" not in arguments:
             return self._crawl_timeout_sec
-        try:
-            return float(arguments["timeout"])
-        except OverflowError:
-            return math.inf
+        return crawl_timeout_sec(arguments["timeout"])
 
     def _deadline_result(
         self, timeout_sec: float, crawl_progress: CrawlProgress | None
     ) -> types.CallToolResult:
         if crawl_progress is None:
             return _tool_error(_timeout_message(timeout_sec))
-        return _crawl_result(crawl_progress.snapshot(), timed_out=True)
+        return _json_result(crawl_progress.timeout_json())
 
     async def _run_tool_call(
         self,
@@ -497,7 +495,7 @@ class McpToolRuntime:
                     )
                 if crawl_progress is not None:
                     progress = await _execute_crawl(arguments, session, deadline, crawl_progress)
-                    return _crawl_result(progress)
+                    return _json_result(progress.as_json())
                 response = await execute_fetch(
                     arguments["url"].strip(),
                     session=session,
@@ -635,13 +633,6 @@ def _text_result(text: str, structured_content: dict[str, Any]) -> types.CallToo
 
 def _json_result(structured_content: dict[str, Any]) -> types.CallToolResult:
     return _text_result(json.dumps(structured_content, ensure_ascii=False), structured_content)
-
-
-def _crawl_result(progress: CrawlProgress, *, timed_out: bool = False) -> types.CallToolResult:
-    structured_content = progress.as_json()
-    if timed_out:
-        structured_content["timedOut"] = True
-    return _json_result(structured_content)
 
 
 def _timeout_message(timeout_sec: float) -> str:

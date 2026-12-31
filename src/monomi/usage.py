@@ -4,7 +4,7 @@ _CONTINUATION_INDENT = "       "
 _SEARCH_LINES = ('monomi search "<query>" [--lang <code>] [--json]',)
 _FETCH_LINES = ("monomi fetch <url> [--format <format>] [--no-adapters] [--cookies <file>]",)
 _CRAWL_LINES = (
-    "monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>]",
+    "monomi crawl <url> [--format <format>] [--output-dir <dir>] [--depth <n>] [--external-depth <n>] [--internal-host-regex <pattern>] [--include-url-regex <pattern>] [--exclude-url-regex <pattern>] [--limit <n>] [--respect-robots] [--concurrency <n>] [--interval <sec>] [--timeout <sec>]",
 )
 _DISPLAY_LINES = (
     "monomi display show",

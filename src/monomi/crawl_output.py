@@ -44,6 +44,9 @@ class CrawlProgress:
                 links=self.links.copy(),
             )
 
+    def timeout_json(self) -> dict[str, Any]:
+        return {**self.snapshot().as_json(), "timedOut": True}
+
     def as_json(self) -> dict[str, Any]:
         result: dict[str, Any] = {"links": self.link_records()}
         if self.format != "links":
