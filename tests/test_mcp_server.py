@@ -948,12 +948,12 @@ SKILLS_META = {
 async def test_tool_listing_does_not_require_the_skill_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    render = Mock(side_effect=FileNotFoundError("SKILL.md"))
-    monkeypatch.setattr(mcp_server_module, "render_skill", render)
+    load = Mock(side_effect=FileNotFoundError("SKILL.md"))
+    monkeypatch.setattr(mcp_server_module, "load_skill", load)
     async with _McpTestClient(McpToolRuntime(), request_meta=SKILLS_META) as client:
         _assert_success(await client.request("server/discover"))
         _assert_success(await client.request("tools/list"))
-        render.assert_not_called()
+        load.assert_not_called()
         _jsonrpc_error(await client.request("skills/list"))
         _assert_success(await client.request("tools/list"))
 
@@ -975,13 +975,24 @@ async def test_skills_extension_serves_the_browse_bundle_without_starting_browse
 
         uris = {resource["uri"] for resource in skill["resources"]}
         assert skill["uri"] in uris
-        assert len(uris) == 10
-        for uri in uris:
+        root = Path(__file__).resolve().parents[1] / "src/monomi/skills/mcp"
+        expected = {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+        expected["SKILL.md"] = expected.pop("SKILL.mcp.md")
+        assert len(expected) == 12
+        assert uris == {f"skill://monomi-browse/{name}" for name in expected}
+        for name, body in expected.items():
+            uri = f"skill://monomi-browse/{name}"
             result = _assert_success(await client.request("resources/read", {"uri": uri}))
             (content,) = result["contents"]
             assert content["uri"] == uri
-            assert 'browse {"args":[' in content["text"]
-            assert "monomi browse " not in content["text"]
+            assert content["text"].encode() == body
+            if name.endswith(".md"):
+                assert 'browse {"args":[' in content["text"]
+                assert "monomi browse " not in content["text"]
     assert session.ensure_started_calls == 0
 
 

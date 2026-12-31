@@ -16,7 +16,6 @@ usage: monomi search "<query>" [--lang <code>] [--json]
        monomi server stop [--port <port>]
        monomi server restart [--port <port>]
        monomi browse [<args>...]
-       monomi skill <dir>
        monomi mcp
        monomi setup
 ```
@@ -29,7 +28,6 @@ usage: monomi search "<query>" [--lang <code>] [--json]
 - [display](display.spec.md)：ブラウザの画面共有を開始・終了する。
 - [server](server.spec.md)：常駐ブラウザを公開する Playwright server を起動・停止・再起動する。
 - [browse](browse.spec.md)：常駐ブラウザを Playwright で操作する。
-- [skill](skill.spec.md)：ブラウザ操作スキルを取得する。
 - [mcp](mcp.spec.md)：MCP クライアントから検索・取得・巡回・ブラウザ操作を行い、スキルを取得する。
 - [setup](setup.spec.md)：Camoucat 本体と Linux の共有ライブラリを導入する。
 

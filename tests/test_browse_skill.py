@@ -6,7 +6,31 @@ from typing import Literal
 
 import pytest
 
-from monomi import browse_skill
+from monomi.browse_skill import SKILLS_DIR
+from scripts import generate_skills as browse_skill
+
+
+def test_managed_skills_match_the_pinned_playwright_generation() -> None:
+    expected = browse_skill.generated_files()
+    managed = {path for path in SKILLS_DIR.rglob("*") if path.is_file()}
+    assert managed == expected.keys()
+    for path, content in expected.items():
+        assert path.read_bytes() == content, path
+
+
+@pytest.mark.parametrize(
+    "dependencies",
+    [
+        [],
+        ["playwright>=1.62.0"],
+        ["playwright==1.62.*"],
+        ["playwright==1.61.0"],
+        ["playwright==1.62.0", "playwright==1.61.0"],
+    ],
+)
+def test_generation_rejects_missing_loose_or_mismatched_pins(dependencies: list[str]) -> None:
+    with pytest.raises(ValueError, match=r"playwright==1\.62\.0"):
+        browse_skill.validate_playwright_pin(dependencies, "1.62.0")
 
 
 @pytest.fixture

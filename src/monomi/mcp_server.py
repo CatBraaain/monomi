@@ -27,7 +27,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 
 from monomi.args import CRAWL_FORMATS, FETCH_FORMATS, CrawlCommand
-from monomi.browse_skill import SKILL_NAME, render_skill
+from monomi.browse_skill import SKILL_NAME, load_skill
 from monomi.browser.session import (
     BrowserLaunchError,
     SharedBrowserSession,
@@ -346,7 +346,7 @@ def create_mcp_server(runtime: McpToolRuntime) -> Server:
     async def get_catalog(ctx: ServerRequestContext[Any]) -> SkillCatalog:
         nonlocal catalog
         if catalog is None:
-            files = render_skill("mcp")
+            files = load_skill("mcp")
             catalog = SkillCatalog({f"{SKILL_NAME}/{name}": body for name, body in files.items()})
         return catalog
 

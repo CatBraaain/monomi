@@ -16,15 +16,14 @@ EXPECTED_FULL_USAGE = (
     "       monomi server stop [--port <port>]\n"
     "       monomi server restart [--port <port>]\n"
     "       monomi browse [<args>...]\n"
-    "       monomi skill <dir>\n"
     "       monomi mcp\n"
     "       monomi setup"
 )
 
 
-def test_full_usage_matches_expected_twelve_lines() -> None:
+def test_full_usage_matches_expected_eleven_lines() -> None:
     assert usage.FULL_USAGE == EXPECTED_FULL_USAGE
-    assert len(usage.FULL_USAGE.splitlines()) == 12
+    assert len(usage.FULL_USAGE.splitlines()) == 11
 
 
 def test_full_usage_matches_spec_markdown_block() -> None:
@@ -68,10 +67,6 @@ def test_server_usage_matches_spec() -> None:
     assert usage.SERVE_USAGE == expected
 
 
-def test_skill_usage_matches_spec() -> None:
-    assert usage.SKILL_USAGE == "usage: monomi skill <dir>"
-
-
 def test_mcp_usage_matches_spec() -> None:
     assert usage.MCP_USAGE == "usage: monomi mcp"
 
@@ -88,7 +83,6 @@ def test_setup_usage_matches_spec() -> None:
         usage.CRAWL_USAGE,
         usage.DISPLAY_USAGE,
         usage.SERVE_USAGE,
-        usage.SKILL_USAGE,
         usage.MCP_USAGE,
         usage.SETUP_USAGE,
     ],
