@@ -148,7 +148,7 @@ def _fetch_response(body: str = "# Title\n\n- URL: https://example.com\n\nBody")
         title="Title",
         body=body,
         took_ms=20,
-        fallbacks=[FetchFallback(backend="rss", error="http 403")],
+        fallbacks=[FetchFallback(backend="camoufox", error="timeout")],
     )
 
 
@@ -408,7 +408,7 @@ def test_fetch_prints_json(
         "title": "Title",
         "body": "# Title\n\n- URL: https://example.com\n\nBody",
         "tookMs": 20,
-        "fallbacks": [{"backend": "RSS", "error": "http 403"}],
+        "fallbacks": [{"backend": "camoufox+trafilatura", "error": "timeout"}],
     }
     assert stdout.getvalue().count("\n") == 1
     assert stdout.getvalue().endswith("\n")
@@ -486,18 +486,18 @@ def test_fetch_failure_prints_fetch_failed_line(
         monkeypatch,
         FetchFailedError(
             [
-                FetchFallback(backend="rss", error="http 403"),
+                FetchFallback(backend="github", error="http 403"),
                 FetchFallback(backend="camoufox", error="captcha"),
             ]
         ),
     )
 
     with _captured_output() as (stdout, stderr):
-        exit_code = cli.main(["fetch", "https://example.com/"])
+        exit_code = cli.main(["fetch", "https://github.com/owner/repo"])
 
     assert exit_code == 1
     assert stdout.getvalue() == ""
-    assert stderr.getvalue() == "Fetch failed: rss: http 403; camoufox: captcha\n"
+    assert stderr.getvalue() == "Fetch failed: github: http 403; camoufox: captcha\n"
 
 
 @pytest.mark.parametrize(("signum", "expected_exit_code"), _signal_cases())

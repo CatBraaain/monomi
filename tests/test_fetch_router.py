@@ -230,13 +230,15 @@ def test_route_url_matches_x_user_pages_and_keeps_input_url(
 def test_route_url_excludes_x_function_pages_from_user_route(function_page: str) -> None:
     lower_route = route_url(f"https://x.com/{function_page}")
     upper_route = route_url(f"https://x.com/{function_page.upper()}")
-    assert lower_route.backends == ("rss", "camoufox")
-    assert upper_route.backends == ("rss", "camoufox")
+    assert lower_route.backends == ("camoufox",)
+    assert upper_route.backends == ("camoufox",)
+    assert lower_route.params == upper_route.params == {}
 
 
 def test_route_url_rejects_multi_segment_x_user_paths() -> None:
     route = route_url("https://x.com/alice/followers")
-    assert route.backends == ("rss", "camoufox")
+    assert route.backends == ("camoufox",)
+    assert route.params == {}
 
 
 @pytest.mark.parametrize(
@@ -308,7 +310,7 @@ def test_route_url_matches_github_repos_and_items(
 )
 def test_route_url_falls_back_for_other_github_paths(non_matching_github_url: str) -> None:
     route = route_url(non_matching_github_url)
-    assert route.backends == ("rss", "camoufox")
+    assert route.backends == ("camoufox",)
 
 
 @pytest.mark.parametrize(
@@ -378,6 +380,7 @@ def test_route_url_matches_arxiv_new_and_old_ids(
     "generic_url",
     [
         "https://example.com/blog/post",
+        "https://example.com/feed.rdf",
         "https://www.reddit.com/r/python/comments/1abc23/",
         "https://old.reddit.com/r/Python/comments/1abc23/my_post_slug?sort=top",
         "https://reddit.com/r/python/comments/1abc23/.rss",
@@ -436,9 +439,9 @@ def test_route_url_matches_arxiv_new_and_old_ids(
         "https://arxiv.org/abs/invalid-id",
     ],
 )
-def test_route_url_falls_back_to_rss_and_camoufox(generic_url: str) -> None:
+def test_route_url_sends_unmatched_urls_directly_to_camoufox(generic_url: str) -> None:
     route = route_url(generic_url)
-    assert route.backends == ("rss", "camoufox")
+    assert route.backends == ("camoufox",)
     assert route.normalized_url == generic_url
     assert route.params == {}
     assert route.input_url == generic_url

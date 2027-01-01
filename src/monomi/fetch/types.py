@@ -15,7 +15,6 @@ BackendName = Literal[
     "hackernews",
     "wikipedia",
     "arxiv",
-    "rss",
     "camoufox",
 ]
 
@@ -76,10 +75,6 @@ class BackendFailedError(Exception):
         self.warn_on_success = warn_on_success
         self.stage_failures: tuple[str, ...] = tuple(stage_failures) if stage_failures else (error,)
         super().__init__(error)
-
-
-class RssNotFeedError(Exception):
-    pass
 
 
 class FetchFailedError(Exception):

@@ -113,7 +113,6 @@ def test_format_camoufox_markdown_ends_with_url_line_when_only_the_title_heading
         ("hackernews", "HackerNews"),
         ("wikipedia", "Wikipedia"),
         ("arxiv", "arXiv"),
-        ("rss", "RSS"),
         ("camoufox", "camoufox+trafilatura"),
     ],
 )
@@ -141,7 +140,7 @@ def test_format_fetch_json_includes_title_and_fallbacks() -> None:
         body="# Example Field Guide\n\n- URL: https://example.com/final\n\nBody",
         took_ms=345,
         fallbacks=[
-            FetchFallback(backend="rss", error="http 500"),
+            FetchFallback(backend="github", error="http 500"),
             FetchFallback(backend="camoufox", error="captcha"),
         ],
     )
@@ -152,7 +151,7 @@ def test_format_fetch_json_includes_title_and_fallbacks() -> None:
         "body": "# Example Field Guide\n\n- URL: https://example.com/final\n\nBody",
         "tookMs": 345,
         "fallbacks": [
-            {"backend": "RSS", "error": "http 500"},
+            {"backend": "GitHub", "error": "http 500"},
             {"backend": "camoufox+trafilatura", "error": "captcha"},
         ],
     }

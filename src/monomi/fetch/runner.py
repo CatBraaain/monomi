@@ -19,7 +19,6 @@ from monomi.fetch.types import (
     FetchResponse,
     InvalidFetchUrlError,
     RouteMatch,
-    RssNotFeedError,
 )
 from monomi.signals import DeadlineExceededError, check_deadline, current_deadline
 
@@ -42,7 +41,6 @@ _BACKEND_IMPORT_SPECS: dict[BackendName, tuple[str, str]] = {
     "hackernews": ("monomi.fetch.hackernews", "fetch_hackernews"),
     "wikipedia": ("monomi.fetch.wikipedia", "fetch_wikipedia"),
     "arxiv": ("monomi.fetch.arxiv", "fetch_arxiv"),
-    "rss": ("monomi.fetch.rss", "fetch_rss"),
 }
 
 
@@ -86,14 +84,6 @@ async def execute_fetch(
                 outcome = await handler(route, active_session)
             except (InvalidFetchUrlError, DeadlineExceededError):
                 raise
-            except RssNotFeedError:
-                fallbacks.append(
-                    FetchFallback(
-                        backend=backend,
-                        error="response is not a feed (no RSS/Atom entries)",
-                    )
-                )
-                continue
             except BackendFailedError as exc:
                 for stage_error in exc.stage_failures:
                     fallbacks.append(

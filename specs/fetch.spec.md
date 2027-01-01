@@ -32,7 +32,7 @@ URL と CLI のオプションまたは MCP の引数に応じて、サイト別
 
 | 対象 | 上限 |
 | --- | --- |
-| `fetch` のサイト別 backend の各 HTTP 要求（Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv、RSS のフィード） | 15秒 |
+| `fetch` のサイト別 backend の各 HTTP 要求（Stack Exchange API と質問フィード、YouTube の字幕の取得、fxtwitter、GitHub の REST / GraphQL、GitLab の REST / GraphQL、Forem、Algolia、MediaWiki、arXiv） | 15秒 |
 | `fetch` の YouTube のメタデータと字幕 URL の取得（`yt-dlp`） | 60秒 |
 
 ## 共通の規定
@@ -54,7 +54,7 @@ CLI の `--cookies <file>` にはファイルのパスを、MCP の `cookies` �
 
 ## 経路の選択
 
-次のいずれかに当てはまるときは、入力 URL をそのまま Camoucat 経路だけで取得する。`rss` を含むサイト別の backend は、取得に失敗した場合も試行しない。
+次のいずれかに当てはまるときは、入力 URL をそのまま Camoucat 経路だけで取得する。サイト別の backend は、取得に失敗した場合も試行しない。
 
 - 出力形式が `html` である
 - CLI で `--no-adapters` または `--cookies <file>` を指定した
@@ -78,17 +78,15 @@ CLI の `--cookies <file>` にはファイルのパスを、MCP の `cookies` �
 | Hacker News の item。host が `news.ycombinator.com` で、path が `/item` で `id` の parameter がある | `hackernews` → `camoufox` |
 | Wikipedia の記事。host が `<lang>.wikipedia.org` で、path が `/wiki/<title>` | `wikipedia` → `camoufox` |
 | arXiv の abs。host が `arxiv.org` で、path が `/abs/<arxivId>` | `arxiv` |
-| 上記以外 | `rss` → `camoufox` |
+| 上記以外 | `camoufox`（入力 URL を直接開く） |
 
 GitLab の Atom フィードや DEV Community の `/feed/<user>` など、両サイトのフィード URL は「上記以外」に該当する。
-
-`rss` の HTTP 要求が失敗したときは、HTTP 要求の失敗理由を記録して `camoufox` へ進む。HTTP 要求が成功しても、応答を RSS / Atom / RDF のいずれとしても解析できない、またはエントリが 0件のときは、`fallbacks` に `{"backend":"RSS","error":"response is not a feed (no RSS/Atom entries)"}` を記録して `camoufox` へ進む。この解析失敗は、全経路が失敗したときの `Fetch failed:` の行には含めない。
 
 X の機能ページの名前は、`home`、`explore`、`notifications`、`messages`、`settings`、`search`、`i`、`compose`、`intent`、`hashtag`、`about`、`privacy`、`tos`、`login`、`signup`、`logout` とする。
 
 ## サイト別の取得方法
 
-Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` または `gitlab` の匿名 API の利用枠を使い切ったときは下記のヒントを付ける。`github` の Discussion の token が無いときは下表の固定理由を、`rss` の応答をフィードとして解析できないとき（エントリが 0件のときを含む）は「経路の選択」の固定理由を使う。複数の段を持つ backend（`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
+Camoucat を使わない backend の取得方法を定める。各 HTTP 要求の上限は「タイムアウト」に従う。失敗理由は Camoucat 経路と同じ規則（`timeout` / `http <ステータス>` / `error: <メッセージ>`）に従う。例外として、`github` または `gitlab` の匿名 API の利用枠を使い切ったときは下記のヒントを付ける。`github` の Discussion の token が無いときは下表の固定理由を使う。複数の段を持つ backend（`stackoverflow`・`stackexchange`）では、同じ backend の後の段で成功した場合も、次の backend で成功した場合も、失敗した段ごとに `{backend, error}` を `fallbacks` に試行順で含める。成功した backend と同じ `backend` 名が `fallbacks` に現れてよい。`Fetch failed:` の行と MCP のツールエラーの `<理由>` には、backend ごとに最後に失敗した段の理由を使う。
 
 | backend | 取得方法 |
 | --- | --- |
@@ -101,7 +99,6 @@ Camoucat を使わない backend の取得方法を定める。各 HTTP 要求�
 | `hackernews` | Algolia API（`hn.algolia.com/api/v1/items/<itemId>`）でタイトル・ポイント・コメントツリーを取得する |
 | `wikipedia` | MediaWiki action API で plain text の本文を取得する |
 | `arxiv` | arXiv API でタイトル・著者・カテゴリ・abstract を取得する |
-| `rss` | 入力 URL をそのまま取得し、RSS / Atom / RDF のいずれかとして解析する。エントリは最大 20件。いずれとしても解析できない、またはエントリが 0件のときは結果を返さず、次の backend へ進む（`fallbacks` の扱いは「経路の選択」の `rss` の規定による） |
 
 ### GitHub・GitLab の認証ヒント
 
@@ -128,7 +125,6 @@ Markdown の `- URL:`・`- Permalink:` と JSON の `url` には、経路ごと�
 | `hackernews` | `https://news.ycombinator.com/item?id=<itemId>` |
 | `wikipedia` | `https://<lang>.wikipedia.org/wiki/<title>` |
 | `arxiv` | `https://arxiv.org/abs/<arxivId>`（末尾の `v<n>` は除く） |
-| `rss` | 入力 URL |
 | `camoufox` | [本文の抽出と整形](page-processing.spec.md#本文の抽出と整形) で定めるページの `url` |
 
 ## Camoucat 経路
@@ -149,7 +145,7 @@ Markdown の `- URL:`・`- Permalink:` と JSON の `url` には、経路ごと�
 
 Camoucat 経路では [本文の抽出と整形](page-processing.spec.md#本文の抽出と整形) に従う。
 
-サイト別の backend と `rss` は、`- URL:` または `- Permalink:` の行（どちらを出すかは以下のとおり）に「`url` の正規化」の値を置き、次の構造をとる。値を取得できたフィールドだけを出力し、取れなかったフィールドの行は出力しない。`<title>` が取れないときは `# <title>` の行と `### <番号>. <title>` の行を、`<author>` が取れないときは `- Author:` の行と `### <番号>. <author>` の行を出力しない。Stack Exchange（Stack Overflow を含む）の回答は、`accepted` または `score` があるときは `### <番号>. (<括弧内の項目>)` を出力する。
+サイト別の backend は、`- URL:` または `- Permalink:` の行（どちらを出すかは以下のとおり）に「`url` の正規化」の値を置き、次の構造をとる。値を取得できたフィールドだけを出力し、取れなかったフィールドの行は出力しない。`<title>` が取れないときは `# <title>` の行を、`<author>` が取れないときは `- Author:` の行と `### <番号>. <author>` の行を出力しない。Stack Exchange（Stack Overflow を含む）の回答は、`accepted` または `score` があるときは `### <番号>. (<括弧内の項目>)` を出力する。
 
 - Stack Exchange（Stack Overflow を含む）
   - ヘッダー行は `# <title>`、`- Author:`、`- Permalink:`。API で取得できたときは `- Score:`、`- Answers: <n> retrieved / <total> total`、`- Tags:` を加える
@@ -183,9 +179,6 @@ Camoucat 経路では [本文の抽出と整形](page-processing.spec.md#本文�
 - arXiv
   - ヘッダー行は `# <title>`、`- Authors:`、`- URL:`、`- Published:`、`- Updated:`、`- Categories:`、`- Comments:`（あれば）
   - `## Abstract` に abstract を置く
-- RSS
-  - ヘッダー行は `# <feed title>`、`- URL:`、`- Entries: <n> retrieved`
-  - `## Entries (<n> retrieved)` に、エントリごとに `### <番号>. <title>`、`- Author:`（あれば）、`- Published:`（あれば）、`- Link:`、本文（summary / content）を置く
 
 ## JSON の出力
 
@@ -220,5 +213,4 @@ Camoucat 経路では [本文の抽出と整形](page-processing.spec.md#本文�
 | `hackernews` | `HackerNews` |
 | `wikipedia` | `Wikipedia` |
 | `arxiv` | `arXiv` |
-| `rss` | `RSS` |
 | `camoufox` | `camoufox+trafilatura` |

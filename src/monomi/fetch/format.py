@@ -15,7 +15,6 @@ BACKEND_DISPLAY_NAMES: dict[BackendName, str] = {
     "hackernews": "HackerNews",
     "wikipedia": "Wikipedia",
     "arxiv": "arXiv",
-    "rss": "RSS",
     "camoufox": "camoufox+trafilatura",
 }
 

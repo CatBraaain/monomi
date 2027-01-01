@@ -13,8 +13,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from monomi import cli, serve
 from monomi.browser import session
-from monomi.fetch import rss
-from monomi.fetch.types import BackendOutcome, RssNotFeedError
+from monomi.fetch.types import BackendOutcome
 
 ENDPOINT = "ws://127.0.0.1:9379/test"
 NEW_ENDPOINT = "ws://127.0.0.1:9379/restarted"
@@ -45,7 +44,6 @@ class FakeServer:
         self.events: list[str] = []
         self.ensure = AsyncMock(return_value=ENDPOINT)
         self.connect = AsyncMock()
-        self.rss = AsyncMock(side_effect=RssNotFeedError())
 
     @asynccontextmanager
     async def slot(self) -> AsyncGenerator[None]:
@@ -87,7 +85,6 @@ def server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
     monkeypatch.setattr(serve, "browser_slot", fake.slot)
     monkeypatch.setattr(serve, "ensure_server_async", fake.ensure_server)
     monkeypatch.setattr(session, "async_playwright", lambda: fake)
-    monkeypatch.setattr(rss, "fetch_rss", fake.rss)
     return fake
 
 
@@ -151,11 +148,13 @@ async def test_driver_failure_cancels_server_start_and_waits_for_cleanup(
     assert server.events == ["acquire", "ensure", "server cleanup", "release"]
 
 
-def test_feed_fetch_skips_the_slot_and_server(server: FakeServer, capsys) -> None:
-    server.rss.side_effect = None
-    server.rss.return_value = BackendOutcome(body="Feed")
-    assert cli.main(["fetch", ARTICLE_URL]) == 0
-    assert json.loads(capsys.readouterr().out)["body"] == "Feed"
+def test_api_fetch_skips_the_slot_and_server(
+    server: FakeServer, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = AsyncMock(return_value=BackendOutcome(body="Article"))
+    monkeypatch.setattr("monomi.fetch.devto.fetch_devto", adapter)
+    assert cli.main(["fetch", "https://dev.to/alice/article"]) == 0
+    assert json.loads(capsys.readouterr().out)["body"] == "Article"
     assert server.events == []
     server.connect.assert_not_awaited()
 
@@ -215,7 +214,9 @@ def test_disconnect_rechecks_the_server_in_the_same_slot(
         assert "errors" not in response
         assert second.new_page.return_value.goto.await_args == page.goto.await_args
     else:
-        assert response["fallbacks"][-1]["error"] == "error: Browser disconnected"
+        assert response["fallbacks"] == [
+            {"backend": "camoufox+trafilatura", "error": "error: Browser disconnected"}
+        ]
     assert stderr == ""
     assert server.connect.await_args_list == [call(ENDPOINT), call(NEW_ENDPOINT)]
     assert server.events == [

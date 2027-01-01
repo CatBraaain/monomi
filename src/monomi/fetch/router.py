@@ -180,7 +180,7 @@ def route_url(url: str) -> RouteMatch:
             return matched
 
     return RouteMatch(
-        backends=("rss", "camoufox"),
+        backends=("camoufox",),
         normalized_url=validated_url,
         params={},
         input_url=validated_url,

@@ -149,7 +149,6 @@ EXPECTED_BACKENDS = [
     "HackerNews",
     "Wikipedia",
     "arXiv",
-    "RSS",
     "camoufox+trafilatura",
 ]
 
@@ -202,7 +201,7 @@ SEARCH_RESPONSE = SearchResponse(
 )
 FETCH_RESPONSE = FetchResponse(
     url="https://example.test/article",
-    backend="rss",
+    backend="camoufox",
     title="Article Title",
     body="# Article Title\n\n- URL: https://example.test/article\n\nBody.",
     took_ms=7,
@@ -236,6 +235,7 @@ SEARCH_CAPTCHA_HTML = '<html><body><form id="challenge-form"></form></body></htm
 EMPTY_HTML = "<html><head></head><body></body></html>"
 CLOUDFLARE_HTML = '<html><body><div id="challenge-running"></div></body></html>'
 ARTICLE_URL = "https://example.test/article"
+DEV_ARTICLE_URL = "https://dev.to/alice/article"
 CRAWL_URL = "https://example.test/"
 CRAWL_LINKS = ["https://example.test/a", "https://example.test/b"]
 CRAWL_RECORDS = [{"url": url, "text": "label", "found_on": CRAWL_URL} for url in CRAWL_LINKS]
@@ -1090,7 +1090,7 @@ async def test_fetch_returns_the_same_json_in_both_content_fields(
 
     result = _assert_json_success(response)
     assert result["structuredContent"] == format_fetch_json(FETCH_RESPONSE)
-    assert result["structuredContent"]["backend"] == "RSS"
+    assert result["structuredContent"]["backend"] == "camoufox+trafilatura"
     assert "fallbacks" not in result["structuredContent"]
     assert fake_fetch.urls == ["https://example.test/article"]
 
@@ -1192,30 +1192,30 @@ async def test_fetch_uses_only_the_named_cookie_file_for_this_call(
         directory = tmp_path / directory_setting
         monkeypatch.setenv("MONOMI_COOKIES_DIR", str(directory))
     directory.mkdir(parents=True)
-    cookie = {"domain": "example.test", "path": "/", "name": "session", "value": "private-token"}
+    cookie = {"domain": "dev.to", "path": "/", "name": "session", "value": "private-token"}
     state = {"cookies": [cookie, {**cookie, "domain": "other.test"}]}
     (directory / "state").write_text(json.dumps(state), encoding="utf-8")
     first, second = _fetch_session(), _fetch_session()
-    rss = AsyncMock(return_value=BackendOutcome(body="Feed"))
-    _install_execute_fetch_overrides(monkeypatch, {"rss": rss})
+    devto = AsyncMock(return_value=BackendOutcome(body="Article"))
+    _install_execute_fetch_overrides(monkeypatch, {"devto": devto})
     runtime = McpToolRuntime(session_factory=Mock(side_effect=[first, second, _SpySession()]))
     async with _McpTestClient(runtime) as client:
         response = await client.call_tool(
-            "fetch", {"url": f"  {ARTICLE_URL}  ", "cookies": "state", "noAdapters": False}
+            "fetch", {"url": f"  {DEV_ARTICLE_URL}  ", "cookies": "state", "noAdapters": False}
         )
-        direct = await client.call_tool("fetch", {"url": ARTICLE_URL, "noAdapters": True})
-        rss.assert_not_awaited()
-        normal = await client.call_tool("fetch", {"url": ARTICLE_URL, "noAdapters": False})
+        direct = await client.call_tool("fetch", {"url": DEV_ARTICLE_URL, "noAdapters": True})
+        devto.assert_not_awaited()
+        normal = await client.call_tool("fetch", {"url": DEV_ARTICLE_URL, "noAdapters": False})
 
     for result in (response, direct):
         assert _assert_success(result)["structuredContent"]["backend"] == "camoufox+trafilatura"
     context = first.new_context.return_value
     context.add_cookies.assert_awaited_once_with([{**cookie, "expires": -1}])
     assert context.mock_calls[0][0] == "add_cookies"
-    assert context.new_page.return_value.goto.await_args.args == (ARTICLE_URL,)
+    assert context.new_page.return_value.goto.await_args.args == (DEV_ARTICLE_URL,)
     context.close.assert_awaited_once()
     second.new_context.return_value.add_cookies.assert_not_awaited()
-    assert _assert_success(normal)["structuredContent"]["backend"] == "RSS"
+    assert _assert_success(normal)["structuredContent"]["backend"] == "DEV Community"
 
 
 async def test_invalid_cookie_files_never_start_a_browser_or_end_the_session(
@@ -1367,7 +1367,7 @@ async def test_fetch_omits_title_when_the_page_has_none(monkeypatch: pytest.Monk
         title=None,
         body="- URL: https://example.test/article\n\nBody.",
         took_ms=9,
-        fallbacks=[FetchFallback(backend="rss", error="http 403")],
+        fallbacks=[FetchFallback(backend="camoufox", error="timeout")],
     )
     fake_fetch = _FakeFetch(untitled)
     monkeypatch.setattr(mcp_server_module, "execute_fetch", fake_fetch)
@@ -1428,14 +1428,14 @@ async def test_fetch_html_returns_rendered_html_without_using_adapters(
     page = session.new_context.return_value.new_page.return_value
     html = "<html><body>Rendered</body></html>"
     page.content.return_value = html
-    rss = AsyncMock(return_value=BackendOutcome(body="Feed"))
-    _install_execute_fetch_overrides(monkeypatch, {"rss": rss})
+    devto = AsyncMock(return_value=BackendOutcome(body="Article"))
+    _install_execute_fetch_overrides(monkeypatch, {"devto": devto})
     async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
-        response = await client.call_tool("fetch", {"url": ARTICLE_URL, "format": "html"})
+        response = await client.call_tool("fetch", {"url": DEV_ARTICLE_URL, "format": "html"})
     result = _assert_json_success(response)
     assert result["structuredContent"]["body"] == html
     assert "title" not in result["structuredContent"]
-    rss.assert_not_awaited()
+    devto.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -2538,7 +2538,7 @@ async def test_session_stays_usable_after_a_tool_error(monkeypatch: pytest.Monke
         ),
         pytest.param(
             "fetch",
-            FetchFailedError([FetchFallback(backend="rss", error="http 403")]),
+            FetchFailedError([FetchFallback(backend="camoufox", error="http 403")]),
             id="fetch-failed",
         ),
         pytest.param(
@@ -2749,29 +2749,29 @@ async def test_api_only_fetch_succeeds_without_a_free_browser_slot(
     three_cli_slots: None,
     connect: AsyncMock,
 ) -> None:
-    rss = AsyncMock(return_value=BackendOutcome(body="Feed"))
-    _install_execute_fetch_overrides(monkeypatch, {"rss": rss})
+    devto = AsyncMock(return_value=BackendOutcome(body="Article"))
+    _install_execute_fetch_overrides(monkeypatch, {"devto": devto})
     async with serve.browser_slot(), _McpTestClient(McpToolRuntime()) as client:
-        response = await client.call_tool("fetch", {"url": ARTICLE_URL})
+        response = await client.call_tool("fetch", {"url": DEV_ARTICLE_URL})
 
     content = _assert_success(response)["structuredContent"]
-    assert content["backend"] == "RSS"
-    assert content["body"] == "Feed"
+    assert content["backend"] == "DEV Community"
+    assert content["body"] == "Article"
     connect.assert_not_awaited()
 
 
-async def test_fetch_waits_for_a_shared_slot_only_after_rss_fails(
+async def test_fetch_waits_for_a_shared_slot_only_after_devto_fails(
     monkeypatch: pytest.MonkeyPatch,
     three_cli_slots: None,
     connect: AsyncMock,
 ) -> None:
-    rss_failed = asyncio.Event()
+    devto_failed = asyncio.Event()
 
-    async def rss_attempt(route: Any, session: Any) -> BackendOutcome:
-        rss_failed.set()
+    async def devto_attempt(route: Any, session: Any) -> BackendOutcome:
+        devto_failed.set()
         raise BackendFailedError("http 403")
 
-    _install_execute_fetch_overrides(monkeypatch, {"rss": rss_attempt})
+    _install_execute_fetch_overrides(monkeypatch, {"devto": devto_attempt})
     article = Path(__file__).parent / "fixtures/flow/article.html"
     page = _FakeFetchPage(html=article.read_text(encoding="utf-8"))
     monkeypatch.setattr(page, "wait_for_load_state", AsyncMock())
@@ -2780,15 +2780,15 @@ async def test_fetch_waits_for_a_shared_slot_only_after_rss_fails(
 
     async with _McpTestClient(McpToolRuntime()) as client:
         async with serve.browser_slot():
-            request_id = client.send_tool_call("fetch", {"url": ARTICLE_URL})
-            await asyncio.wait_for(rss_failed.wait(), RESPONSE_TIMEOUT_SEC)
+            request_id = client.send_tool_call("fetch", {"url": DEV_ARTICLE_URL})
+            await asyncio.wait_for(devto_failed.wait(), RESPONSE_TIMEOUT_SEC)
             await client.stdout.assert_no_response(request_id)
             connect.assert_not_awaited()
 
         response = await client.stdout.wait_for_response(request_id)
         content = _assert_success(response)["structuredContent"]
         assert content["backend"] == "camoufox+trafilatura"
-        assert content["fallbacks"] == [{"backend": "RSS", "error": "http 403"}]
+        assert content["fallbacks"] == [{"backend": "DEV Community", "error": "http 403"}]
         assert "The northern visitors arrive" in content["body"]
         connect.assert_awaited_once()
         assert browser.contexts[0].closed.is_set()
@@ -3055,7 +3055,7 @@ async def test_fetch_clock_passing_the_default_deadline_in_the_first_backend_sta
     session = _FakeBrowserSession()
     camoufox_calls: list[str] = []
 
-    async def rss_attempt(route: Any, _session: Any) -> BackendOutcome:
+    async def devto_attempt(route: Any, _session: Any) -> BackendOutcome:
         clock.jump_past_deadline()
         raise BackendFailedError("http 403")
 
@@ -3064,11 +3064,11 @@ async def test_fetch_clock_passing_the_default_deadline_in_the_first_backend_sta
         return BackendOutcome(body="body")
 
     _install_execute_fetch_overrides(
-        monkeypatch, {"rss": rss_attempt, "camoufox": camoufox_attempt}
+        monkeypatch, {"devto": devto_attempt, "camoufox": camoufox_attempt}
     )
 
     async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
-        response = await client.call_tool("fetch", {"url": ARTICLE_URL})
+        response = await client.call_tool("fetch", {"url": DEV_ARTICLE_URL})
 
     assert _tool_error_text(response) == DEFAULT_TIMEOUT_MESSAGE
     assert camoufox_calls == []
@@ -3082,11 +3082,6 @@ async def test_fetch_clock_passing_the_default_deadline_in_a_camoufox_attempt_st
     session = _FakeBrowserSession(
         _FakeFetchPage(html=CLOUDFLARE_HTML, on_goto=clock.jump_past_deadline)
     )
-
-    async def rss_attempt(route: Any, _session: Any) -> BackendOutcome:
-        raise BackendFailedError("http 403")
-
-    _install_execute_fetch_overrides(monkeypatch, {"rss": rss_attempt})
 
     async with _McpTestClient(McpToolRuntime(session_factory=lambda: session)) as client:
         response = await client.call_tool("fetch", {"url": ARTICLE_URL})

@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -26,7 +27,6 @@ from monomi.fetch.types import (
     FetchFallback,
     InvalidFetchUrlError,
     RouteMatch,
-    RssNotFeedError,
 )
 from monomi.signals import DeadlineExceededError, current_deadline
 
@@ -296,9 +296,9 @@ async def test_execute_fetch_lazily_creates_and_closes_browser_session_for_camou
     monkeypatch.setattr("monomi.browser.session.BrowserSession", make_spy_session)
     seen_sessions: list[Any] = []
 
-    async def fake_rss(_route: RouteMatch, session: Any) -> BackendOutcome:
+    async def fake_github(_route: RouteMatch, session: Any) -> BackendOutcome:
         seen_sessions.append(session)
-        raise RssNotFeedError("not a feed")
+        raise BackendFailedError("http 403")
 
     async def fake_camoufox(_route: RouteMatch, session: Any) -> BackendOutcome:
         seen_sessions.append(session)
@@ -308,8 +308,8 @@ async def test_execute_fetch_lazily_creates_and_closes_browser_session_for_camou
         )
 
     response = await execute_fetch(
-        "https://example.com/start",
-        backend_overrides={"rss": fake_rss, "camoufox": fake_camoufox},
+        "https://github.com/owner/repo",
+        backend_overrides={"github": fake_github, "camoufox": fake_camoufox},
     )
 
     assert seen_sessions[0] is None
@@ -320,17 +320,12 @@ async def test_execute_fetch_lazily_creates_and_closes_browser_session_for_camou
     assert response.backend == "camoufox"
     assert response.url == "https://example.com/final"
     assert response.title == "Final Page"
-    assert response.fallbacks == [
-        FetchFallback(backend="rss", error="response is not a feed (no RSS/Atom entries)")
-    ]
+    assert response.fallbacks == [FetchFallback(backend="github", error="http 403")]
     assert "Warning: xvfb did not exit cleanly" in capsys.readouterr().err
 
 
 async def test_execute_fetch_does_not_close_caller_provided_session() -> None:
     caller_session = SpyBrowserSession()
-
-    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
-        raise RssNotFeedError("not a feed")
 
     async def fake_camoufox(_route: RouteMatch, session: Any) -> BackendOutcome:
         assert session is caller_session
@@ -341,17 +336,14 @@ async def test_execute_fetch_does_not_close_caller_provided_session() -> None:
     response = await execute_fetch(
         "https://example.com/a",
         session=caller_session,
-        backend_overrides={"rss": fake_rss, "camoufox": fake_camoufox},
+        backend_overrides={"camoufox": fake_camoufox},
     )
 
     assert response.title is None
     assert caller_session.close_calls == 0
 
 
-async def test_execute_fetch_omits_rss_not_feed_from_fetch_failed_error() -> None:
-    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
-        raise RssNotFeedError("html page")
-
+async def test_execute_fetch_reports_only_browser_failure_for_unmatched_url() -> None:
     async def fake_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise BackendFailedError("captcha", stage_failures=("captcha", "captcha"))
 
@@ -359,7 +351,7 @@ async def test_execute_fetch_omits_rss_not_feed_from_fetch_failed_error() -> Non
         await execute_fetch(
             "https://example.com/article",
             session=SpyBrowserSession(),
-            backend_overrides={"rss": fake_rss, "camoufox": fake_camoufox},
+            backend_overrides={"camoufox": fake_camoufox},
         )
 
     assert exc_info.value.failures == [FetchFallback(backend="camoufox", error="captcha")]
@@ -422,26 +414,26 @@ async def test_execute_fetch_uses_last_stage_failure_per_backend_in_fetch_failed
 
 
 async def test_execute_fetch_measures_took_ms_for_successful_attempt_only() -> None:
-    async def slow_failing_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
+    async def slow_failing_github(_route: RouteMatch, _session: Any) -> BackendOutcome:
         await asyncio.sleep(0.08)
         raise BackendFailedError("http 500")
 
     async def fast_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
         await asyncio.sleep(0.01)
         return BackendOutcome(
-            body="# Fast\n\n- URL: https://example.com/fast\n\nBody",
-            url="https://example.com/fast",
+            body="# Fast\n\n- URL: https://github.com/owner/repo\n\nBody",
+            url="https://github.com/owner/repo",
         )
 
     response = await execute_fetch(
-        "https://example.com/fast",
+        "https://github.com/owner/repo",
         session=SpyBrowserSession(),
-        backend_overrides={"rss": slow_failing_rss, "camoufox": fast_camoufox},
+        backend_overrides={"github": slow_failing_github, "camoufox": fast_camoufox},
     )
 
     assert response.took_ms >= 5
     assert response.took_ms < 70
-    assert response.fallbacks == [FetchFallback(backend="rss", error="http 500")]
+    assert response.fallbacks == [FetchFallback(backend="github", error="http 500")]
 
 
 async def test_execute_fetch_propagates_browser_launch_error_and_closes_owned_session(
@@ -456,16 +448,13 @@ async def test_execute_fetch_propagates_browser_launch_error_and_closes_owned_se
 
     monkeypatch.setattr("monomi.browser.session.BrowserSession", make_spy_session)
 
-    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
-        raise RssNotFeedError("not a feed")
-
     async def failing_camoufox(_route: RouteMatch, _session: Any) -> BackendOutcome:
         raise BrowserLaunchError("failed to launch browser")
 
     with pytest.raises(BrowserLaunchError, match="failed to launch browser"):
         await execute_fetch(
             "https://example.com/page",
-            backend_overrides={"rss": fake_rss, "camoufox": failing_camoufox},
+            backend_overrides={"camoufox": failing_camoufox},
         )
 
     assert len(created_sessions) == 1
@@ -594,6 +583,9 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
     clock = SimpleNamespace(monotonic=lambda: now)
     monkeypatch.setattr(runner_module, "time", clock)
     monkeypatch.setattr(camoufox_backend, "time", clock)
+    url = "https://example.com/feed.rdf?sort=new#latest"
+    send = AsyncMock()
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
 
     class SimpleResponse:
         status = 200
@@ -604,8 +596,9 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
         def on(self, event: str, handler: Any) -> None:
             pass
 
-        async def goto(self, _url: str, **_kwargs: Any) -> SimpleResponse:
+        async def goto(self, target_url: str, **_kwargs: Any) -> SimpleResponse:
             nonlocal now
+            assert target_url == url
             if retry and now == 0:
                 now += 3.0
                 raise TimeoutError
@@ -644,29 +637,19 @@ async def test_execute_fetch_uses_default_camoufox_handler_end_to_end(
             self.contexts.append(context)
             return context
 
-    async def fake_rss(_route: RouteMatch, _session: Any) -> BackendOutcome:
-        raise RssNotFeedError("not a feed")
-
     session = SimpleSession()
-    response = await execute_fetch(
-        "https://example.com/start",
-        session=session,
-        html=html,
-        backend_overrides={"rss": fake_rss},
-    )
+    response = await execute_fetch(url, session=session, html=html)
 
+    send.assert_not_awaited()
     assert response.backend == "camoufox"
     assert response.url == "https://example.com/redirected-guide"
     if html:
         assert response.title is None
         assert response.body == ARTICLE_HTML
-        expected_failures = []
     else:
         assert response.title == "Example Field Guide"
         assert "northern visitors arrive in early spring" in response.body
-        expected_failures = [
-            FetchFallback(backend="rss", error="response is not a feed (no RSS/Atom entries)")
-        ]
+    expected_failures = []
     if retry:
         expected_failures.append(FetchFallback(backend="camoufox", error="timeout"))
     assert response.fallbacks == expected_failures
@@ -687,7 +670,6 @@ def test_backend_import_specs_match_fixed_module_and_function_contract() -> None
         "hackernews": ("monomi.fetch.hackernews", "fetch_hackernews"),
         "wikipedia": ("monomi.fetch.wikipedia", "fetch_wikipedia"),
         "arxiv": ("monomi.fetch.arxiv", "fetch_arxiv"),
-        "rss": ("monomi.fetch.rss", "fetch_rss"),
     }
     assert runner_module._BACKEND_IMPORT_SPECS == expected
 

@@ -3,7 +3,7 @@
 monomi is a CLI that searches the web and fetches page content with [Camoucat](https://github.com/daijro/camoucat), a browser that is hard to detect as a robot. No API keys are required. Developers and coding agents can run these commands from the terminal:
 
 - `search`: Combine results from Google, Startpage, DuckDuckGo, Bing, and Brave and output them as Markdown or JSON.
-- `fetch`: Return page content and metadata as JSON. For YouTube, X (Twitter), GitHub, Stack Overflow, Hacker News, Wikipedia, arXiv, and RSS / Atom feeds, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
+- `fetch`: Return page content and metadata as JSON. For YouTube, X (Twitter), GitHub, Stack Overflow, Hacker News, Wikipedia, and arXiv, it uses the API of each site to get subtitles, tweets, comments, answers, and so on.
 - `crawl`: Follow links from a starting URL and return links and pages as JSON.
 - `display`: Start or stop screen sharing for the shared browser (Linux only).
 - `server`: Manage the local Playwright server that runs the shared browser.
@@ -79,7 +79,6 @@ monomi fetch https://stackoverflow.com/questions/<questionId>
 monomi fetch "https://news.ycombinator.com/item?id=<itemId>"
 monomi fetch https://en.wikipedia.org/wiki/Camouflage
 monomi fetch https://arxiv.org/abs/2401.12345
-monomi fetch https://hnrss.org/newest
 monomi fetch https://github.com/daijro/camoufox --no-adapters
 monomi fetch https://example.com/ --cookies cookies.json
 monomi fetch https://example.com/ --cookies cookies.txt
@@ -88,9 +87,9 @@ monomi fetch https://example.com/ --format html
 
 Pass an absolute `http:` or `https:` URL. By default, `fetch` uses a site-specific adapter when one matches the URL. For example, it uses the FxTwitter API v2 to retrieve public X posts and replies without signing in. It opens X search results and user pages directly in Camoucat. For GitHub, it uses Camoucat if the API fails.
 
-For URLs that do not match a site-specific adapter, `fetch` first checks for an RSS, Atom, or RDF feed. If the page is not a feed, it opens the page in Camoucat and extracts the main content with [trafilatura](https://trafilatura.readthedocs.io/).
+For URLs that do not match a site-specific adapter, `fetch` opens the page in Camoucat and extracts the main content with [trafilatura](https://trafilatura.readthedocs.io/).
 
-- `--no-adapters` opens the URL directly in Camoucat. It skips both site-specific adapters and the feed check.
+- `--no-adapters` opens the URL directly in Camoucat. It skips site-specific adapters.
 - `--cookies <file>` also enables `--no-adapters`. It detects the file format automatically: Playwright storage state JSON or Netscape `cookies.txt`. It uses only cookies that apply to the URL's host, and only for this request.
 
 `fetch` returns one JSON object. The `body` field contains Markdown by default (`--format markdown` or `--format md`). Use `--format html` to get the HTML after JavaScript runs in Camoucat. Example output for `monomi fetch https://example.com/ --no-adapters`:
@@ -105,7 +104,7 @@ For URLs that do not match a site-specific adapter, `fetch` first checks for an 
 }
 ```
 
-`url` is the final URL after redirects when Camoucat opens the page. `backend` names the successful backend, and `tookMs` is the time that attempt took in milliseconds. `title` appears only when `fetch` can extract it from Markdown. `fallbacks` lists earlier failures, including a failed feed check, and is absent if none occurred.
+`url` is the final URL after redirects when Camoucat opens the page. `backend` names the successful backend, and `tookMs` is the time that attempt took in milliseconds. `title` appears only when `fetch` can extract it from Markdown. `fallbacks` lists earlier failures and is absent if none occurred.
 
 ### Collect links and pages: `crawl`
 
@@ -229,8 +228,8 @@ The `fetch` and `crawl` tools return the same JSON object as the CLI in `structu
 
 The `fetch` tool accepts two more optional arguments:
 
-- Set `noAdapters` to `true` to open the URL directly in Camoucat, skipping site-specific adapters and the feed check.
-- Set `cookies` to a file name such as `twitter.json`, not a path. This also skips adapters and the feed check. If you omit `cookies`, the tool does not load a cookie file.
+- Set `noAdapters` to `true` to open the URL directly in Camoucat, skipping site-specific adapters.
+- Set `cookies` to a file name such as `twitter.json`, not a path. This also skips adapters. If you omit `cookies`, the tool does not load a cookie file.
 
 Place cookie files directly in the `cookies` folder under the state directory (by default, `~/.local/state/monomi/cookies/`). To use a different folder, set `MONOMI_COOKIES_DIR` in the MCP server's environment.
 

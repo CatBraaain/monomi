@@ -27,7 +27,6 @@ from monomi.fetch.runner import execute_fetch
         ),
         pytest.param("https://arxiv.org/abs/1706.03762", "arxiv", id="arxiv"),
         pytest.param("https://dev.to/ben/long-live-rails-3p21", "devto", id="devto"),
-        pytest.param("https://hnrss.org/frontpage", "rss", id="rss-feed"),
     ],
 )
 async def test_live_site_backend_returns_parsed_content(url: str, expected_backend: str) -> None:

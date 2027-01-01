@@ -31,7 +31,6 @@ if TYPE_CHECKING:
         HttpResponseData,
         InvalidFetchUrlError,
         RouteMatch,
-        RssNotFeedError,
     )
 
 __all__ = [
@@ -52,7 +51,6 @@ __all__ = [
     "HttpResponseData",
     "InvalidFetchUrlError",
     "RouteMatch",
-    "RssNotFeedError",
     "execute_fetch",
     "extract_html_markdown",
     "extract_title_from_markdown",
