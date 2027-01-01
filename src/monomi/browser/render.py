@@ -328,6 +328,7 @@ async def _wait_for_stage(
     next_tick = started_at
     latest_tick = -1.0
     result = _StageResult(snapshot=None)
+    previous_clear_snapshot: tuple[str, str] | None = None
     pending: dict[asyncio.Task[Any], float] = {}
     final_read: asyncio.Task[Any] | None = None
     wait_task = asyncio.create_task(
@@ -374,11 +375,17 @@ async def _wait_for_stage(
                     continue
                 latest_tick = read_tick
                 is_interstitial = is_akamai_challenge(snapshot[1])
-                is_challenge = not is_interstitial and challenge_checker(snapshot[1])
+                can_reuse_check = (
+                    challenge_checker is is_fetch_challenge and snapshot == previous_clear_snapshot
+                )
+                is_challenge = (
+                    not is_interstitial and not can_reuse_check and challenge_checker(snapshot[1])
+                )
                 if time.monotonic() >= deadline:
                     break
                 if is_challenge:
                     raise PageChallenge(f"{snapshot[0]}: captcha")
+                previous_clear_snapshot = None if is_interstitial else snapshot
                 result = _StageResult(
                     snapshot=snapshot,
                     saw_interstitial=result.saw_interstitial or is_interstitial,

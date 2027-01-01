@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from playwright._impl._errors import TargetClosedError
@@ -649,6 +649,75 @@ async def test_fetch_extraction_error_still_fails_without_retry() -> None:
 
     assert failure.value.stage_failures == ("error: invalid document",)
     assert session.new_context_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("final_url", "expected_checks"),
+    [("https://example.com/start", 1), ("https://example.com/redirect", 2)],
+)
+async def test_stage_reuses_the_default_check_only_at_the_same_url(
+    monkeypatch: pytest.MonkeyPatch, final_url: str, expected_checks: int
+) -> None:
+    checker = Mock(wraps=render.is_fetch_challenge)
+    monkeypatch.setattr(render, "is_fetch_challenge", checker)
+    first = ("https://example.com/start", "<p>&#65;</p>")
+    latest = (final_url, first[1].encode().decode())
+    read = AsyncMock(side_effect=[first, latest])
+
+    result = await render._wait_for_stage(AsyncMock(), "load", 5, checker, read)
+
+    assert checker.call_count == expected_checks
+    assert result.snapshot is latest
+
+
+async def test_stage_detects_a_challenge_when_an_encoded_attribute_changes() -> None:
+    url = "https://example.com/start"
+    first = (url, '<form id="cap&#115;cha-form"></form>')
+    latest = (url, '<form id="cap&#116;cha-form"></form>')
+    read = AsyncMock(side_effect=[first, latest])
+
+    with pytest.raises(render.PageChallenge, match="captcha"):
+        await render._wait_for_stage(AsyncMock(), "load", 5, render.is_fetch_challenge, read)
+
+    assert read.await_count == 2
+
+
+async def test_stage_calls_custom_checker_again_for_identical_snapshots() -> None:
+    checker = Mock(side_effect=[False, True])
+    read = AsyncMock(return_value=("https://example.com/start", ARTICLE_HTML))
+
+    with pytest.raises(render.PageChallenge, match="captcha"):
+        await render._wait_for_stage(AsyncMock(), "load", 5, checker, read)
+
+
+async def test_stage_does_not_reuse_an_interstitial_as_a_clear_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(render, "is_akamai_challenge", Mock(side_effect=[True, False]))
+    read = AsyncMock(return_value=("https://example.com/start", CHALLENGE_HTML))
+
+    with pytest.raises(render.PageChallenge, match="captcha"):
+        await render._wait_for_stage(AsyncMock(), "load", 5, render.is_fetch_challenge, read)
+
+
+async def test_stage_rechecks_akamai_and_rejects_an_identical_snapshot_after_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = ("https://example.com/start", ARTICLE_HTML)
+    read = AsyncMock(side_effect=[first, (*first,)])
+    clock = Mock(wraps=time)
+    monkeypatch.setattr(render, "time", clock)
+
+    def check_akamai(html: str) -> bool:
+        if read.await_count == 2:
+            clock.monotonic.return_value = float("inf")
+        return False
+
+    monkeypatch.setattr(render, "is_akamai_challenge", check_akamai)
+    result = await render._wait_for_stage(AsyncMock(), "load", 5, render.is_fetch_challenge, read)
+
+    assert read.await_count == 2
+    assert result.snapshot is first
 
 
 async def test_fetch_via_camoufox_aborts_load_wait_promptly_on_challenge_detection(
