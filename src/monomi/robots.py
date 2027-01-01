@@ -4,22 +4,30 @@ import asyncio
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from functools import partial
 from urllib.parse import quote, urlsplit
 
 import httpx
 
-from monomi.signals import now_monotonic
+from monomi.signals import DeadlineExceededError, check_deadline, now_monotonic
 
 _AGENT = "monomi"
+_MAX_CONCURRENT_FETCHES = 4
+_PREFETCH_SCAN_BATCH = 16
 
 
 class Robots:
-    def __init__(self, interval_sec: float = 0.0) -> None:
+    def __init__(self, interval_sec: float = 0.0, *, deadline: float | None = None) -> None:
+        self._deadline = deadline
         self._rules: dict[str, _Rules | None] = {}
-        self._rules_lock = asyncio.Lock()
+        self._fetch_errors: dict[str, str] = {}
+        self._pending_fetches: dict[str, asyncio.Task[None]] = {}
+        self._closed = False
+        self._fetch_slots = asyncio.Semaphore(_MAX_CONCURRENT_FETCHES)
         self._next_start: dict[str, float] = {}
         self._interval_sec = interval_sec
         self._reservation_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -29,10 +37,67 @@ class Robots:
 
     async def load_rules(self, url: str) -> None:
         origin = _origin(url)
-        if origin not in self._rules:
-            async with self._rules_lock:
-                if origin not in self._rules:
-                    self._rules[origin] = await _fetch_rules(origin)
+        if origin in self._rules:
+            return
+        if self._closed:
+            raise asyncio.CancelledError
+        if origin in self._fetch_errors:
+            check_deadline(self._deadline)
+            raise RuntimeError(self._fetch_errors[origin])
+
+        fetch = self._pending_fetches.get(origin)
+        if fetch is None:
+            fetch = asyncio.create_task(self._load_origin(origin))
+            self._pending_fetches[origin] = fetch
+            fetch.add_done_callback(partial(self._finish_fetch, origin))
+        await asyncio.shield(fetch)
+
+    async def _load_origin(self, origin: str) -> None:
+        remaining = None if self._deadline is None else self._deadline - now_monotonic()
+        try:
+            async with asyncio.timeout(remaining) as crawl_timeout, self._fetch_slots:
+                check_deadline(self._deadline)
+                rules = await _fetch_rules(origin, self._deadline)
+                check_deadline(self._deadline)
+                self._rules[origin] = rules
+        except TimeoutError as exc:
+            if not crawl_timeout.expired():
+                raise
+            raise DeadlineExceededError from exc
+
+    def _finish_fetch(self, origin: str, fetch: asyncio.Task[None]) -> None:
+        del self._pending_fetches[origin]
+        if not fetch.cancelled() and (error := fetch.exception()) is not None:
+            self._fetch_errors[origin] = str(error)
+
+    async def aclose(self) -> None:
+        self._closed = True
+        pending = list(self._pending_fetches.values())
+        for fetch in pending:
+            if not fetch.cancelling():
+                fetch.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    @asynccontextmanager
+    async def prefetch_rules(self, urls: Iterator[str]) -> AsyncGenerator[None]:
+        async def worker() -> None:
+            for count, url in enumerate(urls, 1):
+                if count % _PREFETCH_SCAN_BATCH == 0:
+                    await asyncio.sleep(0)
+                    check_deadline(self._deadline)
+                origin = _origin(url)
+                if origin in self._rules or origin in self._fetch_errors:
+                    continue
+                if origin not in self._pending_fetches:
+                    await self.load_rules(url)
+
+        workers = [asyncio.create_task(worker()) for _ in range(_MAX_CONCURRENT_FETCHES)]
+        try:
+            yield
+        finally:
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
     async def allows(self, url: str) -> bool:
         await self.load_rules(url)
@@ -106,12 +171,19 @@ def _origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc.rsplit('@', 1)[-1]}"
 
 
-async def _fetch_rules(origin: str) -> _Rules | None:
+async def _fetch_rules(origin: str, deadline: float | None) -> _Rules | None:
+    async def check_request_deadline(request: httpx.Request) -> None:
+        check_deadline(deadline)
+
     try:
         async with (
             asyncio.timeout(30),
             httpx.AsyncClient(
-                follow_redirects=True, max_redirects=5, timeout=None, headers={"User-Agent": _AGENT}
+                follow_redirects=True,
+                max_redirects=5,
+                timeout=None,
+                headers={"User-Agent": _AGENT},
+                event_hooks={"request": [check_request_deadline]},
             ) as client,
         ):
             response = await client.get(origin + "/robots.txt")

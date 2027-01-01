@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 import re
 import signal
@@ -6,7 +7,9 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import aclosing
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,6 +17,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext, Frame, Page, Route, async_playwright
@@ -40,6 +44,7 @@ from monomi.crawl import (
 from monomi.fetch.camoufox_backend import fetch_via_camoufox
 from monomi.fetch.types import BackendFailedError
 from monomi.robots import Robots
+from monomi.signals import DeadlineExceededError
 
 type SiteResponse = tuple[int, dict[str, str], str]
 
@@ -236,6 +241,454 @@ async def test_robots_filters_link_only_origins_and_reads_blocked_redirect_targe
     assert [host for host, path in site.requests if path == "/robots.txt"] == [
         urlsplit(url).netloc for url in (site.internal, site.external)
     ]
+
+
+def robots_visit(crawler: _Crawler, source: str, urls: list[str]) -> _PageVisit:
+    links = [(url, url) for url in urls]
+    page = MagicMock(evaluate=AsyncMock(return_value=(source, "", links)))
+    return _PageVisit(crawler, page, Candidate(source, Depth(), None))
+
+
+async def test_parallel_rules_keep_links_and_candidates_in_discovery_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = "https://first.test", "https://second.test"
+    second_ready = asyncio.Event()
+    requests = []
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        requests.append(url)
+        if url == first + "/robots.txt":
+            await second_ready.wait()
+            return httpx.Response(200, text="User-agent: *\nDisallow: /private")
+        second_ready.set()
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(
+        CrawlCommand(url="https://example.com/", respect_robots=True, external_depth="1")
+    )
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    urls = [first + "/one", first + "/private", second + "/two", first + "/three"]
+    visit = robots_visit(crawler, options.url, urls)
+    async with asyncio.timeout(5):
+        await visit.collect_links(Depth(), options.url)
+    visit.publish()
+
+    assert sorted(requests) == [first + "/robots.txt", second + "/robots.txt"]
+    expected = [first + "/one", second + "/two", first + "/three"]
+    assert [link["url"] for link in crawler.progress.link_records()] == expected
+    assert [candidate.url for candidate in crawler.pending] == expected
+
+
+async def test_failed_prefetch_raises_at_the_link_without_retrying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = asyncio.Event()
+    requests = []
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        requests.append(url)
+        if url == "https://first.test/robots.txt":
+            await failed.wait()
+        elif not failed.is_set():
+            failed.set()
+            raise RuntimeError("failed to read rules")
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(CrawlCommand(url="https://example.com/", respect_robots=True))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    urls = ["https://first.test/before", "https://bad.test/", "https://first.test/after"]
+    visit = robots_visit(crawler, options.url, urls)
+    async with asyncio.timeout(5):
+        with pytest.raises(RuntimeError, match="failed to read rules"):
+            await visit.collect_links(Depth(), options.url)
+    visit.publish()
+
+    assert requests.count("https://bad.test/robots.txt") == 1
+    assert [link["url"] for link in crawler.progress.link_records()] == urls[:1]
+
+
+@pytest.mark.parametrize("time_out", [False, True])
+@pytest.mark.parametrize("earlier_link", [False, True])
+async def test_failed_visit_leaves_a_shared_prefetch_to_the_remaining_visit(
+    monkeypatch: pytest.MonkeyPatch, time_out: bool, earlier_link: bool
+) -> None:
+    started = asyncio.Event()
+    joined = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+    requests = []
+    shared = "https://shared.test/"
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        if url == "https://bad.test/robots.txt":
+            await joined.wait()
+            raise RuntimeError("first visit failed")
+        if url == "https://earlier.test/robots.txt":
+            await release.wait()
+            return httpx.Response(404)
+        if url == "https://last.test/robots.txt":
+            joined.set()
+            return httpx.Response(503)
+        requests.append(url)
+        if len(requests) > 1:
+            return httpx.Response(503)
+        started.set()
+        try:
+            await release.wait()
+            return httpx.Response(404)
+        finally:
+            await asyncio.sleep(0)
+            closed.set()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(CrawlCommand(url="https://example.com/", respect_robots=True))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    first = robots_visit(crawler, options.url, ["https://bad.test/", shared + "first"])
+    expected = [shared + "second"]
+    if earlier_link:
+        expected.insert(0, "https://earlier.test/")
+    second = robots_visit(crawler, options.url + "next", [*expected, "https://last.test/"])
+    load_rules = crawler.robots.load_rules
+
+    async def load(url: str) -> None:
+        if url == shared + "second" and not earlier_link:
+            joined.set()
+        await load_rules(url)
+
+    monkeypatch.setattr(crawler.robots, "load_rules", load)
+    async with asyncio.timeout(5), aclosing(crawler.robots):
+        owner = asyncio.create_task(first.collect_links(Depth(), options.url))
+        await started.wait()
+        waiter = asyncio.create_task(second.collect_links(Depth(), second.candidate.url))
+        with pytest.raises(RuntimeError, match="first visit failed"):
+            await owner
+        assert not closed.is_set()
+        if time_out:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0):
+                    await waiter
+        else:
+            release.set()
+            await waiter
+            second.publish()
+            assert [link["url"] for link in crawler.progress.link_records()] == expected
+
+    assert closed.is_set()
+    assert requests == [shared + "robots.txt"]
+
+
+@pytest.mark.parametrize("missing_file", [True, False])
+async def test_prefetch_preserves_the_original_diagnostic(
+    monkeypatch: pytest.MonkeyPatch, missing_file: bool
+) -> None:
+    class RuleError(RuntimeError):
+        def __init__(self, *, reason: str) -> None:
+            super().__init__(reason)
+
+    failure = (
+        FileNotFoundError(2, "not found", "/missing/ca.pem")
+        if missing_file
+        else RuleError(reason="rules unavailable")
+    )
+    failed = asyncio.Event()
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        if url == "https://first.test/robots.txt":
+            await failed.wait()
+            return httpx.Response(404)
+        failed.set()
+        raise failure
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(CrawlCommand(url="https://example.com/", respect_robots=True))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    visit = robots_visit(crawler, options.url, ["https://first.test/", "https://bad.test/"])
+    async with asyncio.timeout(5):
+        with pytest.raises((FileNotFoundError, RuntimeError)) as error:
+            await visit.collect_links(Depth(), options.url)
+    assert str(error.value) == str(failure)
+
+
+async def test_failed_prefetch_does_not_retain_visits_or_grow_tracebacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = asyncio.Event()
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        if url == "https://first.test/robots.txt":
+            await failed.wait()
+            return httpx.Response(404)
+        failed.set()
+        raise RuntimeError("failed to read rules")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(CrawlCommand(url="https://example.com/", respect_robots=True))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+
+    async def attempt() -> tuple[weakref.ReferenceType[_PageVisit], int]:
+        visit = robots_visit(crawler, options.url, ["https://first.test/", "https://bad.test/"])
+        with pytest.raises(RuntimeError, match="failed to read rules") as error:
+            await visit.collect_links(Depth(), options.url)
+        crawler.visits.pop(visit.page)
+        return weakref.ref(visit), len(error.traceback)
+
+    async with asyncio.timeout(5):
+        attempts = [await attempt() for _ in range(3)]
+    await asyncio.sleep(0)
+    gc.collect()
+    assert attempts[1][1] == attempts[2][1]
+    assert all(visit() is None for visit, _ in attempts)
+
+
+async def test_large_same_origin_snapshot_allows_progress_before_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+    monkeypatch.setattr("monomi.signals._monotonic_clock", lambda: now)
+
+    class TimedLinks(list[tuple[str, str]]):
+        def __iter__(self) -> Iterator[tuple[str, str]]:
+            nonlocal now
+            for link in super().__iter__():
+                now += 0.001
+                yield link
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        await asyncio.sleep(0)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(CrawlCommand(url="https://example.com/", respect_robots=True))
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"), deadline=1.0)
+    links = TimedLinks((f"https://other.test/{i}", "link") for i in range(2000))
+    page = MagicMock(evaluate=AsyncMock(return_value=(options.url, "", links)))
+    visit = _PageVisit(crawler, page, Candidate(options.url, Depth(), None))
+    with pytest.raises(DeadlineExceededError):
+        await visit.collect_links(Depth(), options.url)
+    visit.publish()
+
+    collected = [link["url"] for link in crawler.progress.link_records()]
+    assert 0 < len(collected) < len(links)
+    assert collected == [url for url, _ in links[: len(collected)]]
+
+
+async def test_parallel_visits_share_rules_and_a_crawl_wide_fetch_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("monomi.robots._MAX_CONCURRENT_FETCHES", 2)
+    full = asyncio.Event()
+    requests = []
+    active = peak = 0
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        nonlocal active, peak
+        requests.append(url)
+        active += 1
+        peak = max(peak, active)
+        if active == 2:
+            full.set()
+        await full.wait()
+        await asyncio.sleep(0)
+        active -= 1
+        return httpx.Response(503 if url == "https://shared.test/robots.txt" else 404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(
+        CrawlCommand(url="https://example.com/", respect_robots=True, concurrency="2")
+    )
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    visits = []
+    for page in ("a", "b"):
+        urls = [f"https://shared.test/{page}", f"https://{page}.test/1", f"https://{page}.test/2"]
+        visits.append(robots_visit(crawler, options.url + page, urls))
+    async with asyncio.timeout(5):
+        await asyncio.gather(*(v.collect_links(Depth(), v.candidate.url) for v in visits))
+    for visit in visits:
+        visit.publish()
+
+    assert peak == 2
+    assert sorted(requests) == [f"https://{host}.test/robots.txt" for host in ("a", "b", "shared")]
+    assert [link["url"] for link in crawler.progress.link_records()] == [
+        f"https://{page}.test/{n}" for page in ("a", "b") for n in (1, 2)
+    ]
+
+
+@pytest.mark.parametrize("time_out", [True, False])
+async def test_crawl_closes_parallel_rules_and_keeps_only_the_confirmed_prefix(
+    monkeypatch: pytest.MonkeyPatch, time_out: bool
+) -> None:
+    timeout = asyncio.timeout(None)
+    pending = set()
+    started = asyncio.Event()
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        if url == "https://example.com/robots.txt":
+            return httpx.Response(404)
+        pending.add(url)
+        if len(pending) == 2:
+            started.set()
+            if time_out:
+                timeout.reschedule(asyncio.get_running_loop().time())
+        try:
+            if not time_out and url == "https://slow.test/robots.txt":
+                await started.wait()
+                raise RuntimeError("visit failed")
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            pending.remove(url)
+        raise AssertionError("Pending fetch was not cancelled")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    options = validate_options(CrawlCommand(url="https://example.com/", respect_robots=True))
+    urls = [options.url + "ok", "https://slow.test/", options.url + "later", "https://other.test/"]
+    snapshot = (options.url, "", [(url, url) for url in urls])
+    page = MagicMock(evaluate=AsyncMock(side_effect=[options.url, snapshot]), close=AsyncMock())
+    session = AsyncMock()
+    session.browser.new_context.return_value.new_page.return_value = page
+    progress = CrawlProgress(format=options.format)
+
+    async def read(visit: _PageVisit) -> None:
+        await visit.collect_links(Depth(), options.url)
+
+    monkeypatch.setattr(_PageVisit, "read", read)
+    async with asyncio.timeout(5):
+        with pytest.raises(TimeoutError if time_out else CrawlError):
+            async with timeout:
+                await execute_crawl(session, options, progress=progress)
+
+    assert timeout.expired() is time_out
+    assert started.is_set()
+    assert not pending
+    assert [link["url"] for link in progress.link_records()] == [options.url + "ok"]
+
+
+@pytest.mark.parametrize("wait_for_close", [True, False])
+async def test_crawl_deadline_stops_rules_before_a_late_redirect(
+    monkeypatch: pytest.MonkeyPatch, wait_for_close: bool
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_time = loop.time
+    now = 0.0
+    monkeypatch.setattr("monomi.signals._monotonic_clock", lambda: now)
+    if wait_for_close:
+        monkeypatch.setattr(loop, "time", lambda: loop_time() + now)
+    closing = asyncio.Event()
+    stopped = asyncio.Event()
+    cancelled = asyncio.Event()
+    requests = []
+
+    async def respond(
+        transport: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        nonlocal now
+        requests.append(str(request.url))
+        if request.url.host != "slow.test":
+            return httpx.Response(404)
+        now = 11.0
+        try:
+            if wait_for_close:
+                await closing.wait()
+            return httpx.Response(302, headers={"location": "https://late.test/robots.txt"})
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        finally:
+            stopped.set()
+
+    async def close() -> None:
+        closing.set()
+        await stopped.wait()
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    options = validate_options(CrawlCommand(url="https://example.com/", respect_robots=True))
+    snapshot = (options.url, "", [("https://slow.test/", "slow")])
+    page = MagicMock(evaluate=AsyncMock(side_effect=[options.url, snapshot]), close=close)
+    session = AsyncMock()
+    session.browser.new_context.return_value.new_page.return_value = page
+    progress = CrawlProgress(format=options.format)
+
+    async def read(visit: _PageVisit) -> None:
+        await visit.collect_links(Depth(), options.url)
+
+    monkeypatch.setattr(_PageVisit, "read", read)
+    async with asyncio.timeout(15):
+        with pytest.raises(TimeoutError if wait_for_close else DeadlineExceededError):
+            async with asyncio.timeout(10):
+                await execute_crawl(session, options, deadline=10.0, progress=progress)
+
+    assert closing.is_set() and stopped.is_set()
+    assert cancelled.is_set() is wait_for_close
+    assert requests == ["https://example.com/robots.txt", "https://slow.test/robots.txt"]
+    assert not progress.links
+
+
+async def test_crawl_shutdown_waits_for_http_cleanup_after_the_robots_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_time = loop.time
+    now = 0.0
+    monkeypatch.setattr("monomi.signals._monotonic_clock", lambda: now)
+    monkeypatch.setattr(loop, "time", lambda: loop_time() + now)
+    cleaning = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+    exit_client = httpx.AsyncClient.__aexit__
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        nonlocal now
+        now = 11.0
+        await asyncio.Event().wait()
+        raise AssertionError("Expected the crawl deadline to cancel the request")
+
+    async def cleanup(client: httpx.AsyncClient, *args: Any) -> None:
+        cleaning.set()
+        await release.wait()
+        await exit_client(client, *args)
+        closed.set()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(httpx.AsyncClient, "__aexit__", cleanup)
+    robots = Robots(deadline=10.0)
+    async with asyncio.timeout(15):
+        waiter = asyncio.create_task(robots.load_rules("https://slow.test/"))
+        await cleaning.wait()
+        loop.call_soon(release.set)
+        await robots.aclose()
+        assert closed.is_set()
+        with pytest.raises(DeadlineExceededError):
+            await waiter
+
+
+@pytest.mark.parametrize("crawl_limit", [10.0, 60.0])
+async def test_only_the_individual_robots_timeout_allows_a_link(
+    monkeypatch: pytest.MonkeyPatch, crawl_limit: float
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_time = loop.time
+    now = 0.0
+    monkeypatch.setattr("monomi.signals._monotonic_clock", lambda: now)
+    monkeypatch.setattr(loop, "time", lambda: loop_time() + now)
+
+    first_timeout = min(crawl_limit, 30.0)
+
+    async def get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        nonlocal now
+        now = first_timeout + 1.0
+        await asyncio.Event().wait()
+        raise AssertionError("Expected the fetch to time out")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    async with asyncio.timeout(first_timeout + 5), aclosing(Robots(deadline=crawl_limit)) as robots:
+        if crawl_limit < 30:
+            with pytest.raises(DeadlineExceededError):
+                await robots.allows("https://slow.test/link")
+        else:
+            assert await robots.allows("https://slow.test/link")
 
 
 async def test_external_redirect_to_a_robots_disallowed_url_reads_the_landing_page(

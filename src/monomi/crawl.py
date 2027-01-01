@@ -7,7 +7,7 @@ import secrets
 import subprocess
 import sys
 from collections import deque
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -219,12 +219,18 @@ async def execute_crawl(
             r"^(www\.)?" + re.escape(host.removeprefix("www.")) + r"$"
         )
         crawler = _Crawler(context, options, host_pattern, deadline=deadline, progress=progress)
-        if not await crawler.is_allowed(start_url):
+        try:
+            if not await crawler.is_allowed(start_url):
+                return crawler.progress
+            await context.add_init_script(_navigation_script(crawler.navigation_prefix))
+            await context.route("**/*", crawler.route)
+            await crawler.run(page, start_url, directory)
             return crawler.progress
-        await context.add_init_script(_navigation_script(crawler.navigation_prefix))
-        await context.route("**/*", crawler.route)
-        await crawler.run(page, start_url, directory)
-        return crawler.progress
+        finally:
+            if options.respect_robots:
+                _, cancelled = await finish_before_cancelling(crawler.robots.aclose())
+                if cancelled is not None:
+                    raise cancelled
     finally:
         await close_context_safely(context)
 
@@ -293,7 +299,7 @@ class _Crawler:
         self.host_pattern = host_pattern
         self.deadline = deadline
         self.progress = progress or CrawlProgress(format=options.format)
-        self.robots = Robots(interval_sec=options.interval_sec)
+        self.robots = Robots(interval_sec=options.interval_sec, deadline=deadline)
         self.robots_allowed: set[str] = set()
         self.visited: set[str] = set()
         self.pending: deque[Candidate] = deque()
@@ -707,14 +713,22 @@ class _PageVisit:
             )
             is_http = urlsplit(direct_url).scheme in ("http", "https")
             follow_links = is_http and self.crawler.may_visit(direct_url, parent)
-        for url, text in links:
-            if not await self.crawler.is_allowed(url):
-                continue
-            link = (url, " ".join(text.split()), found_on)
-            route = (url, parent)
-            if follow_links and route not in self.candidates:
-                self.candidates[route] = Candidate(url, self.crawler.classify(url, parent), parent)
-            self.discovered[link] = None
+        prefetch = (
+            self.crawler.robots.prefetch_rules(url for url, _ in links)
+            if self.crawler.options.respect_robots
+            else nullcontext()
+        )
+        async with prefetch:
+            for url, text in links:
+                if not await self.crawler.is_allowed(url):
+                    continue
+                link = (url, " ".join(text.split()), found_on)
+                route = (url, parent)
+                if follow_links and route not in self.candidates:
+                    self.candidates[route] = Candidate(
+                        url, self.crawler.classify(url, parent), parent
+                    )
+                self.discovered[link] = None
 
     def publish(self) -> None:
         crawler = self.crawler
