@@ -1735,10 +1735,46 @@ async def test_repeated_links_queue_once_and_keep_the_first_visitable_route() ->
     for _ in range(21):
         await visit.collect_links(Depth(external=1), options.url)
     await visit.collect_links(Depth(), options.url)
+    assert len(visit.discovered) == 2
+    assert len(visit.candidates) == 3
     visit.publish()
 
     assert list(crawler.pending) == [
         Candidate(url, Depth(internal=1, external=1), Depth(external=1))
+    ]
+
+
+async def test_link_order_is_independent_of_first_visitable_route_order() -> None:
+    options = validate_options(CrawlCommand(url="https://example.com", depth="1"))
+    first = options.url + "a"
+    second = options.url + "b"
+    other_source = options.url + "other"
+    page = MagicMock()
+    page.evaluate = AsyncMock(
+        side_effect=[
+            (options.url, "", [(first, "A")]),
+            (options.url, "", [(second, "B"), (first, " A ")]),
+            (other_source, "", [(second, "B")]),
+        ]
+    )
+    crawler = _Crawler(MagicMock(), options, re.compile(r"^example\.com$"))
+    visit = _PageVisit(crawler, page, Candidate(options.url, Depth(), None))
+
+    await visit.collect_links(Depth(internal=1), options.url)
+    await visit.collect_links(Depth(), options.url)
+    await visit.collect_links(Depth(), options.url)
+    assert not crawler.progress.links
+    assert not crawler.pending
+    visit.publish()
+
+    assert crawler.progress.link_records() == [
+        {"url": first, "text": "A", "found_on": options.url},
+        {"url": second, "text": "B", "found_on": options.url},
+        {"url": second, "text": "B", "found_on": other_source},
+    ]
+    assert list(crawler.pending) == [
+        Candidate(second, Depth(internal=1), Depth()),
+        Candidate(first, Depth(internal=1), Depth()),
     ]
 
 

@@ -471,7 +471,8 @@ class _PageVisit:
         self.crawler = crawler
         self.candidate = candidate
         self.document: tuple[str, str] | None = None
-        self.discovered: list[tuple[tuple[str, str, str], Candidate | None]] = []
+        self.discovered: dict[tuple[str, str, str], None] = {}
+        self.candidates: dict[tuple[str, Depth], Candidate] = {}
         self.previous_redirects: set[str] = set()
         self.attach_page(page)
 
@@ -710,23 +711,19 @@ class _PageVisit:
             if not await self.crawler.is_allowed(url):
                 continue
             link = (url, " ".join(text.split()), found_on)
-            candidate = None
-            if follow_links:
-                candidate = Candidate(url, self.crawler.classify(url, parent), parent)
-            self.discovered.append((link, candidate))
+            route = (url, parent)
+            if follow_links and route not in self.candidates:
+                self.candidates[route] = Candidate(url, self.crawler.classify(url, parent), parent)
+            self.discovered[link] = None
 
     def publish(self) -> None:
         crawler = self.crawler
-        rejected: set[Candidate] = set()
-        for link, candidate in self.discovered:
-            crawler.progress.links[link] = None
-            if candidate is None:
-                continue
+        crawler.progress.links.update(self.discovered)
+        for candidate in self.candidates.values():
             url = candidate.url
-            if url in crawler.queued or url in crawler.visited or candidate in rejected:
+            if url in crawler.queued or url in crawler.visited:
                 continue
             if not crawler.may_visit(url, candidate.depth):
-                rejected.add(candidate)
                 continue
             crawler.queued.add(url)
             crawler.pending.append(candidate)
